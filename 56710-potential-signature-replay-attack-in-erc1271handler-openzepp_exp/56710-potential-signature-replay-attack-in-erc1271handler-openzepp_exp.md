@@ -71,6 +71,56 @@ a chain-1 signature drains the account's chain-137 balance.
 rejects the replayed signature (`isValidSignature` returns `0`) and the vault withdrawal
 reverts `"vault: bad sig"` — proving the loss is caused by the missing binding, not the setup.
 
+## Fix
+
+**Bind ERC-1271 signatures to the account and chain id.** `isValidSignature` now hashes the
+consumer digest with `block.chainid` and `address(this)` before recovering the owner. Storage
+layout and the `isValidSignature(bytes32,bytes)` interface are unchanged. This is the binding
+Matter Labs shipped in [PR #439](https://github.com/matter-labs/zksync-sso-clave-contracts/pull/439)
+(ERC-7739 via Solady `ERC1271`); this patch applies that binding without vendoring Solady.
+
+```diff
+   function isValidSignature(bytes32 hash, bytes memory signature) external view override returns (bytes4 magicValue) {
++    // Bind the consumer digest to this account and chain (ERC-7739 intent).
++    hash = keccak256(abi.encode(block.chainid, address(this), hash));
+     if (signature.length == 65) {
+       (address signer, ECDSA.RecoverError err) = ECDSA.tryRecover(hash, signature);
+```
+
+**Why it stops the exploit.** The Playground run still calls `vault.withdraw` on account A with
+the hardcoded owner signature over the raw order hash
+`0x4fe4427f79eccb4619bdea153692e8745a86013ad8224a666aafbe4ec5190ed0`. Account A now recovers
+against `keccak256(abi.encode(chainid, A, orderHash))`, returns `0`, and the vault reverts
+`vault: bad sig`. The replay against account B never runs. Both accounts keep `1e18` vUSD and
+the payee receives `0`. An owner who signs the bound digest for account A can still withdraw
+from A; the same signature is rejected by account B and on chain id 137.
+
+**Provenance.** OpenZeppelin recommended ERC-7739 defensive rehashing. Matter Labs shipped that
+in PR #439 (commit `19747f1`) by inheriting Solady `ERC1271`. This Foundry project has no Solady
+dependency, so the patched handler applies the same account-and-chain binding with
+`keccak256(abi.encode(block.chainid, address(this), hash))` on both the 65-byte and validator
+paths. The PoC's own negative control uses the same digest.
+
+**Verified with Foundry.** The patched handler is
+[patch/src/src/handlers/ERC1271Handler.sol](patch/src/src/handlers/ERC1271Handler.sol);
+[test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp_patch.sol](test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/56710-potential-signature-replay-attack-in-erc1271handler-openzepp_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_CrossAccountReplay_DrainsSecondAccount` (control, original code) | PASS: account B drained `1e18 → 0`; attacker balance `+2e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `vault: bad sig`; A and B each keep `1e18`; attacker `0` |
+| `test_patched_boundSignaturePaysOnlyThisAccount` (functionality) | PASS: bound signature pays `1e18` from A; B rejects it; chain 137 rejects the chain-1 signature |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the line that hashes the digest
+with `block.chainid` and `address(this)` inside account A's `isValidSignature`.
+
 ## Reproduction
 
 ```bash

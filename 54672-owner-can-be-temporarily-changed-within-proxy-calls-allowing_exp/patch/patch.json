@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the proxy owner immutable so a delegatecall cannot change it",
+  "summary": "`PRBProxy.owner` becomes an immutable, as in prb-proxy v4. A target running under `DELEGATECALL` can no longer overwrite the owner, so a temporary owner fails `onlyOwner` and cannot re-enter `execute`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaulRBerg/prb-proxy/pull/119",
+    "note": "Cantina recommended a non-transferable proxy (owner immutable) or, if proxies stayed transferable, ownership checks against PRBProxyRegistry. prb-proxy v4 took the first path: PR #119 deletes owner from storage, makes it immutable, and removes transferOwnership. That code is what v4.0.1 ships (https://github.com/PaulRBerg/prb-proxy/blob/v4.0.1/src/PRBProxy.sol). The changelog also lists the immutable owner under #120, which moves plugins and permissions into the registry. This reduction has no registry, no transferOwnership, and no target that reads owner from a storage slot, so the patch applies only the immutable owner. The end-of-call comparison stays and cannot fail. The sponsor status names Sablier periphery PR #104 as the second part (targets should call owner() instead of reading storage); that change is not in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54672-owner-can-be-temporarily-changed-within-proxy-calls-allowing.sol",
+      "patched": "patch/src/test/54672-owner-can-be-temporarily-changed-within-proxy-calls-allowing.sol"
+    }
+  ],
+  "test": "test/54672-owner-can-be-temporarily-changed-within-proxy-calls-allowing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not owner",
+    "label": "Reverts with not owner: the 1000 STREAM refund stays in the lockup and the treasury receives nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 45,
+    "occurrence": 2,
+    "title": "Fix: the re-entered execute rejects the temporary owner",
+    "text": "onlyOwner compares msg.sender to the immutable owner. Alice's execute passes. When TempOwner calls execute in the middle of the delegatecall, msg.sender is not Alice, so the call reverts with not owner. The delegatecall fails and the 1000 STREAM refund stays in the lockup."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "Alice executes the malicious target",
+      "text": "run() still asks Alice to execute MaliciousTarget.attack through the proxy, with the same arguments as the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 49,
+      "title": "execute starts",
+      "text": "The proxy enters execute. The caller is Alice, the owner set in the constructor."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 45,
+      "occurrence": 1,
+      "title": "Alice passes onlyOwner",
+      "text": "onlyOwner compares msg.sender to the immutable owner. Alice matches, so this first check passes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "The proxy delegatecalls the target",
+      "text": "The target still runs under DELEGATECALL and still writes slot 0, then calls back into execute. Slot 0 is minGasReserve; the immutable owner does not change."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 45,
+      "occurrence": 2,
+      "title": "Fix: onlyOwner rejects the temporary owner",
+      "text": "The re-entered execute sees msg.sender == TempOwner and owner == Alice. require fails with not owner. The 1000 STREAM refund stays in the lockup."
+    }
+  ]
+}

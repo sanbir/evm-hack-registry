@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the spot rate by the market's szDecimals",
+  "summary": "`getRate()` now multiplies the precompile price by `10 ** szDecimals[spotMarket]` as well as `USDC_SPOT_SCALING`, the factor Blueberry added in commit 289307e. HFUN (`szDecimals = 2`, raw price 37073000) is returned as $37.073 instead of $0.37073, so a 1000-HFUN position is valued at $37,073.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/289307e85222af1c59a628aea19c29d789baa41e",
+    "note": "Pashov H-01 recommended multiplying by 10 ** details.szDecimals and looking the asset up by index. Blueberry shipped commit 289307e: getRate(uint32 spotMarket, uint8 szDecimals) scales by USDC_SPOT_SCALING * (10 ** szDecimals), and tvl()/the router pass details.szDecimals. This PoC's oracle has getRate(uint32) and no AssetDetails, so the patch keeps that interface, stores szDecimals per market at construction (as addAsset stores it), and applies the same 10 ** szDecimals factor. Exploit.run() is unchanged; the constructor registers HFUN's szDecimals = 2."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "patched": "patch/src/test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol"
+    }
+  ],
+  "test": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rate not underpriced by szDecimals factor",
+    "label": "Reverts with rate not underpriced by szDecimals factor: HFUN is priced at $37.073, the 1000-HFUN position at $37,073, and the sink holds 0 USD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+    "line": 81,
+    "occurrence": 1,
+    "title": "Fix: the rate is scaled by szDecimals",
+    "text": "getRate() multiplies the raw precompile price 37073000 by USDC_SPOT_SCALING and by 10 ** szDecimals[HFUN] (2). The returned rate is 37.073e18, not 0.37073e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 152,
+      "title": "Same run: the exploit starts",
+      "text": "run() starts as before. The precompile still holds HFUN's raw price 37073000, and the oracle has HFUN's szDecimals = 2 registered."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 154,
+      "title": "getRate is asked for HFUN",
+      "text": "The exploit calls getRate(HFUN), the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 81,
+      "occurrence": 1,
+      "title": "Fix: szDecimals is applied",
+      "text": "The raw price is scaled by 1e10 and by 10 ** 2. HFUN's rate is 37.073e18, not 0.37073e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 161,
+      "title": "The 1000-HFUN position is valued at the patched rate",
+      "text": "valueOf() asks getRate again and prices 1000 HFUN at $37,073 rather than $370.73."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 81,
+      "occurrence": 7,
+      "title": "The consumer's rate read is scaled the same way",
+      "text": "valueOf() calls getRate, which again multiplies by 10 ** szDecimals. The position value matches the true $37,073."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol",
+      "line": 170,
+      "title": "The 100x under-price check reverts",
+      "text": "run() requires the observed rate to be 100x below the true rate. The two rates are equal, so it reverts with \"rate not underpriced by szDecimals factor\" and the sink holds 0 USD."
+    }
+  ]
+}

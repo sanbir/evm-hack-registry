@@ -111,3 +111,55 @@ Cap `timeDiff` at `endTimestamp` before it enters the ratio, which is the diff i
 
 - `severity/high`
 - `vuln/logic/reward-calculation` · `vuln/logic/timestamp-dependence` · `vuln/loss-of-funds/reward-theft`
+
+## Fix
+
+**Cap `timeDiff` at `endTimestamp` in `_earnedTimeWeighted`.** The time-weighted ratio now
+measures elapsed time only up to the distribution end: `timeDiffEnd = min(nowTs, endTimestamp)`
+and `timeDiff = timeDiffEnd - lastUpdateTs`. Storage layout and the external interface are
+unchanged. This is the cap Paladin shipped for `TimeWeightedIncentiveLogic`
+([Valkyrie commit f8dc21e](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/f8dc21e765f6b2568ae221dc5e2855181896c6bb));
+Cyfrin verified that the time difference can no longer exceed the distribution end timestamp.
+
+```diff
+         uint256 lastUpdateTs = checkpointTimestamp[account];
+-        // @> VULN: timeDiff is not capped at endTimestamp, so waiting past the end raises the payout
+-        uint256 timeDiff = nowTs - lastUpdateTs;
+-        // FIX: timeDiff = min(nowTs, endTimestamp) - lastUpdateTs
++        // FIX: timeDiff stops at endTimestamp so waiting past the end cannot raise the payout
++        uint256 timeDiffEnd = endTimestamp;
++        if (timeDiffEnd > nowTs) timeDiffEnd = nowTs;
++        uint256 timeDiff = timeDiffEnd - lastUpdateTs;
+         uint256 newDuration = duration + timeDiff;
+```
+
+**Why it stops the exploit.** The late claim used `timeDiff = 5 weeks` even though the stream
+ended after 1 week, which raised the payout from **499.999173280423147200 RWD** to
+**899.999834656084416960 RWD**. With the cap, `timeDiff` is 1 week, the claim pays
+**499.999173280423147200 RWD**, and `require(claimed == LATE, "late claim")` reverts, rolling
+the run back. The extra **400.000661375661269760 RWD** is never kept. An honest staker who
+waits five weeks still receives the end-of-window amount, and a later claim pays 0.
+
+**Provenance.** Cyfrin's recommended mitigation is the same `timeDiffEnd` cap. The report
+records Paladin's fix as commit `f8dc21e` and Cyfrin's retest as verified. The Valkyrie GitHub
+repository is not publicly reachable, so this patch applies that verified recommendation to
+the synthetic `Logic` (`nowTs` stands in for `block.timestamp`). `LogicFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol](patch/src/test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol);
+[test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont_patch.sol](test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_late_claim_pays_extra` (control, original code) | PASS: late claim pays 899.999834656084416960 RWD, extra 400.000661375661269760 RWD kept |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `late claim`; the run rolls back and the staker keeps 0 RWD |
+| `test_patched_lateClaimPaysEndOfWindowAmount` (functionality) | PASS: claim at week 1 and claim at week 5 both pay 499.999173280423147200 RWD; a later claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" stops on the `timeDiffEnd` cap that keeps
+`timeDiff` at the one-week distribution end.

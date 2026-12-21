@@ -95,3 +95,61 @@ Reject a partner surplus or slippage share below the configured minimum before t
 
 - `severity/high`
 - `vuln/defi/fee-manipulation` · `vuln/logic/fee-calculation` · `vuln/logic/missing-check`
+
+## Fix
+
+**Reject a partner share below the minimum before paying surplus.** `swap` now
+requires `partnerSurplusShare` and `partnerSlippageShare` to be at least
+`MIN_SHARE` before it computes the partner cut. Storage layout and the external
+interface are unchanged. `MIN_SHARE` is a constant.
+
+This is the check Shieldify recommended
+([GlueX V2 Security Review, H-02](https://github.com/shieldify-security/audits-portfolio-md/blob/main/GlueX-V2-Security-Review.md)).
+
+```diff
+     uint256 public lastPartnerShare;
++    uint256 public constant MIN_SHARE = 1;
+ 
+     constructor(Token token_) {
+         token = token_;
+
+         if (surplus > 0 || slippage > 0) {
+-            // @> VULN: partnerSurplusShare may be 0, so this product is 0 and the partner is skipped
++            // FIX: reject a partner share below MIN_SHARE before the product
++            require(desc.partnerSurplusShare >= MIN_SHARE && desc.partnerSlippageShare >= MIN_SHARE, "partner share too low");
+             uint256 partnerSurplus = (surplus * desc.partnerSurplusShare) / 10000;
+```
+
+**Why it stops the exploit.** The same `run()` still mints 1000 GLX, approves the
+router, and calls `swap` with both partner shares set to 0 and a quote of 0.
+`surplus` is 1000 GLX, so the partner-share block runs, but the new `require`
+fails because 0 is below `MIN_SHARE`. `swap` reverts with `partner share too low`.
+The `transferFrom` of 1000 GLX is rolled back, `lastPartnerShare` stays 0, the
+partner is still unpaid, and the router balance stays 0.
+
+**Provenance.** Shieldify's H-02 recommendation is the `require` above. The
+report does not give a `MIN_SHARE` value. GlueX acknowledged the finding; the
+V2 report lists Fixes Review Commit Hash as N/A, and a later deployed
+`GluexRouter` still only caps partner shares. This patch sets `MIN_SHARE` to 1
+bp so a zero share reverts and any positive share still pays. The PoC's
+`GluexRouterFixed` lift of a 0 share to 10000 bps is the original control and
+is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol](patch/src/test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol);
+[test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif_patch.sol](test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_partner_paid_zero_surplus_stays` (control, original code) | PASS: partner share 0, partner holds 0, 1000 GLX stays in the router |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `partner share too low`; partner holds 0, router holds 0 |
+| `test_patched_swapPaysPartnerWhenShareMeetsMinimum` (functionality) | PASS: quote 400 GLX returned, partner paid 600 GLX surplus; a 1 bp share then pays 0.1 GLX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the `require` that reverts when
+either partner share is 0.

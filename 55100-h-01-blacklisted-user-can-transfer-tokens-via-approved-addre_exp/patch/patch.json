@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject transferFrom when the token owner is blacklisted",
+  "summary": "`transferFrom` now reverts with `AccountIsBlacklisted` when `from` is blacklisted. The existing `notBlacklisted` modifier still checks `msg.sender`. An approved spender can no longer move a blacklisted holder's balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Terplayer-BeraBTC-Security-Review.md",
+    "note": "Shieldify H-01 says transferFrom must reject a blacklisted from as well as a blacklisted caller, and the report marks the finding Fixed at bera-bitcoin 4e6ba26757bed822416a51de3feba96ad469c158. That repository is not publicly readable, so this patch applies the recommendation on the synthetic BeraBitcoin: one isBlacklisted[from] check inside transferFrom. The existing modifier still checks the caller. BeraBitcoinFixed is left unchanged. No caller denylist was added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol",
+      "patched": "patch/src/test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol"
+    }
+  ],
+  "test": "test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AccountIsBlacklisted",
+    "label": "Reverts with AccountIsBlacklisted: the approved transferFrom rolls back, and the spender's balance stays 0"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 47,
+    "title": "Fix: the token owner is checked too",
+    "text": "isBlacklisted[from] reverts AccountIsBlacklisted before the allowance is spent. The caller is not blacklisted, so the modifier let the call through; from is the blacklisted holder, so the debit does not run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The holder is credited 1000 tokens",
+      "text": "run() mints 1000 to the holder, the balance the blacklist is meant to freeze."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The holder approves the spender for 1000",
+      "text": "The allowance is written before the holder is blacklisted."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The holder is blacklisted",
+      "text": "setBlacklist marks the holder. Their own transfer must still fail."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The holder's own transfer does not move the tokens",
+      "text": "send tries transfer. The caller is the holder, so the existing caller check reverts and directMoved stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The approved spender calls transferFrom",
+      "text": "The spender is not blacklisted. transferFrom is entered with from set to the holder."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 22,
+      "occurrence": 5,
+      "title": "The caller check still passes",
+      "text": "notBlacklisted runs on this transferFrom. The spender is not blacklisted, so the caller check does not revert."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 47,
+      "title": "Fix: the blacklisted owner is rejected",
+      "text": "isBlacklisted[from] is true, so transferFrom reverts AccountIsBlacklisted. The allowance is not spent and the holder's balance is not debited."
+    }
+  ]
+}

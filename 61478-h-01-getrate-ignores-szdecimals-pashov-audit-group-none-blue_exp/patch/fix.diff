@@ -1,0 +1,31 @@
+--- a/test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol
++++ b/test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol
+@@ -68,14 +68,17 @@
+     uint8 public constant USDC_SPOT_DECIMALS = 8;
+     uint256 public constant USDC_SPOT_SCALING = 10 ** (18 - USDC_SPOT_DECIMALS);
+ 
+-    constructor(address precompile_) {
++    mapping(uint32 => uint8) public szDecimals;
++
++    constructor(address precompile_, uint32 spotMarket_, uint8 szDecimals_) {
+         SPOT_PX_PRECOMPILE_ADDRESS = precompile_;
++        szDecimals[spotMarket_] = szDecimals_;
+     }
+ 
+     function getRate(uint32 spotMarket) public view override returns (uint256) {
+         (bool success, bytes memory result) = SPOT_PX_PRECOMPILE_ADDRESS.staticcall(abi.encode(spotMarket));
+         require(success, Errors.PRECOMPILE_CALL_FAILED());
+-        uint256 scaledRate = uint256(abi.decode(result, (uint64))) * USDC_SPOT_SCALING; // @> VULN: scales by a FIXED 8-decimal factor, ignoring the asset's szDecimals; HFUN (szDecimals=2) is under-reported by 10**2 = 100x
++        uint256 scaledRate = uint256(abi.decode(result, (uint64))) * USDC_SPOT_SCALING * (10 ** szDecimals[spotMarket]); // FIX: apply the market's szDecimals, as Blueberry did in commit 289307e
+         return scaledRate;
+     }
+ }
+@@ -139,7 +142,7 @@
+     constructor() {
+         usd = new MarkerUSD(); // child nonce 1 (profit/marker token)
+         precompile = new SpotPxPrecompile(); // child nonce 2
+-        vuln = new BlueberrySpotOracle(address(precompile)); // child nonce 3 (VULN)
++        vuln = new BlueberrySpotOracle(address(precompile), HFUN_MARKET, HFUN_SZ_DECIMALS); // child nonce 3; registers HFUN szDecimals as addAsset stores AssetDetails.szDecimals
+         consumer = new OracleConsumer(IBaseOracle(address(vuln))); // child nonce 4
+ 
+         // configure the precompile with HFUN's real raw price

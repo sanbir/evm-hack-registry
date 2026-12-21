@@ -108,3 +108,35 @@ Incorrect tier tracking; protocol treasury pays higher Tier-2 APY to one staker 
 - [Sherlock judging issue #83](https://github.com/sherlock-audit/2025-05-layeredge-judging/issues/83)
 - Vulnerable source: `sherlock-audit/2025-05-layeredge` → `edgen-staking/src/stake/LayerEdgeStaking.sol` (`_checkBoundariesAndRecord`)
 - Fix: [Layer-Edge/edgen-staking#7](https://github.com/Layer-Edge/edgen-staking/pull/7)
+
+## Fix
+
+**Demote the old Tier-2 boundary when a removal leaves the Tier-2 count unchanged.** On removal, when `new_t2 == old_t2`, `_checkBoundariesAndRecord` now records rank `old_t1 + old_t2` instead of `new_t1 + new_t2`. Storage layout and the external interface are unchanged. This is the fix LayerEdge shipped ([commit d1bf990](https://github.com/Layer-Edge/edgen-staking/commit/d1bf990cd48cd0cdb63435d1f609b0b80d904b6b), [PR 7](https://github.com/Layer-Edge/edgen-staking/pull/7)).
+
+```diff
+             else if (isRemoval) {
+-                _findAndRecordTierChange(new_t1 + new_t2, n); // @> VULN: after T3 exit writes rank 6, not demoting rank 7 (last T2)
+-                // FIX: _findAndRecordTierChange(old_t1 + old_t2, n); // demote the true old T2 boundary
++                _findAndRecordTierChange(old_t1 + old_t2, n); // FIX: demote the last T2 at the old boundary
++                // protocol fix: Layer-Edge/edgen-staking#7 records old_t1+old_t2 on this branch
+             } else if (!isRemoval) {
+```
+
+**Why it stops the exploit.** After 15 minimum stakes the live tiers are 3/4/8. Rank 10 (Tier-3) then fully unstakes, so `n` is 14, `old_t1 + old_t2` is 7 and `new_t1 + new_t2` is 6. The patched branch records rank 7, so the staker who was the last Tier-2 is rewritten as Tier-3. Live tiers are 2/4/8. The PoC's `run()` still requires the buggy count of 5 Tier-2 stakers, so it reverts with `t2 bug not triggered`. `measureAndPayOverpayOneYear` is never reached, the exploit's EDGEN balance stays 0, and the 450 EDGEN overpay is not paid.
+
+**Provenance.** Sherlock judging issue 83 listed no mitigation. LayerEdge shipped the removal-branch change in [commit d1bf990](https://github.com/Layer-Edge/edgen-staking/commit/d1bf990cd48cd0cdb63435d1f609b0b80d904b6b). The same commit also swapped the add-path ranks to `new_t1 + new_t2`; this PoC already applies that add-path change so the 15-staker start state is consistent, so only the removal-branch line is patched here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol](patch/src/test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol); [test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce_patch.sol](test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_tier3ExitBreaksTierTracking` (control, original code) | PASS: live tiers 2/5/7; protocol overpay 450e18 EDGEN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `t2 bug not triggered`; exploit EDGEN balance 0; rewards reserve still 100_000e18 |
+| `test_patched_tier3ExitKeepsCorrectTiers` (honest Tier-3 exit) | PASS: after rank-10 unstake, live tiers 2/4/8; rank 7 demoted to Tier-3; overpay 0 |
+| `test_patched_stakeAndUnstakeStillWork` (honest stake/unstake) | PASS: sole staker is Tier-1; full unstake returns 3000e18 and empties the tree |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same 15-stake / Tier-3 unstake against the fixed staking contract. "Go to the fix" stops on the removal-branch call that now records rank `old_t1 + old_t2`.

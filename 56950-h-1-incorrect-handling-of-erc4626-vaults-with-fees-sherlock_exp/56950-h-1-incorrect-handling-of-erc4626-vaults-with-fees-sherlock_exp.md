@@ -81,3 +81,45 @@ Users avoid underlying vault fees; last withdrawers eat the shortfall.
 - [AuditVault finding #56950](https://github.com/Auditware/AuditVault/blob/main/findings/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.md)
 - [Sherlock issue #70](https://github.com/sherlock-audit/2025-04-burve-judging/issues/70)
 - Source: `sherlock-audit/2025-04-burve@44cba36` ValueFacet.sol
+
+## Fix
+
+**Credit only the shares the fee vault actually minted.** `addValue` still pulls `value` tokens and deposits them, then books `minted` shares instead of the pre-fee `value`. Storage layout and the external interface are unchanged.
+
+```diff
+     function addValue(address recipient, uint256 value) external {
+         uint256 realNeeded = value;
+         token.transferFrom(msg.sender, address(this), realNeeded);
+         token.approve(address(vault), realNeeded);
+-        // Deposit exact amount; fee vault mints fewer shares. // @> VULN
+-        vault.deposit(realNeeded, address(this)); // @> VULN: no fee coverage; full value credited
+-        // FIX: pull extra tokens to cover fee, OR credit only net shares
+-        valueOf[recipient] += value;
+-        totalValue += value;
++        uint256 sharesBefore = vault.balanceOf(address(this));
++        vault.deposit(realNeeded, address(this));
++        // Credit only the shares the vault minted, so a deposit fee is not socialized.
++        uint256 minted = vault.balanceOf(address(this)) - sharesBefore;
++        valueOf[recipient] += minted;
++        totalValue += minted;
+     }
+```
+
+**Why it stops the exploit.** Alice still deposits 100e18 and the 1% vault still mints 99e18 shares. The patched `addValue` credits 99e18, so `totalValue` is 1099e18 against 1099e18 assets. The run then hits `require(valueOf[Alice] == 100e18)` and reverts with `alice credit`. Alice never withdraws 100e18, residual inventory stays 1000e18, and the 1e18 hole is never opened. On a fresh patched pool the same deposit-and-withdraw leaves the seed holder able to redeem the full 1000e18.
+
+**Provenance.** The finding's mitigation ([Sherlock #70](https://github.com/sherlock-audit/2025-04-burve-judging/issues/70)) is to transfer more tokens from users to cover vault fees. Burve instead shipped a `highWaterMark` lock ([PR 71](https://github.com/itos-finance/Burve/pull/71), commit `b9917e9`) that blocks later deposits after a loss; `removeValue` still succeeds, so this reduction's first deposit-then-withdraw would still socialize the fee. Pulling extra tokens would also fail here: `Depositor` only approves `value`. The patch credits the shares the vault actually minted, the other accounting fix named above.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol](patch/src/test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol). [test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock_patch.sol](test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock_patch.sol) runs the same `Exploit.run` against it.
+
+```bash
+cd 56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Alice credited 100e18 after 99e18 shares minted; residual left with 999e18 assets against 1000e18 credited value |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice credit`; replay credits Alice 99e18, she withdraws 99e18, seed redeems 1000e18 |
+| `test_patched_depositCreditsNetAndWithdraws` (functionality) | PASS: seed 1000e18, deposit 100e18 credits 99e18, withdraw 99e18, remaining 1000e18 assets and value; partial seed withdraw of 400e18 leaves 600e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on `valueOf[recipient] += minted`, where Alice is booked 99e18 rather than 100e18.

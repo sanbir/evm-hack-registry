@@ -1,0 +1,22 @@
+--- a/test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol
++++ b/test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol
+@@ -51,7 +51,7 @@
+     /// @notice Returns (removedBalance = gross - tax, nominalTax = tax).
+     function removeValueSingle(uint256 grossAmount) external pure returns (uint256 removedBalance, uint256 nominalTax) {
+         nominalTax = (grossAmount * FEE_BPS) / 10_000;
+-        removedBalance = grossAmount - nominalTax; // tax DEDUCTED before returning
++        removedBalance = grossAmount; // FIX: tax is not deducted; the facet withdraws the full remove
+     }
+ }
+ 
+@@ -76,8 +76,8 @@
+ 
+         // the facet now owes: the user their payout AND `realTax` booked as earnings,
+         // but it only pulled `removedBalance` out of the vault
+-        token.transfer(recipient, removedBalance); // user is paid the taxed amount
+-        userReceived = removedBalance;
++        token.transfer(recipient, removedBalance - realTax); // FIX: pay net of tax, matching realRemoved - realTax
++        userReceived = removedBalance - realTax;
+         earningsBooked = realTax; // booked as protocol earnings — but no tokens were withdrawn to back it
+     }
+ }

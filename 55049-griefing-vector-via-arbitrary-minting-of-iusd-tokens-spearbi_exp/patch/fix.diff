@@ -1,0 +1,43 @@
+--- a/test/55049-griefing-vector-via-arbitrary-minting-of-iusd-tokens-spearbi.sol
++++ b/test/55049-griefing-vector-via-arbitrary-minting-of-iusd-tokens-spearbi.sol
+@@ -71,10 +71,10 @@
+         balanceOf[to] += amount;
+     }
+ 
+-    function restrictActionUntil(address who, uint256 until) external {
++    function restrictActionUntil(address who, uint256 until) external view {
+         require(msg.sender == minter, "minter");
+         if (until > restrictedUntil[who]) {
+-            restrictedUntil[who] = until;
++            return; // FIX: ActionRestriction removed; do not store the lock
+         }
+     }
+ 
+@@ -91,14 +91,14 @@
+         return true;
+     }
+ 
+-    function _checkActionRestriction(address who) internal view {
+-        require(block.timestamp >= restrictedUntil[who], "restricted");
++    function _checkActionRestriction(address) internal pure {
++        // FIX: iUSD transfers are not blocked by restrictedUntil
+     }
+ 
+-    /// @dev Verbatim shape from the report. Transfers check the sender. Mints and burns do not.
++    /// @dev Transfers update balances. A recorded lock is not enforced.
+     function _update(address _from, address _to, uint256 _value) internal {
+         if (_from != address(0) && _to != address(0)) {
+-            // check action restrictions if the transfer is not a burn nor a mint
++            // no action restriction on a transfer
+             _checkActionRestriction(_from);
+         }
+         balanceOf[_from] -= _value;
+@@ -144,7 +144,7 @@
+         usdc.transferFrom(msg.sender, address(this), amount);
+         collateral += amount;
+         iusd.mint(to, amount);
+-        // @> VULN: any caller mints iUSD to `to` and extends that address's transfer lock
++        // FIX: iUSD no longer records a transfer lock for `to`
+         iusd.restrictActionUntil(to, block.timestamp + RESTRICTION_DURATION);
+         return amount;
+     }

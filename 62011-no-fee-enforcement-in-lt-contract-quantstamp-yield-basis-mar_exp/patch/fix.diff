@@ -1,0 +1,24 @@
+--- a/test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol
++++ b/test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol
+@@ -39,7 +39,8 @@
+     constructor(Token t, address feeTo, uint256 minimum) {
+         token = t;
+         feeReceiver = feeTo;
+-        if (minimum > 0) minAdminFee = minimum;
++        // FIX: Factory initializes min_admin_fee to 10**17; a zero argument still stores that floor
++        minAdminFee = minimum > 0 ? minimum : 0.1 ether;
+     }
+ 
+     function _sqrt(uint256 x) internal pure returns (uint256 y) {
+@@ -55,8 +56,9 @@
+     function _adminFee(uint256 staked, uint256 supply) internal view returns (uint256) {
+         uint256 inside = 1e36 - (staked * 1e36) / supply;
+         uint256 root = _sqrt(inside);
+-        // @> VULN: minAdminFee is never assigned on the real LT, so this floor is 0
+-        return 1e18 - (1e18 - minAdminFee) * root / 1e18;
++        // FIX: unset storage still uses the Factory default floor of 10**17
++        uint256 floor = minAdminFee == 0 ? 0.1 ether : minAdminFee;
++        return 1e18 - (1e18 - floor) * root / 1e18;
+     }
+ 
+     function charge(uint256 gain, uint256 staked, uint256 supply) external returns (uint256 fee) {

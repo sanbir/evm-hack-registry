@@ -1,0 +1,21 @@
+--- a/test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol
++++ b/test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol
+@@ -69,15 +69,15 @@
+             require(allowed >= shares_, "allowance");
+             if (allowed != type(uint256).max) allowance[owner_][msg.sender] = allowed - shares_;
+         }
+-        _beforeWithdraw(assets_, shares_);
++        _beforeWithdraw(owner_, assets_, shares_);
+         balanceOf[owner_] -= shares_;
+         totalSupply -= shares_;
+         depositEscrow -= assets_;
+         usdc.transfer(receiver, assets_);
+     }
+ 
+-    function _beforeWithdraw(uint256 assets_, uint256 shares_) internal {
+-        Request storage request = requests[msg.sender]; // @> VULN: approved withdraw debits the caller and burns the owner's shares
++    function _beforeWithdraw(address owner_, uint256 assets_, uint256 shares_) internal {
++        Request storage request = requests[owner_]; // FIX: debit the share owner's request, not the caller
+         require(request.assets >= assets_, "assets");
+         require(request.shares >= shares_, "shares");
+         request.assets -= assets_;

@@ -94,3 +94,39 @@ Snapshot slot0, liquidity, and the ticks around the opening tick inside `_before
 
 - `severity/high`
 - `vuln/defi/sandwich-attack` · `vuln/logic/missing-state-update`
+
+## Fix
+
+**Snapshot the opening reserves in `_before`, before the first swap.** On a new block the hook now copies `snapA` and `snapB`, sets `ticksReady`, and stamps `blockNumber` before the swap runs. Storage layout and the swap interface stay the same. `_after` is unchanged; it no longer initializes the checkpoint because the block is already stamped. This is the fix OpenZeppelin shipped in the RC2 `AntiSandwichHook`, which records the start-of-block checkpoint in `_beforeSwap` ([source at 3e9fa22](https://github.com/OpenZeppelin/uniswap-hooks/blob/3e9fa228ec0f7fe05a95e09e25442466b459a712/src/general/AntiSandwichHook.sol)).
+
+```diff
+     function _before() internal {
+-        if (blockNumber != block.number) slot0Tick = pool.tick();
++        if (blockNumber != block.number) {
++            slot0Tick = pool.tick();
++            // FIX: snapshot opening reserves before the first swap, independent of tick direction
++            snapA = pool.reserveA();
++            snapB = pool.reserveB();
++            ticksReady = true;
++            blockNumber = block.number;
++        }
+     }
+```
+
+**Why it stops the exploit.** The first swap still sells 400 A and the tick falls. The opening 1000/1000 reserves were already copied in `_before`, so `ticksReady` stays true for the rest of the block. The back-run is then capped at `snapA * amountIn / (snapB + amountIn)` and returns 222222222222222222221 wei of A against 400 A spent. `gained = backA - FRONT` underflows, `run()` reverts, and the pool stays at 1000 A / 1000 B.
+
+**Provenance.** The RC1 audit recommended initializing the full start-of-block snapshot in `_beforeSwap`. OpenZeppelin first moved checkpointing into `_beforeSwap` in [commit 6c93290](https://github.com/OpenZeppelin/uniswap-hooks/commit/6c9329003c37277f6d9d0ee1b854a4397a71d59e), but that commit still used the one-sided `tick < tickAfter` loop. The RC2 hook at 3e9fa22 snapshots slot0, ticks, and liquidity in `_beforeSwap` before the swap. This patch applies that start-of-block snapshot to the PoC hook.
+
+**Verified with Foundry.** The patched copy of the PoC contracts is [patch/src/test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol](patch/src/test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol); [test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale_patch.sol](test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_backrun_clears_about_50_A` (control, original code) | PASS: searcher nets 49999999999999999998 wei of A; victim receives 47619047619047619047 wei of B |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on arithmetic underflow; searcher still holds 400 A; pool remains 1000/1000 |
+| `test_patched_swapsStillWorkAndCapAtOpen` (honest swaps) | PASS: first 100 A fill returns 90909090909090909090 wei of B; reverse swap is capped at 83333333333333333332 wei of A |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hook. "Go to the fix" stops on the `_before` snapshot that copies the opening reserves.

@@ -1,0 +1,14 @@
+--- a/test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol
++++ b/test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol
+@@ -71,9 +71,9 @@
+ 
+     function withdraw(uint256 amount) external {
+         require(balances[msg.sender] >= amount, "bal");
+-        // @> VULN: token transfer notifies the recipient before balances is decreased
+-        token.transfer(msg.sender, amount);
++        // FIX: decrease the trader balance before the token transfer notifies
+         balances[msg.sender] -= amount;
++        token.transfer(msg.sender, amount);
+     }
+ }
+ 

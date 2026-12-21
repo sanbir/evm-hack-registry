@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward the winning bet minus the manager share to staking",
+  "summary": "On a win, `Flip` now sends `stakingAmount = betAmount - managerFee` to staking instead of `fee - managerFee`. A 100 bet with a 0 manager share returns 100, Flip ends at 0, and `run()` reverts on `require(locked == 90 ether)`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-05.md",
+    "note": "Pashov C-02 recommends replacing stakingFee = fee - managerFee with stakingAmount = game.betAmount - managerFee and transferring that amount to staking. The report names a fixes-review commit a3b2f1e75eed8c76aa3c4e03211540eb9b2aca99, but play-turbo/coinflip-contracts is not publicly reachable, so the shipped tree could not be checked. The patch applies the recommendation on the vulnerable branch of this reduction. The existing fixedForward control branch is left unchanged. Storage layout and the resolveWin signature stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "patched": "patch/src/test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol"
+    }
+  ],
+  "test": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "locked",
+    "label": "Reverts with locked: Flip forwards the 100 bet and holds 0, so the run's check for 90 locked fails and the 90 is not left in Flip"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+    "line": 99,
+    "title": "Fix: Flip forwards the whole 100 bet",
+    "text": "stakingAmount is betAmount - managerFee = 100. Flip transfers 100 to staking. Nothing from this bet remains in Flip."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 133,
+      "title": "The player bets 100",
+      "text": "run() starts as before. Flip pulls 100. The published scenario is one coin, one head, a 10% fee, and a win."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 134,
+      "title": "The win is settled",
+      "text": "Gross payout is 200 and the fee is 10, so staking is asked for 190."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 86,
+      "title": "Staking pays the player 190",
+      "text": "The pool sends netPayout before any of the bet is returned."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 88,
+      "title": "The manager share of the fee is 0",
+      "text": "managerFee is 0, so stakingAmount is the whole 100 bet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 99,
+      "title": "Fix: Flip forwards the whole bet",
+      "text": "The manager transfer is skipped. Flip sends stakingAmount of 100 to staking and keeps 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol",
+      "line": 136,
+      "title": "The 90 lock never sticks",
+      "text": "run() requires locked == 90. Flip holds 0, so require reverts with locked. The transfers roll back: Flip holds 0, staking holds 1000, and the player still holds 200."
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+--- a/test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol
++++ b/test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol
+@@ -68,6 +68,8 @@
+     uint256 public totalLiquidity;
+     mapping(address => uint256) public userLiquidity;
+     RewardData public rewardData;
++    mapping(address => bool) public allowedRewardToken;
++    address public constant REWARD_ADMIN = address(0xA11CE);
+ 
+     constructor(Token _lp, Token _reward) {
+         lp = _lp;
+@@ -75,6 +77,11 @@
+         nowTs = 1_700_000_000;
+     }
+ 
++    function allowRewardToken(address token) external {
++        require(msg.sender == REWARD_ADMIN, "admin");
++        allowedRewardToken[token] = true;
++    }
++
+     function advance(uint256 dt) external {
+         nowTs += dt;
+     }
+@@ -95,8 +102,9 @@
+         lp.transferFrom(msg.sender, address(this), amount);
+     }
+ 
+-    /// @dev Permissionless. No token allowlist and no caller check.
++    /// @dev Reward token must be allowlisted. Anyone may still notify an allowed token.
+     function depositRewards(uint256 amount, uint256 duration) external {
++        require(allowedRewardToken[address(reward)], "allowlist");
+         require(duration >= 1 weeks, "duration");
+         reward.transferFrom(msg.sender, address(this), amount);
+         uint256 rate = amount / duration;

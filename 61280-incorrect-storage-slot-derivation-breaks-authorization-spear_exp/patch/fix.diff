@@ -1,0 +1,55 @@
+--- a/test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear.sol
++++ b/test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear.sol
+@@ -6,11 +6,11 @@
+     authorization (Spearbit May 2025, #61280)
+ 
+     SYNTHETIC, CHEATCODE-FREE reduction for the EVM Playground.
+-    Root cause: EmissaryLib._getEmissaryConfig packs sponsor at 0x14 then
+-    overwrites it with lockTag at 0x20, so keccak256(0x1c, 0x24) never
+-    includes the sponsor. All sponsors share one emissary config per lockTag;
+-    an attacker assigns their emissary and claims any user's resource locks.
+-    Vulnerable assembly preserved VERBATIM (@> VULN).
++    Patched packing: _emissarySlot writes lockTag at 0x34 instead of 0x20,
++    so keccak256(0x1c, 0x24) hashes scope + sponsor + lockTag without
++    overlap. Each sponsor keeps a separate emissary config per lockTag.
++    assignEmissary can no longer overwrite another user's slot.
++    Exploit comments still describe the original shared-slot check.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ contract MockERC20 {
+@@ -52,7 +52,7 @@
+ /// @notice Reduction of The Compact emissary config + resource-lock claim path.
+ ///         Source: EmissaryLib.sol#L65-L84 (Spearbit Uniswap The Compact May 2025).
+ contract TheCompact {
+-    uint256 private constant _EMISSARY_SCOPE = 0x2d5c707;
++    uint256 private constant _EMISSARY_SCOPE = 0x2d5c707e;
+ 
+     MockERC20 public immutable token;
+     /// @dev Locked balances keyed by sponsor => lockTag (authorization is via emissary slot).
+@@ -96,19 +96,18 @@
+         require(token.transfer(to, amount), "out");
+     }
+ 
+-    /// @dev Vulnerable slot derivation — sponsor is overwritten by lockTag in memory.
++    /// @dev Slot derivation packs scope, sponsor, and lockTag without overlap.
+     function _emissarySlot(address sponsor, bytes12 lockTag) internal pure returns (bytes32 slot) {
+         uint256 scope = _EMISSARY_SCOPE;
+         assembly ("memory-safe") {
+             // Pack data for computing storage slot.
+-            mstore(0x14, sponsor) // Offset 0x14 (20 bytes): Store 20-byte sponsor address
+-            mstore(0, scope) // Offset 0 (0 bytes): Store 4-byte scope value
+-            mstore(0x20, lockTag) // Offset 0x20 (12 bytes): Store 12-byte lock tag
+-            // Compute storage slot from packed data.
+-            // Intended: scope + sponsor + lockTag. Actual: sponsor wiped by lockTag.
+-            slot := keccak256(0x1c, 0x24) // @> VULN: lockTag at 0x20 overwrites sponsor — slot ignores sponsor, so any caller shares one emissary config per lockTag
++            mstore(0x14, sponsor) // 20-byte sponsor at 0x20
++            mstore(0, scope) // 4-byte scope at 0x1c
++            mstore(0x34, lockTag) // 12-byte lockTag at 0x34; does not overwrite sponsor
++            // Hash 0x24 bytes from 0x1c: scope + sponsor + lockTag
++            slot := keccak256(0x1c, 0x24)
++            mstore(0x34, 0) // clear lockTag overflow into the free-memory pointer
+         }
+-        // FIX: mstore(0x00, scope4); mstore(0x04, sponsor); mstore(0x24, lockTag); slot := keccak256(0x00, 0x30)
+     }
+ }
+ 

@@ -95,6 +95,54 @@ Anyone can add ranges until swaps on that pool no longer fit in the gas availabl
 
 Cap `poolLpTokens` at five, which is what Valkyrie commit `7af7783` enforces. `createRange` past the cap must revert so `afterSwap` cannot be grown until it runs out of gas.
 
+## Fix
+
+**Cap createRange at five ranges per pool.** `createRange` now requires `poolLpTokens.length < 5`
+before it pushes another LP token. That one check is the whole change: the storage layout, the
+interface, `afterSwap` and the per-range notify loop are as before. This is the fix Paladin
+shipped ([Valkyrie commit 7af7783](https://github.com/PaladinFinance/Valkyrie/commit/7af7783b2236598193ef0b4fa66032b91e3e4e40)):
+a maximum of five ranges per pool. Cyfrin verified the cap.
+
+```diff
+     function createRange() external returns (address lpToken) {
+-        // @> VULN: permissionless push, so poolLpTokens grows without a cap
++        require(poolLpTokens.length < 5, "max ranges");
+         lpToken = address(uint160(poolLpTokens.length + 1));
+         poolLpTokens.push(lpToken);
+     }
+```
+
+**Why it stops the exploit.** The attack needs six ranges so `afterSwap` writes more storage
+than the swap's 770000 gas stipend. With the fix the sixth `createRange` reverts with
+`max ranges`, `run()` reverts with it, and the pool never holds six ranges. The swap that
+would have refunded 1000 IN and paid 0 OUT is never reached. Five ranges still fit: the same
+1000 IN swap pays 1000 OUT.
+
+**Provenance.** Cyfrin recommended making range creation permissioned and constraining the
+maximum. Paladin kept `createRange` permissionless and enforced a maximum of five ranges per
+pool (commit `7af7783`; Cyfrin: "Verified. A maximum of five ranges per pool has been
+enforced."). The patch applies that shipped cap to this reduction's `MultiRangeHook`. The
+PoC's existing `MultiRangeHookFixed` control contract is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol](patch/src/test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol);
+[test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n_patch.sol](test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_six_ranges_block_the_swap` (control, original code) | PASS: six ranges, swap fails, 1000 IN stays with the user, 0 OUT paid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `max ranges`; rangeCount stays 0 |
+| `test_patched_fiveRangesStillSwap` (functionality) | PASS: five ranges swap 1000 IN for 1000 OUT; a sixth `createRange` is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the sixth `createRange`, which
+now reverts with `max ranges`.
+
 ## Sources
 
 - [AuditVault finding 61561](https://github.com/Auditware/AuditVault/blob/main/findings/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.md)

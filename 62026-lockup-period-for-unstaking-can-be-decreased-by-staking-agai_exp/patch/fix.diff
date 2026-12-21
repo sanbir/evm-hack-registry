@@ -1,0 +1,16 @@
+--- a/test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol
++++ b/test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol
+@@ -65,8 +65,11 @@
+             if (rejectShorter) {
+                 require(newUnlock >= p.unlock, "shorter lock");
+             }
+-            // @> VULN: weighted average can move an existing unlock earlier
+-            p.unlock = (p.amount * p.unlock + amount * newUnlock) / (p.amount + amount);
++            // FIX: floor the weighted average at the existing unlock and the new unlock
++            uint256 averaged = (p.amount * p.unlock + amount * newUnlock) / (p.amount + amount);
++            if (averaged < p.unlock) averaged = p.unlock;
++            if (averaged < newUnlock) averaged = newUnlock;
++            p.unlock = averaged;
+             p.amount += amount;
+         }
+     }

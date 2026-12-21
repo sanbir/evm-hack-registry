@@ -1,0 +1,22 @@
+--- a/test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol
++++ b/test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol
+@@ -48,6 +48,7 @@
+     struct Emissions {
+         uint256 amount;
+         bool distributed;
++        bool killedDistributed;
+     }
+ }
+ 
+@@ -238,7 +239,10 @@
+             ps.globalTotalVotes;
+ 
+         if (gauge[_pool].isAlive == false) {
+-            kitten.transfer(address(minter), emissions); // @> VULN: killed branch routes emissions back to minter but never sets es.distributed=true, so distribute(killedGauge) can be replayed every call and drain the Voter
++            // FIX: one killed-gauge clawback per period. es.distributed stays false so a revived gauge can still be paid.
++            if (es.killedDistributed) return;
++            es.killedDistributed = true;
++            kitten.transfer(address(minter), emissions);
+             emissions = 0;
+         } else {
+             es.amount = emissions;

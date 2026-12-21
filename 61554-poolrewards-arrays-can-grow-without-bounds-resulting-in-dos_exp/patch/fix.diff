@@ -1,0 +1,24 @@
+--- a/test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol
++++ b/test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol
+@@ -38,9 +38,13 @@
+     mapping(address => uint256) public rewardPerToken;
+     mapping(address => mapping(address => uint256)) public userPaid;
+     mapping(address => uint256) public touched;
++    mapping(address => bool) public allowedRewardToken;
+ 
++    error RewardTokenNotAllowed(address rewardToken);
++
+     constructor(RewardToken t) {
+         token = t;
++        allowedRewardToken[address(t)] = true;
+     }
+ 
+     function rewardCount() external view returns (uint256) {
+@@ -48,6 +52,7 @@
+     }
+ 
+     function addReward(address rewardToken) external {
++        if (!allowedRewardToken[rewardToken]) revert RewardTokenNotAllowed(rewardToken);
+         uint256 n = poolRewards.length;
+         for (uint256 i; i < n; i++) {
+             if (poolRewards[i] == rewardToken) return;

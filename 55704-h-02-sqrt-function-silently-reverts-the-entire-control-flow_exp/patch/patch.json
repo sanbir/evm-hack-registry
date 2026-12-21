@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return packed 0 from sqrt instead of stopping the call frame",
+  "summary": "On packedFloat 0, the inlined `sqrt` now assigns `r = 0` and continues, matching Forte's shipped `return a`. Settlement after `sqrt(0)` runs and the call returns a 32-byte word instead of empty success.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Forte-Service-Company-Ltd/float128/commit/c81dcea8e0cebdcc23036d77648982cc8531aab2",
+    "note": "Code4rena recommended replacing `stop()` with `r := 0; leave` inside `sqrt`. Forte shipped PR #36 / commit c81dcea instead: `if (packedFloat.unwrap(a) == 0) return a;` and deleted the `stop()` branch. This PoC inlines `sqrt` into `computeAndSettle`, so a Yul `leave` would exit the consumer and still skip settlement. The patch maps the shipped early-return onto that inlined body: on `a == 0` set `r = 0` and fall through so settlement still runs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "patched": "patch/src/test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol"
+    }
+  ],
+  "test": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stop() returns empty data, not packed 0",
+    "label": "run() reverts: computeAndSettle(0) now returns a 32-byte word and sets settled, so the PoC's empty-returndata check fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+    "line": 50,
+    "title": "Fix: sqrt(0) returns 0 and the call frame continues",
+    "text": "packedFloat 0 no longer hits `stop()`. The inlined sqrt writes `r = 0` and `computeAndSettle` continues into settlement, then returns a 32-byte ABI word."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 76,
+      "title": "Control: non-zero sqrt still settles",
+      "text": "computeAndSettle(1) falls through the zero path and marks settlement complete, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 85,
+      "title": "Reset oracle before the zero probe",
+      "text": "settled is cleared so the zero-path settlement is observable."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 89,
+      "title": "Call computeAndSettle(0)",
+      "text": "packedFloat 0 enters the inlined Float128.sqrt zero path."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 50,
+      "title": "Fix: sqrt(0) yields 0 without stopping",
+      "text": "The patched branch assigns r = 0 and continues. Settlement is no longer skipped."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 57,
+      "occurrence": 2,
+      "title": "Settlement now runs on the zero path",
+      "text": "settled is set true after sqrt(0), the body that stop() previously skipped."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol",
+      "line": 94,
+      "title": "run() reverts: returndata is no longer empty",
+      "text": "computeAndSettle(0) returns a 32-byte word, so require(retZ.length == 0) fails with \"stop() returns empty data, not packed 0\"."
+    }
+  ]
+}

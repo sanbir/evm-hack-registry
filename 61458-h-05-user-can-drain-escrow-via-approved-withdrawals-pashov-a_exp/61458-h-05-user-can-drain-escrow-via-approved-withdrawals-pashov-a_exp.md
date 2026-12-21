@@ -74,6 +74,43 @@ flowchart TD
 
 Debit `requests[owner]`, and require the owner to be the user whose shares are burned.
 
+## Fix
+
+**Debit the share owner's redeem request on withdraw.** `withdraw` now passes `owner_` into `_beforeWithdraw`, and the hook loads `requests[owner_]` instead of `requests[msg.sender]`. Storage layout and the external `withdraw` interface stay the same. This is the fix Blueberry shipped ([commit 09f1d2e](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/09f1d2e0384d78b01fb4cf2dfe2ea6e7228fddf7)).
+
+```diff
+-        _beforeWithdraw(assets_, shares_);
++        _beforeWithdraw(owner_, assets_, shares_);
+         balanceOf[owner_] -= shares_;
+         totalSupply -= shares_;
+         depositEscrow -= assets_;
+         usdc.transfer(receiver, assets_);
+     }
+
+-    function _beforeWithdraw(uint256 assets_, uint256 shares_) internal {
+-        Request storage request = requests[msg.sender]; // @> VULN: approved withdraw debits the caller and burns the owner's shares
++    function _beforeWithdraw(address owner_, uint256 assets_, uint256 shares_) internal {
++        Request storage request = requests[owner_]; // FIX: debit the share owner's request, not the caller
+```
+
+**Why it stops the exploit.** Address1 still calls `withdraw(400, address1, address2)` after Address2 has approved it. The hook now consumes Address2's 400-share request, matching the shares the vault burns. Address1's own request stays open, so the next `requestRedeem(400)` reverts with `shares`. `run()` does not finish, the vault still holds 2000 USDC, and the deposit escrow stays at 0.
+
+**Provenance.** Pashov H-05 recommended passing `owner` into `_beforeWithdraw` and debiting that owner's request. Blueberry made that change in commit 09f1d2e; the later fixes-review commit `03dc79d` already contains it. The patch applies those three lines to this PoC's `Vault`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol](patch/src/test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol); [test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a_patch.sol](test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_burns_owner_shares_and_locks_escrow` (control, original code) | PASS: Address1 receives 800 USDC, Address2's request stays at 400 assets, deposit escrow holds 400, the remaining holder's 1200-share redeem reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shares`; vault still holds 2000 USDC, deposit escrow 0, both 400-share balances intact |
+| `test_patched_ownerAndApprovedWithdrawStillWork` (functionality) | PASS: owner withdraw pays 400; approved withdraw pays the receiver 400 and clears the owner's request; the remaining holder exits with 1200 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on `_beforeWithdraw` loading `requests[owner_]`.
+
 ## How to reproduce
 
 ```bash

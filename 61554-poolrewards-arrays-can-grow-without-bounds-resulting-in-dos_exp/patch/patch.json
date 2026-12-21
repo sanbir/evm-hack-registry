@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allowlist reward tokens before they can enter poolRewards",
+  "summary": "`addReward` now reverts unless `rewardToken` is on `allowedRewardToken`. The constructor lists the pool's `RewardToken`. Spam addresses never enter `poolRewards`, so the 160000 gas stipend still covers the single listed token and `claim` can pay.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/b95ae97a67eca4e1e33cafc636ae3d3d3c1af088",
+    "note": "Cyfrin recommended limiting reward distribution to permissioned, widely-used tokens. Paladin shipped a reward-token allowlist in commit b95ae97; Cyfrin verified it. The Valkyrie repository is not publicly reachable, so the shipped change is taken from the finding's retest notes. This model has no separate admin and the Exploit deploys PoolRewards, so the constructor lists the RewardToken the pool was given. PoolRewardsCapped is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "patched": "patch/src/test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol"
+    }
+  ],
+  "test": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RewardTokenNotAllowed",
+    "label": "Reverts with RewardTokenNotAllowed: spam address 1 is not listed, poolRewards stays at the real token, and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+    "line": 55,
+    "occurrence": 6,
+    "title": "Fix: addReward rejects an unlisted token",
+    "text": "The first addReward lists the real RWD token, which the constructor allowed. The attacker's first spam address is not on allowedRewardToken, so addReward reverts with RewardTokenNotAllowed and poolRewards never grows past one entry."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "line": 156,
+      "title": "Same run: the real reward token is registered",
+      "text": "run() starts as before. The first poolRewards entry is the token that holds the LP's 1,000 RWD."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "line": 55,
+      "occurrence": 1,
+      "title": "The listed RWD token passes the allowlist",
+      "text": "allowedRewardToken is true for the RewardToken the constructor stored, so addReward still pushes it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "line": 157,
+      "title": "1,000 RWD are funded into the pool",
+      "text": "This is the balance claim is supposed to pay the LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "line": 159,
+      "title": "The attacker tries to push a spam address",
+      "text": "The loop still calls addReward with address 1, the first of the six spam entries."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol",
+      "line": 55,
+      "occurrence": 6,
+      "title": "Fix: the unlisted token is rejected",
+      "text": "address 1 is not on allowedRewardToken. addReward reverts with RewardTokenNotAllowed, the six spam pushes never land, and run() is rolled back. The pool is not left holding 1,000 RWD behind a seven-entry loop."
+    }
+  ]
+}

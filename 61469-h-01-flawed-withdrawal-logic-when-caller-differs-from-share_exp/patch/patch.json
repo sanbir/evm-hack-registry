@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow withdraw and redeem only when the caller is the share owner",
+  "summary": "HyperEvmVault._withdraw now requires `caller == owner`, the check Blueberry shipped in PR #23. An approved spender can no longer redeem the owner's shares, so `previewRedeem` never pays out on the caller's more favourable `redeemRequests` snapshot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/pull/23",
+    "note": "Pashov recommended overriding withdraw()/redeem() so conversion uses $.redeemRequests[owner]. Blueberry instead merged PR #23 (commit 032f7cd): HyperEvmVault._withdraw requires caller == owner and reverts OnlyOwnerCanWithdraw. The patch applies that shipped check. The reduction uses the string \"OnlyOwnerCanWithdraw\" rather than the protocol's custom error, matching the rest of this file's require strings. previewWithdraw/previewRedeem are left keyed by msg.sender, as in the shipped vault."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "patched": "patch/src/test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol"
+    }
+  ],
+  "test": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OnlyOwnerCanWithdraw",
+    "label": "Reverts with OnlyOwnerCanWithdraw: the spender cannot redeem the owner's shares, and the vault pays out nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+    "line": 245,
+    "title": "Fix: _withdraw reverts unless the caller is the share owner",
+    "text": "redeem() still asks previewRedeem for the payout, then calls _withdraw with caller = attacker and owner = victim. The new require(caller == owner) fails with OnlyOwnerCanWithdraw, so the owner's shares are not burned and the vault transfers nothing."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "line": 137,
+      "title": "Same setup: first deposit mints shares 1:1",
+      "text": "run() starts as before. The first honest deposit mints vault shares 1:1 for assets. The owner and attacker deposits happen later."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "line": 207,
+      "occurrence": 2,
+      "title": "Attacker sets redeemPrice to 3e18",
+      "text": "After depositing, the attacker writes redeemPrice = 3e18. The owner's earlier request was recorded at 1e18 and is worth 100e18; the attacker has not recorded its own request yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "line": 117,
+      "title": "Owner still approves the attacker as spender",
+      "text": "The victim owner grants the attacker a 100e18 share allowance, the ERC4626 flow where the redeeming caller differs from the share owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "line": 228,
+      "title": "previewRedeem still reads the caller's request",
+      "text": "The attacker calls redeem(100e18, attacker, owner). previewRedeem is unchanged and still reads redeemRequests[msg.sender], so it still computes 300e18. The payout never happens: _withdraw runs next."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol",
+      "line": 245,
+      "title": "Fix: caller is not the owner, redeem reverts",
+      "text": "HyperEvmVault._withdraw requires caller == owner. The attacker is not the share owner, so the call reverts OnlyOwnerCanWithdraw. The owner's 100e18 shares stay put and the vault transfers 0."
+    }
+  ]
+}

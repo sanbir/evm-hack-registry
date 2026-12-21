@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint each request on the cumulative amount already requested",
+  "summary": "`run()` now stores `cumulativeWithdrawn` on each request and then adds that request's size, matching Valantis's `cumulativeAmountToken1LPWithdrawal`. After the 10 HYPE fill the later request needs 11, so `claim` reverts `cannotYetClaim` and the later LP receives 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ValantisLabs/valantis-stex/blob/main/src/withdrawal-modules/stHYPEWithdrawalModule.sol",
+    "note": "Hexens VLTS3-9 recommended checkpointing a cumulative withdrawn amount so claim follows request order (status Fixed). The public stHYPEWithdrawalModule stores cumulativeAmountToken1LPWithdrawal on the request before adding the new amount, and claim still requires cumulativeAmountToken1ClaimableLPWithdrawal >= checkpoint + amount. This reduction applies that checkpoint. QueueFixed, the control contract, is left unchanged. Honest open/update/claim helpers were appended so the patched module can still pay the first LP."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "patched": "patch/src/test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol"
+    }
+  ],
+  "test": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cannotYetClaim",
+    "label": "Reverts with cannotYetClaim: the later LP receives 0, the first LP receives 0, and the module keeps 10 HYPE"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+    "line": 60,
+    "title": "Fix: the later request needs 11 and the fill is only 10",
+    "text": "The later request stored checkpoint 10. laterNeed is 10 + 1 = 11. cumulativeClaimable is 10, so 10 < 11 and run() reverts cannotYetClaim. The later LP is not paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "line": 48,
+      "title": "The first LP requests 10 HYPE",
+      "text": "The checkpoint is cumulativeWithdrawn, still 0. The request then adds 10 to that cursor. The 10 HYPE from the overseer is already in the module, and update() has not moved the claimable cursor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "line": 51,
+      "title": "The later LP requests 1 HYPE at cursor 10",
+      "text": "This request stores 10, the amount already requested. It then adds 1, so a later claim will need 11."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "line": 57,
+      "title": "The claimable cumulative becomes 10",
+      "text": "Balance is 10 HYPE and the cached claimable amount was 0, so cumulativeClaimable increases by 10. That covers the first request and not the later one."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "line": 58,
+      "title": "The later request needs 11 HYPE",
+      "text": "checkpoint 10 plus amount 1 is 11. The first request still needs 10. The later cursor now sits after the earlier request."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol",
+      "line": 60,
+      "title": "Fix: 10 is not enough for the later request",
+      "text": "cumulativeClaimable < 11 is true, so run() reverts cannotYetClaim. The later LP receives 0 and the module keeps the 10 HYPE fill."
+    }
+  ]
+}

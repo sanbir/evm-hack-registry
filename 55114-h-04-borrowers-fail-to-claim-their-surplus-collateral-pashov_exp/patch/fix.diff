@@ -1,0 +1,13 @@
+--- a/test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol
++++ b/test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol
+@@ -55,8 +55,8 @@
+         uint256 claimableColl = surplusBalances[msg.sender];
+         require(claimableColl > 0, "No collateral available to claim");
+         surplusBalances[msg.sender] = 0;
+-        // @> VULN: the collateral is staked, so this transfer pulls from the TroveManager and reverts.
+-        collateralToken.transfer(receiver, claimableColl);
++        // FIX: the collateral is in the Staker, so withdraw it from there.
++        staker.onWithdrawal(receiver, claimableColl);
+     }
+ 
+     function claimFixed(address receiver) external {

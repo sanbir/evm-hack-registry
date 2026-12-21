@@ -94,3 +94,57 @@ cd 61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: with `TVL = 1000e18`, `requestSum = 400e18`, and a `2%` annual fee, the verbatim `_calculateFee(_totalEscrowValue())` chain charges `4e18` instead of `12e18`, and the `8e18` under-collected fee is minted to the SINK marker as the harm magnitude. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Charge the management fee on the already-netted grossAssets.** `_calculateFee` drops the
+second subtraction of `$.requestSum.assets` and multiplies `grossAssets` by the fee rate.
+`_totalEscrowValue` still returns TVL minus pending redemptions, so the fee base is that
+once-netted value. Storage layout and the external interface are unchanged. This is the fix
+Blueberry shipped ([commit bc685d7](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/bc685d720c685eb52958c86ae6f6a7043f7e6126)).
+
+```diff
+         // Calculate time elapsed since last fee collection
+         uint256 timeElapsed = block.timestamp - $.lastFeeCollectionTimestamp;
+ 
+-        // We subtract the pending redemption requests from the total asset value to avoid taking more fees than needed from
+-        //    users who do not have any pending redemption requests
+-        uint256 eligibleForFeeTake = grossAssets - $.requestSum.assets; // @> VULN: `grossAssets` already had `$.requestSum.assets` subtracted in `_totalEscrowValue`, so this subtracts it a SECOND time -> fee undercharged (or underflow/revert)
+         // Calculate the pro-rated management fee based on time elapsed
+-        feeAmount_ = eligibleForFeeTake * $.managementFeeBps * timeElapsed / BPS_DENOMINATOR / ONE_YEAR;
++        feeAmount_ = grossAssets * $.managementFeeBps * timeElapsed / BPS_DENOMINATOR / ONE_YEAR;
+```
+
+**Why it stops the exploit.** With TVL `1000e18` and `400e18` pending, `_totalEscrowValue`
+returns `600e18`. The patched `_calculateFee` charges `2%` of that `600e18`, so `previewFee`
+returns `12e18`. The run's `require(feeBuggy < feeCorrect, "fee not undercollected")` then
+fails, the whole `run()` is rolled back, and the sink holds `0` instead of the `8e18`
+shortfall. A pending amount that would have underflowed the second subtraction (`600e18`
+pending against `1000e18` TVL) now returns an `8e18` fee instead of reverting.
+
+**Provenance.** Pashov C-01 recommended updating `_calculateFee` so it does not subtract
+`$.requestSum.assets` again
+([report](https://github.com/pashov/audits/blob/master/team/md/Blueberry-security-review_2025-03-26.md)).
+Blueberry applied that in
+[bc685d7](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/bc685d720c685eb52958c86ae6f6a7043f7e6126)
+("Remove the double subtraction from fee take"): delete `eligibleForFeeTake` and compute
+the fee from `grossAssets`. The patch is that same change on this PoC's `HyperEvmVault`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset.sol](patch/src/test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset.sol);
+[test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset_patch.sol](test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_doubleSubtract_underchargesFee` (control, original code) | PASS: grossAssets `600e18`, buggy fee `4e18`, correct fee `12e18`, shortfall `8e18` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee not undercollected`; sink holds `0`; `previewFee` returns `12e18` |
+| `test_patched_feeUsesNettedGrossAssets` (functionality) | PASS: fee `20e18` with no pending, `12e18` with `400e18` pending, `8e18` with `600e18` pending |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the fee multiply that now uses
+`grossAssets`.

@@ -76,6 +76,50 @@ The caller receives 60 quote tokens that belonged to the other LP. Those 60 were
 
 Compute the passive fee on `totalClaimedShares * price`, and subtract that fee from `lobReservesByTokenId` when the unfilled fee is returned.
 
+## Fix
+
+**Subtract the returned unfilled fee from reserves.** `_claimOrder` still pays the fee recipient the fee on the filled shares and still transfers the unfilled fee back to the caller. The reserve decrease now includes that returned fee as well. Storage layout and the external interface stay as they are. `ProxyLOBFixed` is unchanged.
+
+```diff
+     function _claimOrder(uint256 executedShares, uint256 totalClaimedShares, uint256 price) internal {
+         uint256 executedValue = executedShares * price;
+-        // @> VULN: the fee removed from lobReservesByTokenId uses executed shares, not the shares whose fee is returned
++        // Fee paid on the filled shares. The unfilled fee is returned and leaves reserves with it.
+         uint256 passiveFee = _mulWadUp(executedValue, passiveCommissionRate);
+         uint256 returnedValue = totalClaimedShares * price;
+         uint256 feeOnClaim = _mulWadUp(returnedValue, passiveCommissionRate);
+         uint256 unfilledValue = returnedValue - executedValue;
+         uint256 unfilledFee = feeOnClaim - passiveFee;
+         passiveFeeRemoved = passiveFee;
+         feeReturned = unfilledFee;
+-        lobReservesByTokenId -= executedValue + passiveFee + unfilledValue;
++        lobReservesByTokenId -= executedValue + passiveFee + unfilledValue + unfilledFee;
+         quote.transfer(address(uint160(1)), executedValue);
+         quote.transfer(address(uint160(2)), passiveFee);
+         quote.transfer(msg.sender, unfilledValue + unfilledFee);
+         phantom = lobReservesByTokenId;
+     }
+```
+
+**Why it stops the exploit.** A 1,000-share bid at 1 quote token with a 10% fee locks 1,100. Filling 400 still returns 600 of principal and 60 of fee, and still pays 40 to the fee recipient. Reserves now fall by 400 + 40 + 600 + 60, so `lobReservesByTokenId` is 0 and `phantom` is 0. `withdrawReserves` transfers 0, and the other LP's 60 stays in the book. `run()` still requires `stolen == 60 ether` and reverts with `phantom`, so the call rolls back: the caller holds 0, the book holds 0, and reserves are 0. A claim that is allowed to finish returns 660 to the caller, pays a filled fee of 40, leaves reserves at 0, and leaves the other LP's 60 in the book.
+
+**Provenance.** MixBytes marks finding 4 Fixed in [derivatives-engine `2b64cbc`](https://github.com/longgammalabs/derivatives-engine/commit/2b64cbc74e87a4c5204bd436614071d5731cac41) ([report](https://github.com/mixbytes/audits_public/blob/master/Hanji/Liquidity%20Vault/README.md#4-double-counted-fees-in-partial-bid-claims)). That repository is not public, so this patch follows the published recommendation: take the unclaimed fee out of `lobReservesByTokenId` when it is returned. The sample rebases `passiveFee` onto `totalClaimedShares * price`. In this model `passiveFee` is also the amount transferred to the fee recipient, so that sample would send the unfilled fee to the recipient. The patch subtracts `unfilledFee` instead. That amount is the fee on the claimed notional minus the fee on the filled notional, and the transfers stay as they are.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol](patch/src/test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol). [test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj_patch.sol](test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unfilled_fee_taken_from_other_lp` (control, original code) | PASS: 40 removed from reserves, 60 fee returned, caller receives 60, book balance 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `phantom`; caller 0, book 0, reserves 0 |
+| `test_patched_partialClaimLeavesOtherLp` (functionality) | PASS: caller receives 660, filled fee is 40, reserves 0, other LP keeps 60, `withdrawReserves` sends 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed book. "Go to the fix" stops on the reserve decrease that now includes the returned fee.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,77 @@
+--- a/test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol
++++ b/test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol
+@@ -6,16 +6,10 @@
+     (R0bert / Spearbit March 2025, finding #55052)
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+ 
+-    Root cause: increaseUnwindingEpochs reads the gateway's entire
+-    LockedPositionToken balance and tries to burn that amount. Tokens are
+-    freely transferable, so Bob can blind-transfer his position to the gateway.
+-    Alice later calls increaseUnwindingEpochs after depositing only her own
+-    shares and approving only her amount; burnFrom reverts because the
+-    controller attempts to burn alice+bob. Alice is DoSed.
++    The controller used to burn balanceOf(gateway). It now burns the share
++    amount the gateway passes, and the gateway sets that amount to
++    balanceOf(msg.sender). Tokens already sitting on the gateway are not included. */
+ 
+-    Vulnerable balanceOf(gateway) pattern preserved with @> VULN marker.
+-    FIX: pass shares = balanceOf(msg.sender) from the gateway as an argument. */
+-
+ contract LockedPositionToken {
+     string public name;
+     mapping(address => uint256) public balanceOf;
+@@ -50,6 +44,15 @@
+         balanceOf[from] -= amt;
+         totalSupply -= amt;
+     }
++
++    function transferFrom(address from, address to, uint256 amt) external returns (bool) {
++        uint256 allowed = allowance[from][msg.sender];
++        require(allowed >= amt, "transfer allowance");
++        allowance[from][msg.sender] = allowed - amt;
++        balanceOf[from] -= amt;
++        balanceOf[to] += amt;
++        return true;
++    }
+ }
+ 
+ /// @notice User wallet that holds position tokens and can transfer/approve.
+@@ -90,16 +93,13 @@
+         return shares[user][10] + shares[user][12];
+     }
+ 
+-    /// @dev Vulnerable increaseUnwindingEpochs (LockingController.sol#L253).
+-    function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch) external {
++    /// @dev Burns `amount` shares. The gateway passes the caller's balance (708f8bf).
++    function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch, uint256 amount) external {
+         require(msg.sender == gateway, "only gateway");
+         LockedPositionToken fromTok = shareToken[fromEpoch];
+         LockedPositionToken toTok = shareToken[toEpoch];
+ 
+-        // FIX: gateway should pass uint256 shares = liusd.balanceOf(msg.sender).
+-        uint256 amount = fromTok.balanceOf(gateway); // @> VULN: gateway balance includes blind transfers
+-
+-        fromTok.burnFrom(gateway, amount);
++        fromTok.burnFrom(gateway, amount); // FIX: caller shares, not balanceOf(gateway)
+         toTok.mint(gateway, amount);
+     }
+ }
+@@ -116,11 +116,16 @@
+     }
+ 
+     function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch) external {
+-        controller.increaseUnwindingEpochs(fromEpoch, toEpoch);
++        LockedPositionToken fromTok = controller.shareToken(fromEpoch);
++        uint256 shares = fromTok.balanceOf(msg.sender); // caller's shares, not the gateway balance
++        if (shares > 0) {
++            fromTok.transferFrom(msg.sender, address(this), shares);
++            fromTok.approve(address(controller), shares);
++        }
++        controller.increaseUnwindingEpochs(fromEpoch, toEpoch, shares);
+         LockedPositionToken toTok = controller.shareToken(toEpoch);
+         uint256 bal = toTok.balanceOf(address(this));
+         if (bal > 0) {
+-            // Would return to msg.sender on success — never reached under the bug.
+             toTok.transfer(msg.sender, bal);
+         }
+     }

@@ -57,6 +57,41 @@ token1.transfer(address(pool), surplus);
 
 The module's 100 surplus pays for the caller's swap. The caller holds 100 stHYPE and spent none of their own token1.
 
+## Fix
+
+**Refuse update() while the pool is inside a swap.** `Module.update()` now reverts when `pool.inSwap()` is true. Storage layout, the `update` interface, and `Pool.swap`'s balance-delta payment check are unchanged. This is the check Valantis shipped on `stHYPEWithdrawalModule.update` ([`whenPoolNotLocked`](https://github.com/ValantisLabs/valantis-stex/blob/main/src/withdrawal-modules/stHYPEWithdrawalModule.sol)): the pool lock is read through `isLocked()`, and `update` reverts `stHYPEWithdrawalModule__PoolNonReentrant` while that lock is held. This PoC already exposes the same lock as `pool.inSwap()`.
+
+```diff
+     function update() external {
++        require(!pool.inSwap(), "in swap"); // FIX: refuse to donate surplus while the pool is inside swap
+         uint256 bal = address(this).balance;
+         uint256 surplus = bal;
+         surplusLeft = surplus;
+```
+
+**Why it stops the exploit.** The attack needs `update()` to wrap the module's 100 and transfer that token1 to the pool during the swap callback, so `swap` counts the balance increase as payment. With the fix, `update()` reverts `in swap` as soon as the callback calls it. The revert unwinds the callback and `swap`, the module keeps its 100, the pool keeps its 100 token0, and the caller receives 0 token0. `update()` outside a swap still donates the surplus, and a paid swap with the callback flag off still works.
+
+**Provenance.** Hexens recommended a `donate` function on SovereignPool with `nonReentrant`, or dummy calls that detect a revert from the pool lock, because that lock was not exposed ([Hexens report, VLTS3-13](https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2025-03-17-Valantis.md)). Valantis instead exposed `isLocked()` on the pool and added `whenPoolNotLocked` to `update()`. The patch applies that shipped check. `ModuleFixed`, the control contract already in the PoC, is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol](patch/src/test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol);
+[test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy_patch.sol](test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_surplus_pays_for_the_swap` (control, original code) | PASS: attacker holds 100 token0, paid 0 token1, module surplus is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `in swap`; the same callback path leaves the module with 100, the pool with 100 token0, and the caller with 0 token0 |
+| `test_patched_updateDonatesSurplusOutsideSwap` (functionality) | PASS: `update()` outside a swap wraps 100 and sends 100 token1 to the pool |
+| `test_patched_paidSwapStillWorks` (functionality) | PASS: a paid swap gives 100 token0 for 100 token1 and leaves the module surplus at 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `in swap` check at the start of `update()`.
+
 ## How to reproduce
 
 ```bash

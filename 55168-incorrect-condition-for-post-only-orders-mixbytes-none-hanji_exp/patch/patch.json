@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return 0 for a post_only bid priced at or below the best ask",
+  "summary": "placeOrder now sets the reject flag with price_id <= best instead of price_id >= best. A post_only bid at 90 against best ask 100 returns 0 and the book pulls no quote. An order that is not post_only still pays the aggressive commission.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/longgammalabs/hanji-contracts/commit/70b15ec4d9e7578248141604503843716a67d875",
+    "note": "MixBytes marks this finding Fixed in commit 70b15ec, by the comparison they recommended: return 0 when price_id <= askTree.best_offer(). That commit is not publicly readable (the repository returns 404). This reduced model only contains the inverted operator, so the patch is that change. LOBFixed, already used by the existing control test, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji.sol",
+      "patched": "patch/src/test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji.sol"
+    }
+  ],
+  "test": "test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The post_only bid returns order id 0 and the book pulls 0 quote instead of 100 ether"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 64,
+    "title": "Fix: the bid is at or below the best ask, so it is rejected",
+    "text": "price_id <= best is 90 <= 100, so reject is true. The post_only order returns 0 on the next lines and the 100 ether aggressive fee is never computed or pulled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same post_only bid at price 90",
+      "text": "run() still calls placeOrder(90, 10_000, true) against a book whose best ask is 100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "Read the best ask",
+      "text": "best_offer() is 100. The bid price id 90 is below that ask."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "Fix: reject is true for a bid at or below the ask",
+      "text": "The comparison is now price_id <= best. 90 <= 100 is true, so the post_only order is rejected instead of matched."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "title": "The order returns 0",
+      "text": "placeOrder returns 0 before the notional or the fee is computed. No quote is pulled."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "feesTaken stays 0",
+      "text": "The book recorded no commission. The bidder still holds the 100 ether that the unfixed comparison would have taken."
+    }
+  ]
+}

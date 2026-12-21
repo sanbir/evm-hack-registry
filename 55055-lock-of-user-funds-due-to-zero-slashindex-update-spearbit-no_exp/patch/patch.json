@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restore slashIndex to 1e18 when the unwinding bucket is empty",
+  "summary": "applyLosses still scales slashIndex by the receipts that remain, then sets it back to 1e18 when totalReceiptTokens is 0. startUnwinding divides the reward weight by that restored index, so withdraw pays the locked balance instead of panicking.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cantina.xyz/portfolio/d6c09146-05b0-4784-943e-17171b921edd",
+    "note": "Spearbit's sample in finding 5.1.7 sets slashIndex = 1e18 when totalReceiptTokens hits 0, and says the reward-weight slopes have to be cleared as well or the restored index disagrees with history. InfiniFi's commits 66182a3 and 06dca30 (https://github.com/InfiniFi-Labs/infinifi-contracts/commit/06dca303880581647f4908e5c28101c244b77c87) pause LockingController when the unwinding bucket is wiped; that repo is private (the commit URL 404s). Cantina's retest says the pause check can miss the wipe or revert, and the public UnwindingModule.applyLosses still stores 0. LockingController's comment says a later upgrade is required because slashIndex stays 0. This reduction has no slope map, so the patch applies only the recommended index reset. A pause would leave the 1000 iUSD locked, which is the harm this PoC measures."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "patched": "patch/src/test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol"
+    }
+  ],
+  "test": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slashIndex not zero",
+    "label": "Reverts with slashIndex not zero: the wiped bucket's index is 1e18 again, so the run does not leave 1000 iUSD locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+    "line": 110,
+    "title": "Fix: an empty bucket restores slashIndex to 1e18",
+    "text": "applyLosses has just stored slashIndex 0, because the remaining receipt count is 0. This line sets it back to 1e18 before the call returns. withdraw then divides the user's reward weight by 1e18, pays the locked 1000 iUSD, and the exploit's require that the index stayed 0 reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 222,
+      "title": "Same run: seed the unwinding bucket",
+      "text": "run() starts as before. 250 iUSD is minted to UnwindingModule and recorded as totalReceiptTokens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 223,
+      "title": "The user locks 1000 iUSD",
+      "text": "The user approves and lock() pulls 1000 iUSD into LockingController. That balance is what withdraw is supposed to return."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 172,
+      "title": "The controller records the locked balance",
+      "text": "lockedOf[user] becomes 1000 iUSD. Nothing here reads slashIndex."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 224,
+      "title": "A full loss burns the unwinding bucket",
+      "text": "applyLosses(250) burns the module's entire receipt balance. The user's 1000 iUSD stays in the controller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 110,
+      "title": "Fix: the empty bucket restores slashIndex to 1e18",
+      "text": "The scaling step stored 0. totalReceiptTokens is now 0, so slashIndex is set back to 1e18. The division in startUnwinding has a non-zero denominator."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 26,
+      "title": "The reward-weight division uses 1e18",
+      "text": "withdraw calls startUnwinding, and divWadDown divides the user's reward weight by slashIndex. The index is 1e18, so the division returns the weight and withdraw transfers the 1000 iUSD to the user."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol",
+      "line": 261,
+      "title": "assertHarm sees the paid user, then the zero-index check reverts",
+      "text": "slashIndexAfter is 1e18 and this read sees the user holding 1000 iUSD, because withdraw paid. The require on the next line, slashIndex == 0, reverts with slashIndex not zero and rolls the run back, so the controller is not left holding the 1000 iUSD."
+    }
+  ]
+}

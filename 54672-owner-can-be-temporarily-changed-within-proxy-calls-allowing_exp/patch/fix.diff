@@ -1,0 +1,40 @@
+--- a/test/54672-owner-can-be-temporarily-changed-within-proxy-calls-allowing.sol
++++ b/test/54672-owner-can-be-temporarily-changed-within-proxy-calls-allowing.sol
+@@ -12,8 +12,8 @@
+     stream refunds / funds, then restore the original owner so the final check
+     passes.
+ 
+-    Vulnerable end-of-call owner check preserved with @> VULN.
+-    FIX: non-transferable (immutable) owner, or query PRBProxyRegistry for auth. */
++    The attack below still attempts that swap. This copy makes owner immutable
++    (prb-proxy v4, PR #119), so the swap cannot pass onlyOwner. */
+ 
+ contract MockToken {
+     mapping(address => uint256) public balanceOf;
+@@ -29,10 +29,10 @@
+     }
+ }
+ 
+-/// @notice Reduced PRBProxy with the post-delegatecall owner check.
++/// @notice Reduced PRBProxy. Owner is immutable, so a DELEGATECALL cannot change it.
+ contract PRBProxy {
+-    // storage slot 0 — targeted by the mid-call owner swap
+-    address public owner;
++    // immutable: not a storage slot, so sstore during execute cannot change it
++    address public immutable owner;
+     uint256 public minGasReserve = 5000;
+ 
+     error PRBProxy_OwnerChanged(address originalOwner, address newOwner);
+@@ -63,9 +63,9 @@
+         uint256 stipend = gasleft() - minGasReserve;
+         // Delegate call to the provided contract.
+         (success, response) = to.delegatecall{gas: stipend}(data);
+-        // Check that the owner has not been changed (end-of-call only).
+-        // FIX: immutable owner / registry-based ownership check before execute
+-        if (owner_ != owner) { // @> VULN: only checks AFTER the call — mid-call owner swaps are invisible
++        // Owner is immutable, so this comparison cannot fail.
++        // The re-entered execute is rejected by onlyOwner ("not owner").
++        if (owner_ != owner) {
+             revert PRBProxy_OwnerChanged(owner_, owner);
+         }
+     }

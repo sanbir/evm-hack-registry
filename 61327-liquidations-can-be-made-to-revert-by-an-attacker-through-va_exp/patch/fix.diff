@@ -1,0 +1,32 @@
+--- a/test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol
++++ b/test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol
+@@ -82,7 +82,7 @@
+         uint256 totalTokenIds = totalTokenIdsEnabledBy(sender);
+         for (uint256 i = 0; i < totalTokenIds; ++i) {
+             uint256 tokenId = tokenIdOfOwnerByIndex(sender, i);
+-            _transfer(sender, to, tokenId, normalizedToFull(tokenId, amount, currentBalance));
++            _transfer(sender, to, tokenId, normalizedToFull(sender, tokenId, amount, currentBalance));
+         }
+         return true;
+     }
+@@ -97,15 +97,15 @@
+         balanceOfToken[to][tokenId] += amount;
+     }
+ 
+-    function normalizedToFull(uint256 tokenId, uint256 amount, uint256 currentBalance)
++    function normalizedToFull(address user, uint256 tokenId, uint256 amount, uint256 currentBalance)
+         public
+         view
+         returns (uint256)
+     {
+-        // @audit => multiplying by the total ERC-6909 supply of the specified tokenId is incorrect
+-        return Math.mulDiv(amount, totalSupply(tokenId), currentBalance); // @> VULN: totalSupply inflates transfer for unowned/partial tokenIds
+-        // FIX: return Math.mulDiv(amount, balanceOfToken[msg.sender][tokenId], currentBalance);
+-        //      (zero balance → zero transfer; enable-without-balance becomes harmless)
++        // FIX: full amount is the user's ERC-6909 balance of tokenId, not totalSupply
++        return Math.mulDiv(amount, balanceOf(user, tokenId), currentBalance);
++        // zero balance → zero transfer; enable-without-balance becomes a no-op seize
++        // (VII Finance commit b7549f2)
+     }
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol
++++ b/test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol
+@@ -62,7 +62,8 @@
+         require(info.isActive, "inactive");
+         uint256 amount = info.amount;
+         require(amount > 0, "zero");
+-        // @> VULN: staked balance is not deducted and isActive stays true
++        info.amount -= amount;
++        info.isActive = info.amount > 0;
+         token.transfer(msg.sender, amount);
+     }
+ }

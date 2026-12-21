@@ -1,0 +1,55 @@
+--- a/test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol
++++ b/test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol
+@@ -78,7 +78,7 @@
+     string public constant DOMAIN_VERSION = "1";
+ 
+     bytes32 public constant PACKED_USER_OP_TYPEHASH = keccak256(
+-        "PackedUserOperation(address sender,uint256 nonce,bytes initCode,bytes callData,bytes32 accountGasLimits,uint256 preVerificationGas,bytes32 gasFees,bytes paymasterAndData)"
++        "PackedUserOperation(address sender,uint256 nonce,bytes initCode,bytes callData,bytes32 accountGasLimits,uint256 preVerificationGas,bytes32 gasFees,bytes paymasterAndData,address entryPoint)"
+     );
+     bytes32 public constant DOMAIN_TYPEHASH =
+         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+@@ -89,9 +89,10 @@
+         token = token_;
+     }
+ 
+-    /// @dev Audited body. EntryPoint is not an argument and not a field.
+-    function getPackedUserOperationHash(PackedUserOperation calldata _userOp) public pure returns (bytes32) {
+-        // @> VULN: userOp hash omits the EntryPoint, so one signature replays on any EntryPoint
++    /// @dev Protocol fix: the struct hash includes the EntryPoint. This reduction has
++    /// no stored entryPoint immutable, so the caller supplies the executing EntryPoint.
++    function getPackedUserOperationHash(PackedUserOperation calldata _userOp, address entryPoint) public pure returns (bytes32) {
++        // FIX: include the EntryPoint so one signature cannot replay on another EntryPoint
+         return keccak256(
+             abi.encode(
+                 PACKED_USER_OP_TYPEHASH,
+@@ -102,10 +103,10 @@
+                 _userOp.accountGasLimits,
+                 _userOp.preVerificationGas,
+                 _userOp.gasFees,
+-                keccak256(_userOp.paymasterAndData)
++                keccak256(_userOp.paymasterAndData),
++                entryPoint
+             )
+         );
+-        // FIX: abi.encode(..., keccak256(_userOp.paymasterAndData), entryPoint)
+     }
+ 
+     function _domainSeparatorV4() internal view returns (bytes32) {
+@@ -114,13 +115,13 @@
+         );
+     }
+ 
+-    function getPackedUserOperationTypedDataHash(PackedUserOperation calldata _userOp) public view returns (bytes32) {
+-        bytes32 structHash = this.getPackedUserOperationHash(_userOp);
++    function getPackedUserOperationTypedDataHash(PackedUserOperation calldata _userOp, address entryPoint) public view returns (bytes32) {
++        bytes32 structHash = this.getPackedUserOperationHash(_userOp, entryPoint);
+         return keccak256(abi.encodePacked(hex"1901", _domainSeparatorV4(), structHash));
+     }
+ 
+     function validateUserOp(PackedUserOperation calldata _userOp) external {
+-        bytes32 digest = this.getPackedUserOperationTypedDataHash(_userOp);
++        bytes32 digest = this.getPackedUserOperationTypedDataHash(_userOp, msg.sender);
+         address signer = _recover(digest, _userOp.signature);
+         if (signer != Op.ACCOUNT) revert("sig");
+         (address to, uint256 amount) = abi.decode(_userOp.callData, (address, uint256));

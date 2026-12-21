@@ -1,0 +1,66 @@
+--- a/test/54668-wrapped-native-asset-address-can-be-freely-chosen-and-is-ass.sol
++++ b/test/54668-wrapped-native-asset-address-can-be-freely-chosen-and-is-ass.sol
+@@ -1,16 +1,16 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Sablier V2 — wrapAndCreateWithDurations trusts a caller-chosen wrapped
+-    native (Cantina / Zach Obront, July 2023). SYNTHETIC, cheatcode-free.
+-    The deposit line is the pre-fix body, copied verbatim (@> VULN).
++/*  Patched copy. wrapAndCreateWithDurations calls _safeWrap, which reverts
++    unless the token credit equals msg.value
++    (SablierV2ProxyTarget_CreditAmountMismatch).
+ 
+-    Root cause: totalAmount is overwritten with msg.value, then
+-    asset.deposit{value: msg.value}() is called on whatever address the
+-    caller supplied. The credit is never checked. A wrapper that mints
+-    nothing still lets createWithDurations pull msg.value of that token
+-    from the proxy, so a pre-existing balance is sent to the recipient.
+-    Real WETH mints 1:1, so the same call spends only the ETH just wrapped. */
++    The helper records the proxy token balance, deposits msg.value, and
++    requires the increase to equal msg.value. Storage layout is unchanged:
++    ProxyTarget still has only the immutable SELF. The external signature
++    of wrapAndCreateWithDurations is unchanged. A 1:1 wrap still proceeds
++    into the lockup. A different credit reverts before the lockup runs.
++    The original vulnerable file is unchanged. */
+ 
+ interface IWrappedNativeAsset {
+     function deposit() external payable;
+@@ -130,6 +130,8 @@
+     }
+ 
+     error CallNotDelegateCall();
++    /// Thrown when the wrapper credits an amount other than `msg.value`.
++    error SablierV2ProxyTarget_CreditAmountMismatch(uint256 msgValue, uint256 creditAmount);
+ 
+     constructor() {
+         SELF = address(this);
+@@ -142,9 +144,8 @@
+     {
+         if (address(this) == SELF) revert CallNotDelegateCall();
+         createParams.totalAmount = uint128(msg.value);
+-        // Wrap the native asset payment in ERC-20 form.
+-        // @> VULN: caller-chosen wrapped native; the tokens actually credited are never checked against msg.value.
+-        IWrappedNativeAsset(createParams.asset).deposit{value: msg.value}();
++        // Safely wrap the native asset payment in ERC-20 form.
++        _safeWrap(createParams.asset);
+         // Approve the Sablier contract to spend funds.
+         _approve(lockupLinear, createParams.asset, createParams.totalAmount);
+         // Create the stream.
+@@ -156,6 +157,16 @@
+     function _approve(address spender, address asset, uint256 amount) internal {
+         require(IERC20Mini(asset).approve(spender, amount), "approve");
+     }
++
++    /// @dev Wraps `msg.value` and reverts unless the token balance increased by exactly that amount.
++    function _safeWrap(address asset) internal {
++        uint256 initialBalance = IERC20Mini(asset).balanceOf(address(this));
++        IWrappedNativeAsset(asset).deposit{value: msg.value}();
++        uint256 creditAmount = IERC20Mini(asset).balanceOf(address(this)) - initialBalance;
++        if (creditAmount != msg.value) {
++            revert SablierV2ProxyTarget_CreditAmountMismatch(msg.value, creditAmount);
++        }
++    }
+ }
+ 
+ contract UserProxy {

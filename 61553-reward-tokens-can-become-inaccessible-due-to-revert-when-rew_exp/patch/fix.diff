@@ -1,0 +1,22 @@
+--- a/test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol
++++ b/test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol
+@@ -56,7 +56,7 @@
+     using Cast for uint256;
+ 
+     struct RewardData {
+-        uint96 rewardPerTokenStored;
++        uint256 rewardPerTokenStored;
+         uint256 ratePerSec;
+         uint256 lastUpdateTime;
+         uint256 endTimestamp;
+@@ -94,8 +94,8 @@
+     }
+ 
+     function _updateRewardState() internal {
+-        // @> VULN: rewardPerTokenStored is downcast to uint96 and the scaled value overflows
+-        uint96 newRewardPerToken = _newRewardPerToken().toUint96();
++        // FIX: store the scaled accumulator as uint256; 1e29 does not fit in uint96
++        uint256 newRewardPerToken = _newRewardPerToken();
+         reward.rewardPerTokenStored = newRewardPerToken;
+         updated = true;
+     }

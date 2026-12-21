@@ -1,0 +1,53 @@
+--- a/test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol
++++ b/test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol
+@@ -4,15 +4,13 @@
+ /*//////////////////////////////////////////////////////////////////////////
+     Virtuals ContributionNft.mint is only proposer-gated (Code4rena, #61825)
+ 
+-    SYNTHETIC, cheatcode-free. The proposer, not an admin, writes coreId,
+-    isModel, and datasetId. ServiceNft.updateImpact copies that core's
+-    maturity and overwrites datasetId's impact. Minter pays both impacts
+-    out of the reward reserve.
++    SYNTHETIC, cheatcode-free. mint no longer stores a proposer-chosen
++    coreId or datasetId. The constructor admin assigns those fields after
++    mint. ServiceNft.updateImpact and Minter are unchanged.
+ 
+-    Honest core 1 maturity is 100. Core 9 is an existing matured core at
+-    10000. The proposer points the NFT at core 9 and at their own side NFT
+-    as datasetId (weight 8000). The reserve pays 10000 instead of 100.
+-    One transaction. No warp.
++    The Exploit can still call mint, but coreOf and datasetId stay unset,
++    so the reserve does not pay the 10000 core-9 amount. One transaction.
++    No warp.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ contract Token {
+@@ -72,13 +70,17 @@
+         }
+         require(msg.sender == dao.proposalProposer(proposalId), "Only proposal proposer can mint Contribution NFT");
+         require(parentId != proposalId, "Cannot be parent of itself");
+-        coreOf[proposalId] = coreId;
+-        // @> VULN: proposer stores an arbitrary core and datasetId
++        // coreId and datasetId are assigned by the admin, not the proposer.
+         isModel[proposalId] = isModel_;
+-        datasetId[proposalId] = datasetId_;
+         ownerOf[proposalId] = to;
+         return proposalId;
+     }
++
++    function setCoreAndDataset(uint256 proposalId, uint8 coreId, uint256 datasetId_) external {
++        require(msg.sender == admin, "Only admin can set core");
++        coreOf[proposalId] = coreId;
++        datasetId[proposalId] = datasetId_;
++    }
+ }
+ 
+ contract ServiceNft {
+@@ -184,6 +186,7 @@
+     function mintHonest(Governor dao, ContributionNft c, ServiceNft s, Minter m, Token token) external {
+         uint256 id = dao.propose();
+         c.mint(address(this), 1, id, 0, true, 0);
++        c.setCoreAndDataset(id, 1, 0);
+         s.mintService(id);
+         token.mint(address(m), 20_000 ether);
+         m.mint(id);

@@ -1,0 +1,37 @@
+--- a/src/handlers/ERC1271Handler.sol
++++ b/src/handlers/ERC1271Handler.sol
+@@ -4,10 +4,10 @@
+ import { IERC1271Upgradeable } from "@openzeppelin/contracts-upgradeable/interfaces/IERC1271Upgradeable.sol";
+ import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+ 
+-import { SignatureDecoder } from "../libraries/SignatureDecoder.sol";
+-import { IModuleValidator } from "../interfaces/IModuleValidator.sol";
+-import { OwnerManager } from "../managers/OwnerManager.sol";
+-import { ValidatorManager } from "../managers/ValidatorManager.sol";
++import { SignatureDecoder } from "../../../../src/libraries/SignatureDecoder.sol";
++import { IModuleValidator } from "../../../../src/interfaces/IModuleValidator.sol";
++import { OwnerManager } from "../../../../src/managers/OwnerManager.sol";
++import { ValidatorManager } from "../../../../src/managers/ValidatorManager.sol";
+ 
+ /// @title ERC1271Handler
+ /// @author Matter Labs
+@@ -23,6 +23,8 @@
+    * @return magicValue bytes4 - Magic value if the signature is valid, 0 otherwise
+    */
+   function isValidSignature(bytes32 hash, bytes memory signature) external view override returns (bytes4 magicValue) {
++    // Bind the consumer digest to this account and chain (ERC-7739 intent).
++    hash = keccak256(abi.encode(block.chainid, address(this), hash));
+     if (signature.length == 65) {
+       (address signer, ECDSA.RecoverError err) = ECDSA.tryRecover(hash, signature);
+       return
+--- a/test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol
++++ b/test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol
+@@ -6,7 +6,7 @@
+ // like the registry PoC. NO cheatcodes (no forge-std / vm.*): the in-browser EVM
+ // deploys `Exploit` and calls run().
+ // Vulnerable function: ERC1271Handler.isValidSignature (src/handlers/ERC1271Handler.sol L25).
+-import { ERC1271Handler } from "../src/handlers/ERC1271Handler.sol";
++import { ERC1271Handler } from "../src/handlers/ERC1271Handler.sol"; // patched: bind hash to account + chain
+ import { IERC1271Upgradeable } from "@openzeppelin/contracts-upgradeable/interfaces/IERC1271Upgradeable.sol";
+ 
+ /// @dev Concrete deployable instance of the REAL, unmodified `ERC1271Handler`

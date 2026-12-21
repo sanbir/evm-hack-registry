@@ -1,0 +1,22 @@
+--- a/test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol
++++ b/test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol
+@@ -95,16 +95,16 @@
+         user.rewardDebt = user.amount;
+     }
+ 
+-    /// Pre-fix emergencyWithdraw: transfer, then zero. No emergency-status check.
++    /// Fixed emergencyWithdraw: zero the stake, then transfer the cached amount.
+     function emergencyWithdraw(uint256 _pid) public {
+         PoolInfo storage pool = poolInfo[_pid];
+         UserInfo storage user = userInfo[_pid][msg.sender];
+         uint256 userAmount = user.amount;
+         lastUserAmount = userAmount;
+-        // @> VULN:
+-        pool.lpToken.transfer(address(msg.sender), userAmount);
++        // FIX: clear amount and rewardDebt before the LP callback can re-enter
+         user.amount = 0;
+         user.rewardDebt = 0;
++        pool.lpToken.transfer(address(msg.sender), userAmount);
+         emergencyCalls += 1;
+     }
+ }

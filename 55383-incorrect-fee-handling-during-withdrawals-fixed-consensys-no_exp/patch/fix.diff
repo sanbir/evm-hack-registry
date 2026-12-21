@@ -1,0 +1,24 @@
+--- a/test/55383-incorrect-fee-handling-during-withdrawals-fixed-consensys-no.sol
++++ b/test/55383-incorrect-fee-handling-during-withdrawals-fixed-consensys-no.sol
+@@ -61,15 +61,15 @@
+             feePaid = fee;
+             userOut = backingAmount - feePaid;
+         } else {
+-            // Compute fee, ensure min
+-            fee = getFee(amount, false);
++            // Convert the full USDi amount, then price the fee in backingToken.
++            backingAmount = amount * RATE / 1e18;
++            fee = getFee(backingAmount, false);
+             if (fee < minimumFee) {
+                 fee = minimumFee;
+             }
+-            uint256 netAmount = amount - fee;
+-            backingAmount = amount * RATE / 1e18;
+-            convertedNet = netAmount * RATE / 1e18;
+-            // @> VULN: fee is still a USDi quantity but it is taken in backingToken
++            uint256 netAmount = backingAmount - fee;
++            convertedNet = netAmount;
++            // Fee and user payout are both backingToken quantities.
+             feePaid = fee;
+             userOut = backingAmount - feePaid;
+         }

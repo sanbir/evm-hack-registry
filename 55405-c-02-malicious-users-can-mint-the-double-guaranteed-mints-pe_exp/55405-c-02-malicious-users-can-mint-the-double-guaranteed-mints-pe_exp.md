@@ -80,6 +80,43 @@ A 5-RING holder mints 20 guaranteed heroes instead of 10, plus the 5 free heroes
 
 When setting the free-mint flag, OR it into the existing aux word. Do not rebuild the word from the masked free-mint field alone.
 
+## Fix
+
+**OR the free-mint flag into the full aux word.** `_ogMint` now reads `_getAux(to)` once and writes `_aux | (numOfRings << 3)`, so the paid-mint count in bits 24-63 survives the free mint. Storage layout and the external `ogMint` interface are unchanged. This is the change Pashov Audit Group recommended for C-02.
+
+```diff
+     function _ogMint(address to, uint64 numOfRings) internal {
+-        // @> VULN: mask keeps only the free-mint field, so the write below deletes paid mints in bits 24-63.
+-        uint64 aux = (_getAux(to) >> 3) & 0x0fffff;
++        // FIX: read the full aux word and OR the free-mint flag into it so bits 24-63 survive.
++        uint64 _aux = _getAux(to);
++        uint64 aux = (_aux >> 3) & 0x0fffff;
+         if (aux == numOfRings) revert AlreadyMinted();
+-        _setAux(to, uint64(aux | (numOfRings << 3)));
++        _setAux(to, uint64(_aux | (numOfRings << 3)));
+         _safeMint(to, numOfRings);
+     }
+```
+
+**Why it stops the exploit.** The first `ogMint(free=false, qty=10, rings=5)` still stores 10 in bits 24-63. The free mint then ORs `5 << 3` into that same word, so `aux >> 24` stays 10. The second guaranteed batch reads `already == 10`, computes `next == 20`, and reverts with `CapReached`. `run()` is one call, so that revert rolls the whole attack back: `paidMinted` is 0 and the holder balance is 0. An honest holder who takes the cap of 10 and then the free mint keeps paid bits 10 and a balance of 15; a second batch of 10 still reverts.
+
+**Provenance.** Pashov Audit Group C-02 recommends reading the full aux word and ORing the free-mint flag into it ([report](https://github.com/pashov/audits/blob/master/team/md/OnchainHeroes-security-review_2025-01-13.md)). The report names a fixes-review commit on `onchain-heroes/och-contracts`, which is not public, so this patch applies the recommendation to the PoC's `HeroERC721A`. The local name `_aux` is the report's name; it shadows the `_aux` mapping and solc warns, but the write is the recommended one.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol](patch/src/test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol). [test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe_patch.sol](test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe_patch.sol) runs the same `Exploit` against it. The control is the PoC's own test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mints_twice_the_cap` (control, original code) | PASS: paid mints 20, balance 25 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CapReached`; `paidMinted` 0, balance 0 |
+| `test_patched_paidThenFreeKeepsTheCap` (honest paid then free) | PASS: paid bits stay 10, balance 15, second batch reverts |
+| `test_patched_freeThenPaidStillMints` (free mint first) | PASS: 5 free then 10 paid, balance 15 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `HeroERC721A`. "Go to the fix" stops on the free-mint write that keeps the paid bits.
+
 ## How to reproduce
 
 ```bash

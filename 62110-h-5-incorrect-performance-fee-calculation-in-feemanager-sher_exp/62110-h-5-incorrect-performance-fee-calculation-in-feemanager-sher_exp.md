@@ -82,6 +82,62 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Divide the performance fee by the current share price.** The reduction's fee line now
+divides by `1e6 * price` instead of `1e24`. A public `calculateFee` helper is added so an
+honest report can still be priced after `run()` starts reverting; `run()` keeps the same
+signature. Storage layout is unchanged. This is the fix Mellow shipped
+([flexible-vaults commit e181487](https://github.com/mellow-finance/flexible-vaults/commit/e181487a3db3358203beb219f5ffcc6744ba84ab)):
+`FeeManager.calculateFee` uses `priceD18 * 1e6` as the `mulDiv` denominator.
+
+```diff
+-        buggyFee=(minPrice-price)*performanceFee*totalShares/1e24; correctFee=(minPrice-price)*performanceFee*totalShares/(1e6*price); harmed=buggyFee!=correctFee; emit Proof(buggyFee,correctFee); require(harmed,"fee formula"); }
++        buggyFee=(minPrice-price)*performanceFee*totalShares/(1e6*price); correctFee=(minPrice-price)*performanceFee*totalShares/(1e6*price); harmed=buggyFee!=correctFee; emit Proof(buggyFee,correctFee); require(harmed,"fee formula"); }
++
++    /// @dev FIX: divide by priceD18 * 1e6, matching FeeManager.calculateFee after mellow-finance/flexible-vaults#21.
++    function calculateFee(uint256 minPriceD18_, uint256 priceD18, uint256 totalShares, uint256 performanceFeeD6) public pure returns (uint256 shares) {
++        if (priceD18 < minPriceD18_ && minPriceD18_ != 0) {
++            shares = (minPriceD18_ - priceD18) * performanceFeeD6 * totalShares / (priceD18 * 1e6);
++        }
++    }
+```
+
+**Why it stops the exploit.** `run()` still uses minPrice `100e18`, price `90e18`,
+`totalShares` 100 and `performanceFee` `1e5`. The old divisor `1e24` produced fee shares
+`100`. Dividing by `1e6 * 90e18` produces `1`, the same value as `correctFee`.
+`harmed = buggyFee != correctFee` is then false, so `require(harmed, "fee formula")`
+reverts and the `Proof(buggy: 100, correct: 1)` write is rolled back. The same helper
+returns `1` for those inputs, `33333333333333333` for the protocol unit-test inputs
+(`1 ether`, `0.9 ether`, `1 ether`, `3e5`), and `0` when price is not below minPrice.
+
+**Provenance.** Sherlock H-5 recommended
+`Math.mulDiv(minPriceD18_ - priceD18, performanceFeeD6 * totalShares, 1e6 * priceD18)`.
+Mellow shipped that denominator in
+[PR #21](https://github.com/mellow-finance/flexible-vaults/pull/21) (commit e181487).
+This reduction still had the audited `1e24` divisor; the patch replaces it with
+`1e6 * price`, the same product. The extra public helper is the reduction's stand-in
+for `FeeManager.calculateFee`; the real protocol already had that function.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol](patch/src/test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol);
+[test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher_patch.sol](test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `Proof(buggy: 100, correct: 1)` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee formula`; patched fee for the same inputs is 1 |
+| `test_patched_performanceFeeUsesCurrentPrice` (honest fee) | PASS: PoC inputs yield 1 share; protocol unit-test inputs yield 33333333333333333; price at minPrice yields 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed formula. "Go to the fix" stops on the fee line that now divides by
+`1e6 * price`.
+
 ## How to reproduce
 
 ```bash

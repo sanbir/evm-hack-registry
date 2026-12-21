@@ -1,0 +1,23 @@
+--- a/test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol
++++ b/test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol
+@@ -60,6 +60,9 @@
+     Underlying public immutable underlying;
+     uint256 public s_clientBasisPointsOfDeposit;
+     mapping(address => uint256) public deposits;
++    // The reduction has no treasury field; keep the constructor Exploit already calls
++    // and use the same 0xBEEF treasury as P2pYieldProxyFixed.
++    address public constant treasury = address(0xBEEF);
+ 
+     constructor(Mini token_, Underlying underlying_, uint256 bps) {
+         token = token_;
+@@ -70,8 +73,9 @@
+     function _deposit(uint256 amount) external {
+         token.transferFrom(msg.sender, address(this), amount);
+         uint256 amountToDepositAfterFee = amount * s_clientBasisPointsOfDeposit / 10_000;
++        uint256 residual = amount - amountToDepositAfterFee;
++        if (residual > 0) token.transfer(treasury, residual);
+         token.approve(address(underlying), amountToDepositAfterFee);
+-        // @> VULN: amount - amountToDepositAfterFee stays in this proxy with no withdrawal path
+         underlying.deposit(amountToDepositAfterFee);
+         deposits[msg.sender] += amountToDepositAfterFee;
+     }

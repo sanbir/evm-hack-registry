@@ -96,6 +96,37 @@ Liquidity shares are created with no assets behind them. In this reduction that 
 
 Transfer and approve the underlying before `island.mint`, and size the transfer from the liquidity being minted. The control does the transfer. The caller must hold and approve the tokens, or the mint reverts.
 
+## Fix
+
+**Pull the caller's underlying onto the island before minting shares.** `Burve.mint` now transfers `uint256(liq)` underlying from the caller onto the island, then calls `island.mint`. The storage layout and the `mint(address,uint128)` signature stay as they are. `BurveFixed` stays the control already in the file. This is the pull itos shipped in [0bd8da3](https://github.com/itos-finance/Burve/commit/0bd8da31e1c65a3b67e1b68c852c4074b84458ac), adapted to this reduction as described under Provenance.
+
+```diff
+    function mint(address recipient, uint128 liq) external {
+-        // @> VULN: island.mint is called with no token transfer, so shares are minted against an empty balance
++        island.underlying().transferFrom(msg.sender, address(island), uint256(liq));
+        island.mint(recipient, liq);
+    }
+```
+
+**Why it stops the exploit.** `run()` calls `burve.mint` from the exploit contract. That caller holds 0 underlying and has no allowance, so `transferFrom` reverts with `allowance` before `island.mint`. The patched Playground run reverts with profit 0. After that revert the attacker holds 0 ILP and the island holds 0 underlying. Replaying `mint` while the attacker holds 1000e18 underlying still reverts: the attacker keeps 1000e18, the island stays at 0, and the attacker holds 0 ILP. An approved caller who pays 1000e18 ends with 0 underlying, the island holds 1000e18, and the recipient holds 1000e18 ILP. A second mint of the same size leaves the island holding 2000e18 and total supply at 2000e18.
+
+**Provenance.** itos shipped this in [commit 0bd8da3](https://github.com/itos-finance/Burve/commit/0bd8da31e1c65a3b67e1b68c852c4074b84458ac) (H-01, pull #19). `mintIsland` pulls token0 and token1 from `msg.sender` onto Burve, approves the island, and then calls `island.mint`, because Kodiak's mint spends that approval. This reduction's `Island.mint` does not pull. It reads the island's underlying balance and then mints `liq`. Approving the island would not move tokens here, so the patch uses the transfer the control already uses: `transferFrom` the caller onto the island for `uint256(liq)`, one underlying unit per share. The recipient argument stays as it is. The later recipient change is H-04, [e89ebff](https://github.com/itos-finance/Burve/commit/e89ebff2c7daafc98e94c66e4273e4c366949c76), a different bug. The Pashov recommendation is the same pull: transfer and approve the tokens before `island.mint` ([report](https://github.com/pashov/audits/blob/master/team/md/Burve-security-review_2025-01-29.md)).
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol](patch/src/test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol). [test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud_patch.sol](test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_shares_minted_against_empty_island` (control, original code) | PASS: 1000e18 ILP minted, attacker keeps 1000e18 underlying, island holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `allowance`; replay keeps the attacker's 1000e18, island 0, ILP 0 |
+| `test_patched_callerPaysBeforeShares` (functionality) | PASS: approved payer pays 1000e18, recipient receives 1000e18 ILP, island holds 1000e18; a second mint leaves 2000e18 on the island and supply at 2000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `transferFrom` that pulls `uint256(liq)` onto the island before `island.mint`.
+
 ## How to reproduce
 
 ```bash

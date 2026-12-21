@@ -1,0 +1,20 @@
+--- a/test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol
++++ b/test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol
+@@ -63,7 +63,7 @@
+ 
+     function _claimOrder(uint256 executedShares, uint256 totalClaimedShares, uint256 price) internal {
+         uint256 executedValue = executedShares * price;
+-        // @> VULN: the fee removed from lobReservesByTokenId uses executed shares, not the shares whose fee is returned
++        // Fee paid on the filled shares. The unfilled fee is returned and leaves reserves with it.
+         uint256 passiveFee = _mulWadUp(executedValue, passiveCommissionRate);
+         uint256 returnedValue = totalClaimedShares * price;
+         uint256 feeOnClaim = _mulWadUp(returnedValue, passiveCommissionRate);
+@@ -71,7 +71,7 @@
+         uint256 unfilledFee = feeOnClaim - passiveFee;
+         passiveFeeRemoved = passiveFee;
+         feeReturned = unfilledFee;
+-        lobReservesByTokenId -= executedValue + passiveFee + unfilledValue;
++        lobReservesByTokenId -= executedValue + passiveFee + unfilledValue + unfilledFee;
+         quote.transfer(address(uint160(1)), executedValue);
+         quote.transfer(address(uint160(2)), passiveFee);
+         quote.transfer(msg.sender, unfilledValue + unfilledFee);

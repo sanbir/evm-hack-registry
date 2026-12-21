@@ -1,0 +1,19 @@
+--- a/test/61409-c-07-resource-lock-validator-signature-proof-replay.sol
++++ b/test/61409-c-07-resource-lock-validator-signature-proof-replay.sol
+@@ -8,10 +8,15 @@
+     mapping(bytes32 => bool) public consumed;
+     uint256 public validations;
+ 
++    error ProofAlreadyConsumed(bytes32 proof);
++
+     function validate(bytes32 proof, uint256 /*nonce*/) external returns (bool) {
+         validations++;
+         // @> VULN: proof is accepted without recording it as consumed.
+-        return proof != bytes32(0);
++        if (consumed[proof]) revert ProofAlreadyConsumed(proof);
++        if (proof == bytes32(0)) return false;
++        consumed[proof] = true;
++        return true;
+     }
+ }
+ 

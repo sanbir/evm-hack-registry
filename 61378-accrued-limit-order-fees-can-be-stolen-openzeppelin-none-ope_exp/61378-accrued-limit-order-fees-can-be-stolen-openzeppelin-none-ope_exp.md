@@ -86,3 +86,87 @@ Snapshot the fee index when liquidity is added, and pay only the fees accrued af
 
 - `severity/high`
 - `vuln/defi/fee-manipulation` · `vuln/logic/reward-calculation`
+
+## Fix
+
+**Pay each LP only the fee-index growth since they joined.** `syncFees` credits a
+fee-per-liquidity `feeIndex`. A first `place` checkpoints that index; an add
+re-checkpoints so fees already owed stay payable over the new share. `withdraw`
+pays `share * (feeIndex - paidIndex[lp]) / UNIT`. The original slots stay in place;
+`feeIndex` and `paidIndex` are appended, and the external interface is unchanged.
+This is the fee accounting OpenZeppelin later shipped in
+[uniswap-hooks#138](https://github.com/OpenZeppelin/uniswap-hooks/pull/138): each owner
+is paid only the accumulator growth since their checkpoint, and adding liquidity
+re-checkpoints without forfeiting fees already owed.
+
+```diff
+ contract LimitOrder {
++    uint256 public constant UNIT = 1e18;
++
+     Token public feeToken;
+     uint256 public liquidity;
+     uint256 public fees;
+     bool public filled;
+     mapping(address => uint256) public liqOf;
++    uint256 public feeIndex;
++    mapping(address => uint256) public paidIndex;
+@@
+         fees = amount;
++        // FIX: credit fees per unit of liquidity that earned them
++        if (liquidity != 0) feeIndex += amount * UNIT / liquidity;
+     }
+@@
+     function place(address lp, uint256 amount) external {
+         require(!filled, "filled");
++        uint256 share = liqOf[lp];
++        uint256 owed = share == 0 ? 0 : share * (feeIndex - paidIndex[lp]) / UNIT;
+         liquidity += amount;
+         liqOf[lp] += amount;
++        // FIX: first place checkpoints the index; an add keeps fees already owed
++        if (share == 0) paidIndex[lp] = feeIndex;
++        else paidIndex[lp] = feeIndex - owed * UNIT / liqOf[lp];
+     }
+@@
+-        // @> VULN: fees accrued before this liquidity are split by current share
+-        payout = fees * share / liquidity;
++        // FIX: pay only the fee-index growth since this LP's checkpoint
++        payout = share * (feeIndex - paidIndex[lp]) / UNIT;
+```
+
+**Why it stops the exploit.** The attacker still places 90 beside the earlier LP's 10
+and fills the order. `syncFees(100 ether)` has already raised `feeIndex` to `10e18`
+over the original 10 liquidity, so the attacker's first-place checkpoint equals the
+current index. `withdraw` then pays `90e18 * (10e18 - 10e18) / 1e18 = 0`. The earlier
+LP withdraws the full 100 FEE. `run()` requires `attackerGot == 90 ether`, so it
+reverts with `"attacker did not take 90"` and the book keeps the 100 FEE.
+
+**Provenance.** The RC1 audit recommended per-user fee snapshots. OpenZeppelin first
+shipped total-pot checkpoints in [PR #77](https://github.com/OpenZeppelin/uniswap-hooks/pull/77):
+`withdraw` paid `(currencyTotal - checkpoint) * share / liquidity`. On this fees-only
+model that formula pays an earlier LP only a pro-rata cut of the old fees if they
+withdraw first, and the later LP's subtraction underflows. PR #138 replaced those
+checkpoints with fee-per-liquidity accumulators. Current `LimitOrderHook` pays
+`(accFeePerLiq - feeCheckpoint) * liquidity` and, when an owner adds liquidity,
+computes fees already owed and sets the checkpoint so those fees remain payable
+over the new liquidity. The patch uses that form. The PoC's `LimitOrderFixed`
+control still overwrites the checkpoint on every `place` and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol](patch/src/test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol);
+[test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope_patch.sol](test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_takes_90_of_the_accrued_fees` (control, original code) | PASS: attacker withdraws 90 FEE, earlier LP withdraws 10 FEE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker did not take 90`; replayed withdrawals pay the attacker 0 and the earlier LP 100 FEE |
+| `test_patched_honestWithdrawAndSharedFeesStillWork` (honest flow) | PASS: a solo LP withdraws 100 FEE; two LPs who joined before the fees split 10 / 90 |
+| `test_patched_additivePlaceKeepsAccruedFees` (add after fees) | PASS: a second place of 10 still withdraws 100 FEE; `place(lp, 1)` pays 100 FEE − 1 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed `LimitOrder`. "Go to the fix" stops on the
+`withdraw` payout that now returns 0 for the late liquidity.

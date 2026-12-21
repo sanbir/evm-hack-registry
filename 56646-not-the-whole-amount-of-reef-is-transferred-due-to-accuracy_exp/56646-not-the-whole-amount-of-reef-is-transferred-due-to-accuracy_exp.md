@@ -76,6 +76,39 @@ The entrant paid 2.5 REEF. The seller receives 2 REEF. 0.5 REEF is left in the m
 
 Record and refund `msg.value` itself. Do not divide by 1e18 on the way in and multiply by 1e18 on the way out.
 
+## Fix
+
+**Record and pay `msg.value` instead of whole REEF.** `run()` now stores the wei amount that was sent and pays that same amount to the seller. The `/ 1e18` on the way in and the `* 1e18` on the way out are gone. Storage layout and the external interface are unchanged. `RaffleFixed` is left as it was.
+
+```diff
+         entered = msg.value;
+-        // @> VULN: msg.value / 1e18 drops the fractional REEF
+-        wholeReef = msg.value / 1e18;
+-        payout = wholeReef * 1e18;
++        // FIX: record and pay msg.value; do not divide by 1e18
++        wholeReef = msg.value;
++        payout = wholeReef;
+         stuck = entered - payout;
+```
+
+**Why it stops the exploit.** The same call still sends 2.5 REEF (`2500000000000000000` wei). `wholeReef` is now that full amount, so `payout` is 2.5 REEF and `stuck` is 0. The PoC harness still requires `wholeReef == 2`, so `run()` reverts with `whole`. The payment is rolled back with the revert: the seller is unpaid, the marketplace balance stays 0, and the 0.5 REEF remainder is not left in the contract.
+
+**Provenance.** Zokyo's recommendation is to remove the division ([Sqwid report, 16 Jun 2022](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-06-16-Sqwid.md)). The post-audit note says the team kept the integer conversion for the raffle draw, relied on the official frontend to send whole REEF, and added a `@notice`. That is not a shipped code fix, so this patch follows the recommendation. This reduced `run()` is the enter/end settlement, so it records and pays `msg.value`, the same path `RaffleFixed` already uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol](patch/src/test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol); [test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy_patch.sol](test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fractional_reef_stuck` (control, original code) | PASS: recorded 2, paid 2 REEF, 0.5 REEF left in the contract, seller received 2 REEF |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `whole`; seller balance unchanged; marketplace balance 0 |
+| `test_patched_fullValuePaysSeller` (functionality) | PASS: 2.5 REEF and 1 REEF are recorded and paid in full; `stuck` is 0; `RaffleFixed` still pays 2.5 REEF |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same 2.5 REEF entry against the fixed settlement. "Go to the fix" stops on the line that now stores `msg.value` instead of `msg.value / 1e18`.
+
 ## How to reproduce
 
 ```bash

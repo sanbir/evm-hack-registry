@@ -101,6 +101,39 @@ The first liquidity add reverts, so the pool cannot be seeded while the price si
 
 Use `TickMath.minUsableTick(tickSpacing)` and `TickMath.maxUsableTick(tickSpacing)` only if those bounds are also the pool's min and max, or reject `slot0` prices outside the position before quoting. The mint must not subtract `MINIMUM_LIQUIDITY` from a quote that the outside-range branch has collapsed.
 
+## Fix
+
+**Reject a sqrt price outside the FullRangeHook ticks.** `movePrice` now requires the new sqrt price to sit strictly inside `TickMath.getSqrtPriceAtTick(MIN_TICK)` and `TickMath.getSqrtPriceAtTick(MAX_TICK)`. Storage layout, `quote`, `mint`, and the tick constants `-887220` / `887220` are unchanged. This is the bound Paladin shipped in `FullRangeHook::afterSwap` ([Valkyrie commit abbb673](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/abbb673014b77f46119eb24a62f4d0fef2c9ff1d)); Cyfrin verified that `afterSwap` now prevents the square root price from exiting the intended tick range.
+
+```diff
+     function movePrice(uint160 nextPrice) external {
++        // FIX: afterSwap rejects a sqrt price outside the hook's full-range ticks
++        require(
++            nextPrice > TickMath.getSqrtPriceAtTick(MIN_TICK) && nextPrice < TickMath.getSqrtPriceAtTick(MAX_TICK),
++            "Outside tick range"
++        );
+         sqrtPriceX96 = nextPrice;
+     }
+```
+
+**Why it stops the exploit.** The run still funds the depositor with 100 token0 and 100 token1 and still asks `movePrice` to write `getSqrtPriceAtTick(887272)`. That sqrt price is not below `getSqrtPriceAtTick(887220)`, so the new `require` reverts with `Outside tick range`. `sqrtPriceX96` stays at the 1:1 value `79228162514264337593543950336`. `quote` is never asked for the outside-range liquidity of 5, `mint` is never called, and the first 100+100 deposit still succeeds on the same hook: the in-range quote is above `MINIMUM_LIQUIDITY` (1000) and the hook takes both tokens.
+
+**Provenance.** Cyfrin recommended the `afterSwap` check `sqrtPriceX96 > TickMath.getSqrtPriceAtTick(MIN_TICK) && sqrtPriceX96 < TickMath.getSqrtPriceAtTick(MAX_TICK)` with reason `Outside tick range`. Paladin fixed the finding in commit `abbb673`; Cyfrin verified the `afterSwap` bound. The Valkyrie repository is not publicly reachable, so the shipped change is taken from that retest note and the recommendation's check. This PoC has no `afterSwap`: `movePrice` is the stand-in for a swap that writes `slot0`, so the same bound is applied there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol](patch/src/test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol); [test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity_patch.sol](test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_outside_price_mint_reverts` (control, original code) | PASS: quote is 5, mint reverts, 100 token0 stays with the depositor, hook token0 is 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `Outside tick range`; price stays at 1:1; the same 100+100 mint then succeeds and the hook takes both tokens |
+| `test_patched_inRangeMintStillWorks` (functionality) | PASS: `movePrice` still writes tick 0, the 1:1 mint credits LP of `quote - 1000`, and a later move to tick 887272 still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed hook. "Go to the fix" stops on the `movePrice` bound that rejects tick 887272.
+
 ## How to reproduce
 
 ```bash

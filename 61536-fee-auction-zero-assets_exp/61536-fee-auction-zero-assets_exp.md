@@ -60,6 +60,65 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Reject a fee-auction buy that would transfer zero assets.** `buy` now requires the
+basket balance to be greater than zero before it charges `auctionPrice`. Storage layout
+and the external interface are unchanged. Trail of Bits recommended this short-term
+check for TOB-CAP-13: revert if the sum of asset balances is zero before accepting
+payment.
+
+```diff
+     function buy() external returns (uint256[] memory balances) {
+         balances = new uint256[](1);
+         balances[0] = assetBalance;
+-        // @> VULN: no auction identifier or non-zero-output check is supplied by the buyer.
++        require(balances[0] > 0, "zero assets"); // FIX: reject a purchase that would transfer nothing
+         totalPaid += auctionPrice;
+         if (balances[0] > 0) assetBalance = 0;
+         auctionPrice *= 2;
+     }
+```
+
+**Why it stops the exploit.** The first `buy` still takes the 100-unit basket, sets
+`totalPaid` to 1, and doubles `auctionPrice` to 2. The second `buy` then reads
+`assetBalance` 0, so `require(balances[0] > 0)` reverts with `zero assets` before any
+payment is recorded. `run()` rolls back: the auction is left as the constructor created
+it (100 assets, price 1, `totalPaid` 0) and `confirmed` stays false. An honest first
+buyer still receives 100; a later buy against the emptied basket reverts and does not
+charge again.
+
+**Provenance.** The Trail of Bits report's short-term recommendation for this finding
+is the zero-output check above
+([security review PDF](https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf)).
+CAP Labs resolved TOB-CAP-13 in
+[PR #92](https://github.com/cap-labs-dev/cap-contracts/pull/92) by adding a
+buyer-supplied `_maxPrice` (and `_minAmounts` for the related empty-array finding).
+This reduced `buy()` takes no arguments, so those parameters cannot be added without
+changing the selector the exploit calls. In this sequential PoC the second `buy()`
+also observes the already-doubled price, so a `maxPrice` equal to the current price
+would still succeed. The patch therefore applies the report's zero-output check to
+the reduced basket.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61536-fee-auction-zero-assets.sol](patch/src/test/61536-fee-auction-zero-assets.sol);
+[test/61536-fee-auction-zero-assets_patch.sol](test/61536-fee-auction-zero-assets_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: second buy is charged, basket stays empty, `totalPaid` is 3, price is 4 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `zero assets`; auction still holds 100, `totalPaid` 0, price 1 |
+| `test_patched_honestBuyStillPaysOutBasket` (functionality) | PASS: first buy returns 100 and charges 1; a second empty buy reverts and leaves `totalPaid` 1 and price 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed auction. "Go to the fix" stops on the second `buy()` call,
+which now reverts because the basket is empty.
+
 ## How to reproduce
 
 ```bash

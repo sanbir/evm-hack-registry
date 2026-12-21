@@ -1,0 +1,21 @@
+--- a/test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol
++++ b/test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol
+@@ -46,6 +46,7 @@
+     mapping(address => bool) public hookInitialized;
+ 
+     error InconsistentModule();
++    error CredibleAccountModule_InvalidCaller();
+ 
+     constructor(address multiplexer_) {
+         multiplexer = multiplexer_;
+@@ -64,8 +65,9 @@
+             require(activeHook[wallet] == multiplexer, "mux");
+             validatorInitialized[wallet] = true;
+         } else if (moduleType == 2) {
++            // Etherspot shipped: only the multiplexer may install this module as a hook.
++            if (msg.sender != multiplexer) revert CredibleAccountModule_InvalidCaller();
+             hookInitialized[wallet] = true;
+-            // @> VULN: hook install does not care that this wallet is already a validator
+             activeHook[wallet] = address(this);
+         } else {
+             revert("type");

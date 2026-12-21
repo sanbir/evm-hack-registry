@@ -1,0 +1,32 @@
+--- a/test/54666-plugins-can-be-maliciously-overridden-by-colliding-signature.sol
++++ b/test/54666-plugins-can-be-maliciously-overridden-by-colliding-signature.sol
+@@ -49,8 +49,10 @@
+         owner = owner_;
+     }
+ 
+-    /// @dev Install a plugin — VERBATIM reduction of PRBProxyAnnex.installPlugin
+-    ///      (PRBProxyAnnex.sol#L44-L64). No collision check.
++    /// @dev Install a plugin — reduction of PRBProxyAnnex.installPlugin
++    ///      (PRBProxyAnnex.sol#L44-L64) with the PR #121 collision check.
++    error PRBProxyRegistry_PluginMethodCollision(address currentPlugin, address newPlugin, bytes4 method);
++
+     function installPlugin(IPRBProxyPlugin plugin) external {
+         require(msg.sender == owner, "not owner");
+         bytes4[] memory methodList = plugin.methodList();
+@@ -59,8 +61,14 @@
+             revert("PRBProxy_NoPluginMethods");
+         }
+         for (uint256 i = 0; i < length;) {
+-            // FIX: if (plugins[methodList[i]] != address(0)) revert collision;
+-            plugins[methodList[i]] = address(plugin); // @> VULN: no collision check — silent plugin override
++            // Check for collisions.
++            bytes4 method = methodList[i];
++            if (plugins[method] != address(0)) {
++                revert PRBProxyRegistry_PluginMethodCollision({
++                    currentPlugin: plugins[method], newPlugin: address(plugin), method: method
++                });
++            }
++            plugins[method] = address(plugin);
+             unchecked {
+                 i += 1;
+             }

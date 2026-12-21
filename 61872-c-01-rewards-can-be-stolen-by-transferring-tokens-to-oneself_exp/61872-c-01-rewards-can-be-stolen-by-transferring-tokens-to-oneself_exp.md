@@ -75,6 +75,36 @@ flowchart TD
 
 A staker who should earn 70 of 140 reward tokens receives 0. The self-transferrer takes the entire pot. Fair shares before the transfer were 70 and 70.
 
+## Fix
+
+**Skip reward checkpoints on a transfer to oneself.** `_update` now checkpoints the sender and receiver only when `_from != _to`. A self-transfer leaves `balanceOf` unchanged, so skipping both checkpoints keeps the caller's effective balance and `totalEffectiveSupply` at their pre-transfer values. Storage layout and the external interface are unchanged. This is the fix Resolv shipped: the verified `ResolvStakingV2` implementation adds `_from != _to` to the same checkpoint condition ([Etherscan](https://etherscan.io/address/0xd1062547981471b821755c13cafa0f13d099705a#code); MixBytes records [commit 2f71574](https://github.com/mixbytes/audits_public/blob/master/Resolv/Staking/README.md)).
+
+```diff
+     function _update(address _from, address _to, uint256 _value) internal {
+-        if (_from != address(0) && _to != address(0)) {
++        if (_from != address(0) && _to != address(0) && _from != _to) {
+             checkpoint(_from, -int256(_value));
+             checkpoint(_to, int256(_value)); // @> VULN: second checkpoint runs before balanceOf(_to) changes
+```
+
+**Why it stops the exploit.** The attack transfers 100 staking tokens from the attacker to the attacker. With the extra `_from != _to` check, both checkpoints are skipped, so the effective balance stays 100 and `totalEffectiveSupply` stays 200. `claim` then pays the attacker 70 of the 140 pot. The run's `require(attackerEffective == totalEffective)` fails with `effective balance is not the whole supply`, the transaction reverts, and the other staker is not left with 0.
+
+**Provenance.** Pashov C-01 recommended `require(_from != _to)` ([report](https://github.com/pashov/audits/blob/master/team/md/Resolv-security-review_2025-07-25.md)). MixBytes recommended skipping checkpoint logic when `_from == _to` and records the client fix as `resolv-im/resolv-contracts` commit `2f71574f8d57d9ecac9cbf30dc38064394796f60` (the GitHub repo is private). The deployed implementation follows the skip-checkpoint form, which still allows a self-transfer and leaves weights unchanged. The patch applies that shipped condition to this reduction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol](patch/src/test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol); [test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself_patch.sol](test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_self_transfer_takes_the_reward_pot` (control, original code) | PASS: attacker effective 200 equals total; attacker takes 140; honest staker gets 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `effective balance is not the whole supply`; deposits and the 140 pot roll back |
+| `test_patched_selfTransferKeepsWeightsAndSplit` (honest flow) | PASS: self-transfer keeps weights 100/100 and total 200; each staker claims 70; a transfer of 40 to a third address moves weight 60/40 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed staking contract. "Go to the fix" stops on the `_update` condition that now skips both checkpoints on the self-transfer.
+
 ## How to reproduce
 
 ```bash

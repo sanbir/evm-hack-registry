@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute token1 premium exposure as short minus long",
+  "summary": "`computeNAV` now sets `poolExposure1` to `shortPremium.leftSlot() - longPremium.leftSlot()`, matching `poolExposure0`. Token1 short premium is counted as an asset and long premium as a liability, so NAV is 1250e18 instead of 1050e18 and a deposit cannot mint excess shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/panoptic-labs/hypovault/commit/f034e6f7ea14d8fd24f8547328bd2aaf7ad053bb",
+    "note": "Panoptic shipped this operand swap in hypovault commit f034e6f7ea (\"fix: inverted premium sign and empty epoch divide-by-zero bug\", merged as PR #2). The C4 H-01 recommendation is the same two-line swap. The patch applies only that premium-sign change to the PoC's reduced computeNAV; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+      "patched": "patch/src/test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol"
+    }
+  ],
+  "test": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy nav",
+    "label": "Reverts with buggy nav: computeNAV returns 1250e18, so the 1050e18 deposit against an understated NAV never happens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+    "line": 128,
+    "title": "Fix: token1 premium is short minus long",
+    "text": "poolExposure1 is now shortPremium.leftSlot() minus longPremium.leftSlot(). With short left 150e18 and long left 50e18 the token1 leg is +100e18, matching token0's +150e18, so cash 1000e18 plus net premium 250e18 gives NAV 1250e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+      "line": 230,
+      "title": "Same setup: vault seeded with 1000e18",
+      "text": "run() still configures short (200,150) and long (50,50) and seeds the vault with 1000e18 underlying and 1000e18 shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+      "line": 232,
+      "title": "computeNAV is called as before",
+      "text": "The exploit asks the accountant for NAV. The call still runs; only the token1 premium operands inside computeNAV have changed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+      "line": 128,
+      "title": "Fix: poolExposure1 uses short minus long",
+      "text": "The left-slot subtraction is short 150e18 minus long 50e18, so token1 contributes +100e18. NAV is 1250e18, the same value computeNAVCorrect already returned."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol",
+      "line": 236,
+      "title": "The understated-NAV check reverts",
+      "text": "require(buggyNav == 1050e18) fails because computeNAV returned 1250e18. run() reverts with \"buggy nav\", the later deposit and redeem never execute, and no 100e18 is extracted."
+    }
+  ]
+}

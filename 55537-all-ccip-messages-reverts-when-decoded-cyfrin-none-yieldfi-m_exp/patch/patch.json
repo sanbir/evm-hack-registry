@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decode the CCIP chain selector as uint64",
+  "summary": "`BridgeSendPayload.dstId` and the `abi.decode` of the first payload field change from `uint32` to `uint64`, matching Chainlink's selector width. Ethereum's selector `5009297550715157269` now decodes, so `_ccipReceive` can process the inbound message.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.md",
+    "note": "Cyfrin recommended changing dstId to uint64. The finding records YieldFi's fix in commit 14fc17a and Cyfrin's retest: dstId is now a uint64 in Codec.BridgeSendPayload. The audited YieldFiLabs/contracts repo and that commit URL now 404. Cyfrin's public summary (2025-04-24) marks the single High as resolved. The patch applies that type change to this PoC's Codec; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "patched": "patch/src/test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol"
+    }
+  ],
+  "test": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: CCIP message should be un-processable",
+    "label": "Reverts with harm: CCIP message should be un-processable: the uint64 selector 5009297550715157269 decodes and the inbound message is processed"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+    "line": 41,
+    "title": "Fix: the selector is decoded as uint64",
+    "text": "abi.decode now reads the first payload field as uint64. Ethereum's CCIP selector 5009297550715157269 keeps its high bits, so the decode succeeds and _ccipReceive continues."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "line": 146,
+      "title": "Same run: payload carries the uint64 selector",
+      "text": "run() starts as before. The payload is built with Ethereum's CCIP selector 5009297550715157269 as the first field."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "line": 92,
+      "title": "_ccipReceive hands the payload to Codec",
+      "text": "The router delivers the message. _ccipReceive unwraps the bytes and calls Codec.decodeBridgeSendPayload, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "line": 41,
+      "title": "Fix: the selector decodes as uint64",
+      "text": "abi.decode reads the first field as uint64. Selector 5009297550715157269 is accepted, and the later length, hash, address and amount checks pass."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "line": 95,
+      "title": "The inbound message is marked processed",
+      "text": "processedMessages is set for this payload. The destination bridge has handled the message instead of reverting on decode."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol",
+      "line": 151,
+      "title": "The harm check reverts",
+      "text": "The delivery succeeded, so messageBricked is false. require(messageBricked) reverts with harm: CCIP message should be un-processable, and the run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call the Permit2 pinned at deployment, not the caller's",
+  "summary": "`_transferAndApprove` calls the immutable `PERMIT2` set in the constructor, as Sablier did in v2-periphery PR 102. The envoy's dummy permit2 is never invoked, so the unsigned pull reverts before the proxy approves its own balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sablier-labs/v2-periphery/commit/595101a01de6b8a8c6285ec8d3357f8344522c96",
+    "note": "Cantina recommended an allowlist of permit2 contracts (finding 54671, Sablier response: addressed in PR 102). Sablier shipped a stronger change in that PR (commit 595101a, merged as f9cdfd0): Permit2 is an immutable set in the constructor, and _transferAndApprove calls PERMIT2 instead of permit2Params.permit2. The same commit removed the permit2 field from Permit2Params. This reduction keeps the field so the unchanged SablierV2ProxyTargetFixed and the exploit's existing call still compile; the patched target never reads it. The patched Exploit passes the canonical permit2 this model already deploys into the new constructor argument. That contract's transferFrom reverts with 'owner signature required', which stands in for an unsigned Permit2 pull."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol",
+      "patched": "patch/src/test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol"
+    }
+  ],
+  "test": "test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner signature required",
+    "label": "Reverts with owner signature required: the unsigned pull fails before any approval, and the attacker receives nothing"
+  },
+  "fix": {
+    "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+    "line": 144,
+    "title": "Fix: the pinned Permit2 rejects the unsigned pull",
+    "text": "transferFrom runs on the Permit2 stored at deployment, not on the dummy in permit2Params. That contract reverts with owner signature required. _approve is never reached, so the proxy does not approve its balance to the envoy's sablier and the attacker receives nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "Same attack: the proxy is funded with 1000 assets",
+      "text": "run() mints 1000e18 onto the proxy, as before. The owner has authorized one envoy. The target was deployed with the canonical Permit2 pinned."
+    },
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "Proxy balance is 1000 before anyone calls",
+      "text": "balanceOf(proxy) is 1000000000000000000000. That balance is what the envoy is trying to take."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "title": "A stranger tries to call the target as themselves",
+      "text": "The stranger was not granted isEnvoy. They pass the same dummy permit2 and the same recipient."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 123,
+      "occurrence": 1,
+      "title": "The stranger is rejected",
+      "text": "createStream requires msg.sender to be the owner or an envoy. The stranger is neither, so this call reverts and the balance stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "The authorized envoy calls createStream",
+      "text": "The envoy is not the owner. It still passes its dummy permit2, its dummy sablier, the full 1000 asset amount, and the attacker as recipient."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 137,
+      "title": "Permit runs on the pinned Permit2",
+      "text": "The call uses PERMIT2, the immutable set at deployment. The dummy address in permit2Params is not read. The pinned contract's permit returns without moving tokens."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 144,
+      "title": "Fix: the unsigned pull reverts",
+      "text": "PERMIT2.transferFrom reverts with owner signature required. The proxy never approves the envoy's sablier. The revert unwinds run(), so the attacker receives none of the 1000 assets."
+    }
+  ]
+}

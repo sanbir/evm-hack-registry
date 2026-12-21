@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw surplus collateral from the Staker in claimCollateral",
+  "summary": "`claimCollateral` calls `staker.onWithdrawal(receiver, claimableColl)` instead of `collateralToken.transfer`. The 6 collateral is paid from the staker, which holds it, so the claim no longer reverts on the trove manager's empty balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://berascan.com/address/0x72f65566C379c10B854031EdDc34731Ccf2189A4#code",
+    "note": "Verified TroveManager 0x72f65566C379c10B854031EdDc34731Ccf2189A4 (Berachain) replaces collateralToken.safeTransfer with staker.onWithdrawal(_receiver, claimableColl). addCollateralSurplus still only records the surplus. The Pashov one-line recommendation said to withdraw at liquidation; the deployed function does it at claim time. roots-fi/roots-core (fixes review ce3f41d9) is not public. The synthetic uses transfer rather than safeTransfer and the same onWithdrawal call, with this file's parameter name receiver. claimFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol",
+      "patched": "patch/src/test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol"
+    }
+  ],
+  "test": "test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim should revert",
+    "label": "Reverts with claim should revert: the claim pays the 6 from the staker, so the run's check that the claim failed does not hold and the payment is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 59,
+    "title": "Fix: claimCollateral withdraws the 6 from the staker",
+    "text": "staker.onWithdrawal(receiver, claimableColl) pulls the recorded 6 from the staker, which holds the collateral. The trove manager's balance stays 0 and is no longer the source of the transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same run: 6 collateral is minted to the staker",
+      "text": "run() starts as before. The 6 tokens are minted to the staker. The trove manager's balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The borrower is credited 6 surplus",
+      "text": "addCollateralSurplus records the claim. It still does not move the tokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 51,
+      "title": "surplusBalances becomes 6",
+      "text": "The accounting says the borrower can claim 6. The tokens are still in the staker."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "Fix: the claim withdraws the 6 from the staker",
+      "text": "claimCollateral calls staker.onWithdrawal(receiver, claimableColl). The trove manager's balance stays 0. The staker is the contract that holds the 6."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 36,
+      "title": "The staker transfers 6 to the caller",
+      "text": "onWithdrawal calls token.transfer. The staker's balance goes from 6 to 0 and the caller receives 6. The claim returns success."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The caller balance is 6, then the run reverts",
+      "text": "paid is set from the caller's collateral balance, which is 6. claimed is true, so the next check require(claimed == false) reverts with claim should revert. That rolls the payment back: the staker holds 0 and the caller holds 0."
+    }
+  ]
+}

@@ -102,3 +102,37 @@ Revert when `sessionData[sessionKey][msg.sender].live` is already true, before t
 
 - `vuln/logic/missing-check`
 - `vuln/logic/incorrect-state-transition`
+
+## Fix
+
+**Reject enableSessionKey when the session key is already mapped to a wallet.** `enableSessionKey` now reverts with `SessionKeyAlreadyExists` when `sessionKeyToWallet[sessionKey]` is already set, before `sessionData` is written or another lock is pushed. Storage layout and the external interface stay the same; the only additions are the new error and that check. This is the uniqueness check Etherspot shipped ([commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+     error InvalidValidUntil();
++    error SessionKeyAlreadyExists(address sessionKey);
+     error NoMatchingLock();
+...
+         if (validUntil == 0 || validUntil <= validAfter) revert InvalidValidUntil();
+-        // FIX: if (sessionData[sessionKey][msg.sender].live) revert();
++        if (sessionKeyToWallet[sessionKey] != address(0)) revert SessionKeyAlreadyExists(sessionKey);
+         // @> VULN: a second enable of this session key overwrites the first sessionData
+         sessionData[sessionKey][msg.sender] = SessionData(sessionKey, validAfter, validUntil, true);
+```
+
+**Why it stops the exploit.** The first enable still stores `validUntil` = 1_800_000_000, locks 100, and sets `sessionKeyToWallet[sessionKey]` to the wallet. The second enable of the same key then hits the new check and reverts with `SessionKeyAlreadyExists`. The 1,000 lock is never pushed, `spend` of 1,000 reverts `NoMatchingLock`, the wallet keeps 1,000, and `validUntil` stays the first window.
+
+**Provenance.** Shieldify recommended reverting when `sessionData[sessionKey][msg.sender].live` is already true. Etherspot instead shipped the `sessionKeyToWallet` check above. The write-up Status and Remediation lines describe the auditor's live-flag check; the patch follows the protocol's shipped check. The PoC uses the reduced error name `SessionKeyAlreadyExists` in place of `CredibleAccountModule_SessionKeyAlreadyExists`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol](patch/src/test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol); [test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo_patch.sol](test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_key_spends_the_wallet` (control, original code) | PASS: second enable stores `validUntil` 1_900_000_000 and the key spends 1,000; wallet balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SessionKeyAlreadyExists`; after a first enable that locked 100, a second enable reverts, `spend` of 1,000 reverts `NoMatchingLock`, wallet keeps 1,000, `validUntil` stays 1_800_000_000 |
+| `test_patched_firstEnableAndSpendStillWork` (honest flow) | PASS: first enable stores the window, spend of the 100 lock succeeds, a different session key still enables |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the uniqueness check that now reverts the second `enableSessionKey`.

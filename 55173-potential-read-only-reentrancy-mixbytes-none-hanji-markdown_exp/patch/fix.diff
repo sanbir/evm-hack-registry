@@ -1,0 +1,17 @@
+--- a/test/55173-potential-read-only-reentrancy-mixbytes-none-hanji-markdown.sol
++++ b/test/55173-potential-read-only-reentrancy-mixbytes-none-hanji-markdown.sol
+@@ -81,12 +81,10 @@
+         require(balances[msg.sender] >= amount, "bal");
+         if (cei) {
+             balances[msg.sender] -= amount;
++        } else {
++            balances[msg.sender] -= amount; // FIX: before the token transfer
+         }
+         require(token.transfer(msg.sender, amount), "transfer");
+-        if (!cei) {
+-            // @> VULN: trader balance is written after the external token transfer
+-            balances[msg.sender] -= amount;
+-        }
+     }
+ 
+     function getTraderBalance(address trader) external view returns (uint256) {

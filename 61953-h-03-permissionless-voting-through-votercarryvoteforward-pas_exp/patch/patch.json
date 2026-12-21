@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require owner or approval before carryVoteForward recasts a vote",
+  "summary": "`carryVoteForward()` now reverts with `NotApprovedOrOwner` unless `msg.sender` is the veKITTEN owner or approved spender, the same gate `vote()` already uses. An unauthorized caller can no longer recast another token's 1000e18 into the next period.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md",
+    "note": "Pashov Audit Group H-03 recommends prepending `if (veKitten.isApprovedOrOwner(msg.sender, _tokenId) == false) revert NotApprovedOrOwner();` to carryVoteForward(). The finding is marked Resolved and the report names fixes-review commit e9a0af4 in Kittenswap/contracts-v2, but that repository is private (GitHub 404) and the live Voter implementation 0x957685ab613965edb7e4964e7698f192370e1284 on HyperEVM is unverified, so the shipped source could not be read. The patch applies the recommendation as written and declares the `NotApprovedOrOwner` error the synthetic Voter did not have. Layout and interface are unchanged. C-01 (mark voted) and M-02 (already voted) are separate findings and are not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "patched": "patch/src/test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol"
+    }
+  ],
+  "test": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotApprovedOrOwner",
+    "label": "Reverts with NotApprovedOrOwner: the unauthorized carryVoteForward is rejected, period-2 pool weight stays 0, and the sink holds 0 veVOTE"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+    "line": 158,
+    "title": "Fix: carryVoteForward rejects a caller who is not owner or approved",
+    "text": "carryVoteForward now asks veKitten.isApprovedOrOwner(msg.sender, tokenId). The Exploit is neither the owner of veKITTEN #42 nor approved, so the check fails and the call reverts with NotApprovedOrOwner before the previous period's 1000e18 is copied. Period-2 pool weight stays 0 and the sink is not credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 217,
+      "title": "Same attack: run() starts as before",
+      "text": "The Exploit enters run() after setup has already recorded the honest owner's 1000e18 period-1 vote."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 219,
+      "title": "The epoch still advances to period 1",
+      "text": "advancePeriod() moves the clock so the next votable period is 2, matching the original run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 226,
+      "title": "The attacker is still neither owner nor approved",
+      "text": "The run checks isApprovedOrOwner for token 42. The Exploit is unauthorized, so this precondition still holds."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 230,
+      "title": "The attacker still calls carryVoteForward",
+      "text": "carryVoteForward(42, 1) is invoked exactly as in the original run, without owning or being approved for the veKITTEN."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 157,
+      "title": "carryVoteForward is entered",
+      "text": "The patched entrypoint still accepts the call, then immediately checks whether msg.sender may act for this token."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 158,
+      "title": "Fix: the ownership check fails",
+      "text": "isApprovedOrOwner returns false for the Exploit. The previous period's 1000e18 is not copied."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol",
+      "line": 159,
+      "title": "The call reverts with NotApprovedOrOwner",
+      "text": "carryVoteForward reverts. Period-2 pool weight stays 0, the sink holds 0 veVOTE, and the honest period-1 vote is unchanged."
+    }
+  ]
+}

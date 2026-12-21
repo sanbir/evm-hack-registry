@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume a ResourceLock proof on first successful validation",
+  "summary": "`validate()` now reverts with `ProofAlreadyConsumed` when `consumed[proof]` is already set, and marks the proof consumed before returning success. A later EntryPoint nonce can no longer reuse the same signed resource-lock proof, so the wallet executes that call only once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify recommended a nonce or treating the signature as consumed. Etherspot shipped consumedBidHash[wallet][bidHash] in validateUserOp: revert RLV_BidHashAlreadyConsumed if already set, then mark the bidHash consumed on successful signature recovery (commit bbbbf946). The patch applies that consumed-proof check to this PoC's validate(), using the existing consumed mapping and the reduced error name ProofAlreadyConsumed. The later EnumerableSet rewrite of the same check is the same root-cause fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+      "patched": "patch/src/test/61409-c-07-resource-lock-validator-signature-proof-replay.sol"
+    }
+  ],
+  "test": "test/61409-c-07-resource-lock-validator-signature-proof-replay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ProofAlreadyConsumed",
+    "label": "Replay reverts with ProofAlreadyConsumed: the wallet executes the signed proof once"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+    "line": 48,
+    "title": "Fix: the replayed proof is rejected",
+    "text": "run() presents the same PROOF again with nonce 1. validate() now sees consumed[PROOF] and reverts with ProofAlreadyConsumed, so the second wallet.execute never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+      "line": 42,
+      "title": "Same attack: run() starts as before",
+      "text": "Exploit.run() still validates PROOF at nonce 0 and then tries the same proof at nonce 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+      "line": 43,
+      "title": "The first signed call still validates",
+      "text": "PROOF has not been consumed yet, so validate() records it and returns true."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+      "line": 44,
+      "title": "The wallet executes the first authorized call",
+      "text": "wallet.execute(PROOF) still runs once. executions becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61409-c-07-resource-lock-validator-signature-proof-replay.sol",
+      "line": 48,
+      "title": "Fix: the replay with nonce 1 reverts",
+      "text": "The second validate(PROOF, 1) hits the consumed check and reverts with ProofAlreadyConsumed. The wallet execution counter stays at 1."
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+--- a/test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol
++++ b/test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol
+@@ -82,6 +82,10 @@
+     address public token1;
+     Pool public pool;
+ 
++    /// Thrown during the uniswapV3MintCallback if the msg.sender is not the pool.
++    /// Only the uniswap pool has permission to call this.
++    error UniswapV3MintCallbackSenderNotPool(address sender);
++
+     constructor(address _token0, address _token1, Pool _pool) {
+         token0 = _token0;
+         token1 = _token1;
+@@ -89,8 +93,11 @@
+     }
+ 
+     function uniswapV3MintCallback(uint256 amount0Owed, uint256 amount1Owed, bytes calldata data) external {
++        if (msg.sender != address(pool)) {
++            revert UniswapV3MintCallbackSenderNotPool(msg.sender);
++        }
++
+         address source = abi.decode(data, (address));
+-        // @> VULN: no check that msg.sender is the pool, so any caller pulls `source`'s approved tokens
+         TransferHelper.safeTransferFrom(token0, source, address(pool), amount0Owed);
+         TransferHelper.safeTransferFrom(token1, source, address(pool), amount1Owed);
+     }

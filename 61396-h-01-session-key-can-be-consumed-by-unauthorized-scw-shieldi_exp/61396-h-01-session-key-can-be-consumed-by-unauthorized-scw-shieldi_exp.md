@@ -82,6 +82,36 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Accept a session only when the consuming wallet owns the key.** `SessionModule.validate` now returns true only when the key is installed and `wallet` equals `sessionOwner[key]`. Storage layout and the `validate` interface are unchanged. This is the ownership check Etherspot shipped in [`CredibleAccountModule.validateUserOp`](https://github.com/etherspot/etherspot-modular-accounts/blob/4a48c318fa6df7e7be0f24fd8c89b6fad828441d/src/modules/validators/CredibleAccountModule.sol#L321-L325): look up the session for `msg.sender` and the recovered signer, and fail validation unless that record's `sessionKey` matches.
+
+```diff
+     function validate(bytes32 key,address wallet) external view returns(bool){
+-        // @> no check that sessionKeySigner belongs to userOp.sender/msg.sender
+-        return sessionOwner[key]!=address(0) && wallet!=sessionOwner[key]; } }
++        // FIX: session key may only be consumed by the wallet that owns it
++        return sessionOwner[key]!=address(0) && wallet==sessionOwner[key]; } }
+```
+
+**Why it stops the exploit.** `run()` still installs `key1` for SCW1 (`0x1111`) and calls `validate(key1, SCW2)` with SCW2 = `0x2222`. The patched comparison requires the consuming wallet to be the owner, so `validate` returns false. `harmed` stays false and `require(harmed, "owner checked")` reverts. SCW1 can still validate `key1`.
+
+**Provenance.** Shieldify recommended `require(sd.sessionKey == sessionKeySigner)` so the consumer owns the recovered signer ([mitigation review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Mitigation-Security-Review.md)). The team marked H-01 Fixed. Fixes-review commit `4a48c318` reads `sessionData[msg.sender][sessionKeySigner]` and returns `VALIDATION_FAILED` unless `sd.sessionKey == sessionKeySigner`. This PoC's `validate` is a bool view, so the patch applies that ownership test as `wallet == sessionOwner[key]` and returns false for a foreign wallet. The same commit also reorders the `sessionData` mapping and turns a later params failure into a revert; those extra changes are not required to stop this run.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol](patch/src/test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol); [test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi_patch.sol](test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `validate(key1, SCW2)` returns true, `harmed` is set, `Proof(true)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `owner checked`; replayed setup, `validate(key1, SCW2)` is false and SCW1 still owns `key1` |
+| `test_patched_ownerWalletStillValidates` (functionality) | PASS: SCW1 validates `key1`; SCW2 is rejected; an uninstalled key is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops when `validate(key1, SCW2)` returns false.
+
 ## How to reproduce
 
 ```bash

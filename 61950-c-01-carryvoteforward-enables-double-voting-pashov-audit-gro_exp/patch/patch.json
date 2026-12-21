@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark the token voted when carryVoteForward recasts its votes",
+  "summary": "`carryVoteForward()` now sets `period[nextPeriod].voted[_tokenId] = true` before recasting the previous period's votes, matching `vote()`. `checkPeriodVoted` then returns true, so VotingEscrow's `notVoted` guard blocks `split()` and the same NFT cannot vote twice in one period.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md",
+    "note": "Pashov Audit Group C-01 recommends setting period[nextPeriod].voted[_tokenId] = true in carryVoteForward(). The finding is marked Resolved and the report names fixes-review commit e9a0af4 in Kittenswap/contracts-v2, but that repository is private (GitHub 404) and the live Voter implementation 0x957685ab613965edb7e4964e7698f192370e1284 on HyperEVM is unverified, so the shipped source could not be read. The patch applies the recommendation as written: one assignment, placed before _vote as in the report's diff. Layout and interface are unchanged. H-03 (access control) and M-02 (AlreadyVotedInPeriod) are separate findings and are not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61950-c-01-carryvoteforward-enables-double-voting-pashov-audit-gro.sol",
+      "patched": "patch/src/test/61950-c-01-carryvoteforward-enables-double-voting-pashov-audit-gro.sol"
+    }
+  ],
+  "test": "test/61950-c-01-carryvoteforward-enables-double-voting-pashov-audit-gro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unexpectedly marked voted",
+    "label": "Reverts with unexpectedly marked voted: carryVoteForward now sets voted[tokenId], so the run's check that the token is still unvoted fails and the gauge never records 2W"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 91,
+    "title": "Fix: carryVoteForward marks the token voted",
+    "text": "carryVoteForward writes period[nextPeriod].voted[_tokenId] = true before recasting the previous period's 100e18. checkPeriodVoted(1, tokenId) is now true, so the run's require(!checkPeriodVoted) reverts with unexpectedly marked voted. The split and the second vote never run, and the gauge does not record 200e18."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Same attack: the previous period is seeded with 100e18",
+      "text": "run() starts as before. seedFromPeriod records the token's 100e18 vote on the gauge for period 0, so carryVoteForward has a vote to copy."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "carryVoteForward loads that previous-period vote",
+      "text": "The call still reads period 0's pool list for the token, as in the original run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 87,
+      "title": "The carried weight is still 100e18",
+      "text": "The loop copies the previous period's weight for the gauge. Honest carry-forward still recasts that 100e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "Fix: the token is marked voted for the next period",
+      "text": "period[1].voted[tokenId] is set true, the write vote() already does and carryVoteForward omitted. checkPeriodVoted(1, tokenId) now returns true."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "The carried votes are still deposited",
+      "text": "_vote still writes the 100e18 onto the gauge for period 1. The difference is that the token is now locked against split and a second vote."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The run's unvoted check reverts",
+      "text": "require(!checkPeriodVoted(1, tokenId)) fails with unexpectedly marked voted. The whole run is rolled back: split never runs, the gauge is not counted twice, and the sink holds 0 dVOTE."
+    }
+  ]
+}

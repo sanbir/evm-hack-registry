@@ -71,6 +71,37 @@ The hero is minted 0 bronze tokens. The four-tier loop owes 1. The control mints
 
 Change the loop bound from `i < 3` to `i < 4` so bits 24-31 are read.
 
+## Fix
+
+**Read the bronze byte by walking all four gacha tiers.** `_calculateBonusRewards` now loops `i < 4`, so bits 24-31 of `BONUS_REWARD_TABLE` are tested. Storage layout and the external interface are unchanged. `DragmaFixed` in the same file is left as the original control.
+
+```diff
+             randomNumber_ = uint256(keccak256(abi.encode(randomNumber_, requestId)));
+-            // @> VULN: i < 3 never reads the bronze byte in bits 24-31
+-            for (uint256 i = 0; i < 3; i++) {
++            // FIX: i < 4 reads the bronze byte in bits 24-31
++            for (uint256 i = 0; i < 4; i++) {
+                 uint256 chance = (((rewards >> (i * 8)) & 0xff) * (25 + (zone * 25))) / 10;
+```
+
+**Why it stops the exploit.** The harm is the unpaid bronze: rarity 0, zone 6, bronze byte 255, roll 4117, chance 4462. With `i < 3` the loop never loads that byte, `claimBonus` returns 0 and the hero balance stays 0. With `i < 4` the fourth iteration hits, `claimBonus` returns token id 1 and mints 1 bronze. The PoC's `require(claimed == 0, "bronze claim was not zero")` then reverts, and `run()` is rolled back.
+
+**Provenance.** Shieldify H-01 recommends changing the loop bound from `i < 3` to `i < 4` ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/OnchainHeroes-S2(Phase2)-Security-Review.md)). The report marks the finding Fixed and lists fixes-review commit `88dd42b03b5fa041e3b84a0bb93248041c538580`. The `och-contracts` repository is not public and the Abstract explorer no longer serves the Dragma source, so the shipped diff could not be checked. This patch applies the recommendation to the PoC's `Dragma`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s.sol](patch/src/test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s.sol); [test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s_patch.sol](test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_bronze_claim_is_zero` (control, original code) | PASS: claimed 0, owed 1, hero balance 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bronze claim was not zero`; the same `Dragma` then pays 1 bronze |
+| `test_patched_claimPaysBronze` (functionality) | PASS: honest `claimBonus(1, 0, 0)` returns 1 and mints 1 bronze to the hero |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed loop. "Go to the fix" stops on the fourth iteration that reads the bronze byte.
+
 ## How to reproduce
 
 ```bash

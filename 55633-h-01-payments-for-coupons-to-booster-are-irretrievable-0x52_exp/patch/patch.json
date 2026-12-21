@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send coupon payments to admin instead of the Booster",
+  "summary": "`buy()` now transfers `couponPrice` to `admin` (the deployer), as Buffer shipped in PR #8. The Booster no longer holds the fee, so coupon revenue is not locked in a contract with no ERC20 egress.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/8",
+    "note": "Buffer mitigated H-01 in PR #8 (commit ab87868) by storing `admin = msg.sender` and sending the coupon payment to `admin` instead of `address(this)`. The patch applies that shipped change to the inlined Booster. Later master also transfers `price` rather than `couponPrice` (finding M-01 / PR #5); that is a separate issue and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+      "patched": "patch/src/test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol"
+    }
+  ],
+  "test": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payment did not land in booster",
+    "label": "Reverts with payment did not land in booster: the Booster holds 0 PAY"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+    "line": 1975,
+    "title": "Fix: coupon payment is sent to admin",
+    "text": "buy() now calls safeTransferFrom(user, admin, couponPrice). The 5,000 PAY never enters the Booster, so there is nothing for a missing withdraw path to trap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+      "line": 2021,
+      "title": "Buyer purchases a coupon",
+      "text": "The buyer funds, approves, and calls booster.buy(), the same as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+      "line": 1975,
+      "title": "Fix: payment goes to admin",
+      "text": "safeTransferFrom sends the full couponPrice to admin rather than to the Booster. In this PoC the Exploit deployed the Booster, so admin is the Exploit and the buyer still holds the 5,000 PAY."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+      "line": 2024,
+      "title": "Booster balance is zero",
+      "text": "trappedInBooster reads the Booster's PAY balance and gets 0, because the payment never landed there."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol",
+      "line": 2025,
+      "title": "Harm check reverts",
+      "text": "require(trappedInBooster == COUPON_PRICE) fails with \"payment did not land in booster\". The run reverts and the Booster still holds 0 PAY."
+    }
+  ]
+}

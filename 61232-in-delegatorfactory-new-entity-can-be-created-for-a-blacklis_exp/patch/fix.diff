@@ -1,0 +1,18 @@
+--- a/test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol
++++ b/test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol
+@@ -159,9 +159,15 @@
+ contract DelegatorFactory is FactoryBase {
+     using MiniClones for address;
+ 
++    error DelegatorFactory__VersionBlacklisted();
++
+     constructor(address owner_) FactoryBase(owner_) {}
+ 
+     function create(uint64 type_, bytes calldata data) external returns (address entity_) {
++        if (blacklisted[type_]) {
++            revert DelegatorFactory__VersionBlacklisted();
++        }
++
+         entity_ = implementation(type_).cloneDeterministic(keccak256(abi.encode(totalEntities(), type_, data)));
+         _addDelegatorEntity(entity_);
+         IEntity(entity_).initialize(data);

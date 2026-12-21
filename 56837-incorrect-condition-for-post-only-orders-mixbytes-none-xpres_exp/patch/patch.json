@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a post_only bid when price_id <= the best ask",
+  "summary": "`placeOrder` now sets the post_only reject flag with `price_id <= best`, matching MixBytes' recommendation and the live OnchainCLOB. A passive bid at 90 against a best ask of 100 returns 0 and pays no aggressive commission.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/XPress/OnchainCLOB/README.md#2-incorrect-condition-for-post_only-orders",
+    "note": "MixBytes recommended flipping the post_only bid check to `if (price_id <= askTree.best_offer()) return 0x0`. The report marks the finding Fixed in hanji-contracts commit 70b15ec4. That repository is private; the verified OnchainCLOB implementation on Sonic (0xEd50C171F85A9C8b8F875079b256F7B9123d295F) uses `price_id <= askTrie.best_offer()` for bids. Bid price_ids are inverted in `_genPriceId`, so `<=` is the crossing check. The patch applies that comparison to this PoC's LOB.placeOrder. LOBFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "patched": "patch/src/test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol"
+    }
+  ],
+  "test": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "post_only bid at 90 returns 0: the LOB pulls 0 QUOTE and the bidder keeps 100 ether"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+    "line": 64,
+    "title": "Fix: price_id <= best rejects the post_only bid",
+    "text": "best is 100 and the bid is at 90, so price_id <= best is true. The reject flag is set, placeOrder returns 0, and the 100 ether aggressive commission is never computed or pulled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "line": 116,
+      "title": "Same attack: post_only bid at 90",
+      "text": "run() still calls placeOrder(90, 10_000, true) against a best ask of 100, with 100 ether of QUOTE approved."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "line": 62,
+      "title": "Read the best ask",
+      "text": "best_offer() is still 100. The bid at 90 does not cross that ask."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "line": 64,
+      "title": "Fix: 90 <= 100 sets the reject flag",
+      "text": "The comparison is now price_id <= best. 90 <= 100 is true, so the post_only order is marked for rejection."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "line": 65,
+      "title": "The early return is taken",
+      "text": "post_only is true and reject is true, so placeOrder returns 0 before any fee is charged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol",
+      "line": 117,
+      "title": "feesTaken stays 0",
+      "text": "feeCharged reads feesTaken, which is still 0. The bidder keeps the 100 ether and the LOB's QUOTE balance stays 0."
+    }
+  ]
+}

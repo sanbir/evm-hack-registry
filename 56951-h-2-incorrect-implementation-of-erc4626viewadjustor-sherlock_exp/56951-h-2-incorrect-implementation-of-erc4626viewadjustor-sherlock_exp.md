@@ -83,6 +83,61 @@ The depositor pays 110 stETH and is credited 90.909090909090909090 stETH. The di
 
 Swap the bodies. `toNominal` must call `convertToAssets`. `toReal` must call `convertToShares`.
 
+## Fix
+
+**Swap toNominal and toReal so each calls the matching ERC-4626 conversion.**
+`toNominal` now calls `convertToAssets` and `toReal` now calls `convertToShares`.
+That is the only change: the storage layout, the interface, and the rest of the
+PoC contracts are as before. This is the fix Burve shipped
+([commit c14995d](https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c)).
+
+```diff
+     function toNominal(address token, uint256 real, bool) external view returns (uint256) {
+-        return getVault(token).convertToShares(real); // reversed: nominal value of real shares is convertToAssets
++        return getVault(token).convertToAssets(real); // FIX: nominal value of real shares is convertToAssets
+         // FIX: return getVault(token).convertToAssets(real);
+     }
+
+     function toReal(address token, uint256 nominal, bool) external view returns (uint256) {
+-        return getVault(token).convertToAssets(nominal); // @> VULN: toReal must be convertToShares; this charges 110 stETH for 100 nominal
++        return getVault(token).convertToShares(nominal); // FIX: toReal converts a nominal amount to vault shares
+         // FIX: return getVault(token).convertToShares(nominal);
+     }
+```
+
+**Why it stops the exploit.** The pool asks `toReal` how many stETH a 100 nominal
+deposit requires. With the swap, `toReal` returns `convertToShares(100 ether)` =
+90.909090909090909090 stETH, the fair amount at 1.1 assets per share. The run
+then requires `charged == 110 ether` and reverts with `charged`. The whole run
+is rolled back: the depositor still holds 110 stETH, the surplus holder is empty,
+and the pool credits nothing. An honest deposit of 100 nominal through the
+patched adjustor charges 90.909090909090909090 stETH and leaves the unused
+stETH with the depositor.
+
+**Provenance.** Sherlock H-2 recommended reversing the two bodies. Burve shipped
+that swap in commit c14995d, including the signed overloads. This PoC models
+only the unsigned pair, so the patch applies those two swaps. `FixedAdjustor`
+is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol](patch/src/test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol);
+[test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock_patch.sol](test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_depositor_overpays_19_steth` (control, original code) | PASS: charged 110 stETH, credited 90.909090909090909090 stETH, surplus 19.090909090909090910 stETH |
+| `test_patched_exploitBlocked` (same deposit, patched code) | PASS: `run()` reverts with `charged`; depositor keeps 110 stETH, surplus empty, pool credits 0 |
+| `test_patched_conversionsAndDepositStillWork` (functionality) | PASS: `toReal(100)` returns 90.909090909090909090; honest deposit charges that amount and skims no surplus |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same deposit against the fixed adjustor. "Go to the fix" stops on `toReal`, which now calls
+`convertToShares`.
+
 ## How to reproduce
 
 ```bash

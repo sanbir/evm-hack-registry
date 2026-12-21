@@ -1,0 +1,13 @@
+--- a/test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol
++++ b/test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol
+@@ -83,8 +83,8 @@
+                 assetsToDeposit -= assetsToWithdraw;
+                 assetsToWithdraw = 0;
+             } else if (assetsToWithdraw > assetsToDeposit) {
+-                assetsToDeposit = 0; // @> VULN: zeroes the deposit BEFORE the next line subtracts it, so `assetsToWithdraw -= assetsToDeposit` subtracts 0 and no netting occurs -> full (not net) amount is withdrawn
+-                assetsToWithdraw -= assetsToDeposit;
++                assetsToWithdraw -= assetsToDeposit; // FIX: subtract the pending deposit before zeroing it
++                assetsToDeposit = 0;
+             } else {
+                 // Perfect net!
+                 return;

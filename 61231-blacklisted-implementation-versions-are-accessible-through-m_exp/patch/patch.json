@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a blacklisted version on migrate, matching create",
+  "summary": "`Factory.migrate` now requires `!blacklisted[version]` before `setImpl`, the same check `create` already used. Version 2 is blacklisted, so migrate reverts with `blacklisted` and the vault never runs that implementation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/commit/d3f98b82653ec3fa1f6f4b26049e9508cd9cda07",
+    "note": "Cyfrin H-1 recommended adding the create-path blacklist check to migrate. Suzaku shipped that check in VaultFactory.migrate (commit d3f98b8), reverting with MigratableFactory__VersionBlacklisted. This PoC uses require(..., \"blacklisted\") on create, so the patch applies the same require on migrate. The checkMigrate flag stays in storage; migrate no longer consults it. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+      "patched": "patch/src/test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol"
+    }
+  ],
+  "test": "test/61231-blacklisted-implementation-versions-are-accessible-through-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "blacklisted",
+    "label": "Reverts with blacklisted: migrate does not install version 2, and the vault is not swept"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+    "line": 63,
+    "title": "Fix: migrate reverts on blacklisted version 2",
+    "text": "migrate now requires !blacklisted[version] before setImpl. Version 2 is blacklisted, so the call reverts with blacklisted. The vault keeps its previous implementation and its DAI."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+      "line": 94,
+      "title": "Same run: create(2) is attempted",
+      "text": "run() starts as before. Version 2 is blacklisted, so create is expected to revert."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+      "line": 58,
+      "title": "The create blacklist check still fires",
+      "text": "require(!blacklisted[version]) reverts for version 2. The try/catch records that create was blocked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+      "line": 100,
+      "title": "migrate(vault, 2) is called anyway",
+      "text": "The same version that create rejected is passed to migrate, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol",
+      "line": 63,
+      "title": "Fix: migrate refuses the blacklisted version",
+      "text": "require(!blacklisted[2]) reverts with blacklisted. setImpl is not reached, sweep never runs, and no DAI moves."
+    }
+  ]
+}

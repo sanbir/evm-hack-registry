@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call back only the contract that started the flash loan",
+  "summary": "FlashLoanProvider records the caller as receiver and reverts unless the named recipient is that caller, then calls back the cached receiver and clears it. An unsolicited flashLoan that names the zapper reverts before the trove is touched. The trove owner can still start the loan through leverDown.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/liquity/bold/commit/d72dcb1bb2c8cbefd5ea37350d921d1bb7736da1",
+    "note": "Recon H-02 recommended a transient operation id checked inside the zapper callback (the pseudocode, and this file's unchanged ZapperFixed). Liquity did not ship that. ChainSecurity CS-BOLD-002 (Code corrected, Version 2, commit d72dcb1) removed the caller-chosen zapper argument from BalancerFlashLoan.makeFlashLoan and stored receiver = msg.sender; receiveFlashLoan reverts with \"Flash loan not properly initiated\" when that slot is unset. Version 4 (commit ce0128a31922b4f7f5d79efb57ca6d1cfe6616d0) clears receiver at the start of the callback. This PoC's provider is a single function with no separate vault, so the patch keeps the recipient argument the exploit already passes, rejects any recipient other than the initiator with that same string, callbacks the cached receiver, and clears the slot before the callback. The synthetic Zapper had no owner entry; the shipped leverDownTrove checks the caller via _requireSenderIsOwnerOrRemoveManagerAndGetReceiver before makeFlashLoan. leverDown adds that entry as require(msg.sender == troveOwner) because this model has no trove NFT. Report: https://reports.chainsecurity.com/Liquity/ChainSecurity_Liquity_Bold_Audit.pdf"
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol",
+      "patched": "patch/src/test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol"
+    }
+  ],
+  "test": "test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Flash loan not properly initiated",
+    "label": "Reverts with Flash loan not properly initiated: the victim trove keeps its 100 collateral and 40 debt, and the attacker receives 0 COLL"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 44,
+    "title": "Fix: the provider rejects a recipient that did not start the loan",
+    "text": "receiver was just set to the exploit, the caller of flashLoan. The recipient argument is the zapper, so recipient == receiver fails and the call reverts with Flash loan not properly initiated. The zapper callback never runs, the trove stays at 100 collateral and 40 debt, and the attacker is paid 0 COLL."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same attack: the payload names the victim and the attacker",
+      "text": "run() encodes the victim trove and the attacker as the equity receiver. The zapper did not start this loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The provider is asked to call the zapper",
+      "text": "flashLoan is called with the zapper as recipient and 40 as the amount, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 43,
+      "title": "The initiator is recorded",
+      "text": "receiver is set to msg.sender, the exploit contract, not the zapper named in the call."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 44,
+      "title": "Fix: a caller-chosen recipient is rejected",
+      "text": "The recipient is the zapper and receiver is the exploit, so the require reverts with Flash loan not properly initiated. Nothing is taken: collateral stays 100 and the attacker balance stays 0."
+    }
+  ]
+}

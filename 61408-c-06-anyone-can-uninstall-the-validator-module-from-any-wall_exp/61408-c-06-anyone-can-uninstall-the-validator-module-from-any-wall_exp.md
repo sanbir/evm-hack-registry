@@ -104,3 +104,38 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.md
 - Shieldify report: https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md
 - Reviewed source: https://github.com/etherspot/etherspot-modular-accounts/blob/d4774db9f544cc6f69000c55e97627f93fe7242b/src/modules/validators/CredibleAccountModule.sol
+
+## Fix
+
+**Require onUninstall's calldata sender to match the caller.** `onUninstall` now reverts with `CredibleAccountModule_SenderMismatch` unless the decoded `sender` is `msg.sender`, or the caller is the `HookMultiPlexer`. Storage layout and the external interface are unchanged. This is the fix Etherspot shipped ([commit bbbbf94](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+     error CredibleAccountModule_InvalidModuleType();
++    error CredibleAccountModule_SenderMismatch(address sender, address caller);
+ 
+     HookMultiPlexer public immutable hookMultiPlexer;
+         // @> VULN: sender is taken from calldata and never compared to msg.sender
+         assembly { sender := calldataload(add(data.offset, 32)) }
++        if (sender != msg.sender && msg.sender != address(hookMultiPlexer)) {
++            revert CredibleAccountModule_SenderMismatch(sender, msg.sender);
++        }
+         if (moduleType == MODULE_TYPE_VALIDATOR) {
+```
+
+**Why it stops the exploit.** The attack calls `onUninstall(abi.encode(MODULE_TYPE_VALIDATOR, wallet))` from the exploit, so the calldata `sender` is the victim wallet and `msg.sender` is the exploit. That pair fails the new check, `onUninstall` reverts with `CredibleAccountModule_SenderMismatch`, and `run()` rolls back. The validator is never cleared, the wallet is never left holding a stuck 1,000 USDC, and the patched playground run records profit 0.
+
+**Provenance.** Shieldify recommended requiring `sender == msg.sender`. Etherspot shipped that check with an extra allowance for the `HookMultiPlexer`, because ERC-7579 hook uninstalls are invoked by the multiplexer. The patch applies that shipped `onUninstall` check. Later protocol edits to session-key cleanup and `data.length` are unrelated to this finding and are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol](patch/src/test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol); [test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall_patch.sol](test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_uninstall_bricks_owner_execute` (control, original code) | PASS: attacker clears `validatorInitialized`; 1,000 USDC stays in the wallet; owner `execute` reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CredibleAccountModule_SenderMismatch`; exploit still holds 1,000 USDC; wallet balance 0; `uninstalledFrom` is 0 |
+| `test_patched_ownerCanInstallExecuteAndWalletCanUninstall` (honest path) | PASS: owner installs, executes, and withdraws 1,000 USDC; an outside caller is rejected; the wallet can uninstall its own validator |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `sender`/`msg.sender` check that now reverts.

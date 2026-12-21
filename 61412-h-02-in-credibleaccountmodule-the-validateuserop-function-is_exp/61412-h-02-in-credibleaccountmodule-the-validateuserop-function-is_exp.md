@@ -96,3 +96,66 @@ At the start of `validateUserOp`, require `validatorInitialized[msg.sender]` and
 
 - `severity/high`
 - `vuln/access-control/missing-auth` · `vuln/access-control/missing-check` · `vuln/logic/missing-check`
+
+## Fix
+
+**Require validateUserOp callers to be the installed wallet.** `validateUserOp` now
+reverts `CredibleAccountModule_ModuleNotInstalled` unless `validatorInitialized[msg.sender]`
+is true, and reverts `CredibleAccountModule_InvalidCaller` unless `msg.sender == wallet`.
+Storage layout and the rest of the module stay the same. These are the checks
+Etherspot shipped ([commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+     function bind(address sessionKey, address wallet) external {
+         sessionWallet[sessionKey] = wallet;
+     }
+
++    error CredibleAccountModule_ModuleNotInstalled(address sender);
++    error CredibleAccountModule_InvalidCaller();
++
+     function validateUserOp(address wallet, uint256 amount, bytes calldata signature) external returns (uint256) {
++        if (!validatorInitialized[msg.sender]) revert CredibleAccountModule_ModuleNotInstalled(msg.sender);
++        if (msg.sender != wallet) revert CredibleAccountModule_InvalidCaller();
+         if (signature.length < 65) return 1;
+         address sessionKey = address(bytes20(signature));
+         if (sessionWallet[sessionKey] != wallet) return 1;
+-        // @> VULN: the caller is not required to be a wallet that installed this validator
+         token.transferFrom(wallet, msg.sender, amount);
+```
+
+**Why it stops the exploit.** The outsider calls `validateUserOp` after the wallet installed
+the module. `validatorInitialized[outsider]` is false, so the installation check reverts
+before `transferFrom`. The patched Playground run reverts with profit 0. If the same
+outsider first calls `onInstall()`, the caller binding still reverts
+`CredibleAccountModule_InvalidCaller` because `msg.sender` is not the wallet. In both
+Foundry paths the wallet still holds 1000 GLUE and the outsider holds 0.
+
+**Provenance.** Shieldify recommended requiring that the sender installed the module.
+Etherspot shipped that check in
+[commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)
+(`validateUserOp` reverts `CredibleAccountModule_ModuleNotInstalled` when
+`moduleInitialized[msg.sender].validatorInitialized` is false). The same commit also
+reverts `CredibleAccountModule_InvalidCaller` unless `msg.sender == userOp.sender`.
+This reduction has no `PackedUserOperation`; the `wallet` argument is the account whose
+GLUE moves, so the shipped caller binding is `msg.sender == wallet`. The patch applies
+both shipped checks. `CredibleAccountModuleFixed` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol](patch/src/test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol);
+[test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is_patch.sol](test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is_patch.sol)
+runs the same attack against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_outsider_userop_moves_N` (control, original code) | PASS: outsider userOp moves 1000 GLUE; wallet balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `CredibleAccountModule_ModuleNotInstalled`; wallet keeps 1000 GLUE, outsider holds 0 |
+| `test_patched_installedOutsiderCannotMoveWalletGlue` (self-install) | PASS: outsider `onInstall()` then the same userOp reverts `CredibleAccountModule_InvalidCaller`; wallet keeps 1000 GLUE |
+| `test_patched_installedWalletCanValidate` (functionality) | PASS: installed wallet validates, returns 0; short signature still returns 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the `validatorInitialized[msg.sender]`
+check that now reverts. The caller binding `msg.sender == wallet` is the next line.

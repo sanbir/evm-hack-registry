@@ -1,0 +1,12 @@
+--- a/test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol
++++ b/test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol
+@@ -66,8 +66,8 @@
+     }
+ 
+     function claim() external returns (uint256 paid) {
+-        uint256 amount = infra.earned(address(this));
+         infra.getRewardForUser(address(this));
++        uint256 amount = token.balanceOf(address(this));
+         paid = _performDepositRewardByRewardType(amount);
+     }
+ 

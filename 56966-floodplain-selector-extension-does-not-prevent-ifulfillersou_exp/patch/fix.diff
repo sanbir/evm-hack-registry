@@ -1,0 +1,13 @@
+--- a/test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol
++++ b/test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol
+@@ -54,8 +54,8 @@
+             extension := shl(32, calldataload(data.offset))
+         }
+         lastExtension = extension;
+-        // @> VULN: only the plural sourceConsiderations extension is rejected, so sourceConsideration still runs.
+-        require(extension != SELECTOR_EXTENSION && target != permit2, "MALICIOUS_CALL");
++        // FIX: reject the singular sourceConsideration extension as well as the plural one.
++        require(extension != SELECTOR_EXTENSION && extension != bytes28(keccak256("IFulfiller.sourceConsideration")) && target != permit2, "MALICIOUS_CALL");
+         (bool ok,) = target.call(data);
+         require(ok, "hook");
+     }

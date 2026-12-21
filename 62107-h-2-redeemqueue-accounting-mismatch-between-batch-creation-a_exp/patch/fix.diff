@@ -1,0 +1,12 @@
+--- a/test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol
++++ b/test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol
+@@ -122,8 +122,7 @@
+                 // The finding's PoC uses a midpoint report where lookup is non-zero.
+                 return;
+             }
+-            latestEligibleIndex--; // @> VULN: excludes the last eligible request from the batch
+-            // FIX: remove the line above
++            // FIX: keep the lookup result so the last eligible request stays in the batch
+         }
+ 
+         uint256 start = nextUnbatchedIndex;

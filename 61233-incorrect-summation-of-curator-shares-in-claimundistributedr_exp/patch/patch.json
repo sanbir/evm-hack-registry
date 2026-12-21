@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count each curator's epoch shares once in claimUndistributedRewards",
+  "summary": "`claimUndistributedRewards` now adds `curatorShares[epoch][curator]` only the first time that curator appears among the epoch's vaults. A curator who owns two vaults is counted once, so `totalDistributedShares` is 7,000 bp and the distributor is paid 3,000 of the 10,000 reward tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/8f4adaaca91402b1bde166f2d02c3ac9d72fc96c",
+    "note": "Suzaku shipped commit 8f4adaa: record unique curators in `_epochCurators` while vault shares are stored, then sum `curatorShares` over that set in `claimUndistributedRewards`. This PoC has no share-calculation path and no EnumerableSet; `seed` writes `curatorShares` directly. The patch applies the same unique-curator summation at claim time with a local seen list, which is also the pattern in Suzaku's own patched PoC helper. `RewardsFixed` in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "patched": "patch/src/test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol"
+    }
+  ],
+  "test": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares",
+    "label": "Reverts with shares: totalDistributedShares is 7,000 bp, the distributor is paid 3,000, and the 1,000-token leftover never appears"
+  },
+  "fix": {
+    "contract": "0x05b5df6c4b3b09749ed5ed801a91a0099cb89269",
+    "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+    "line": 103,
+    "occurrence": 3,
+    "title": "Fix: the second vault's curator is already counted",
+    "text": "The same curator owns both vaults. On the second vault `seen` is true, so `if (!seen)` skips adding `curatorShares[epoch][curatorOwner]` again. `totalDistributedShares` stays 7,000 bp."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 217,
+      "title": "Same setup: 10,000 reward tokens are funded",
+      "text": "`run()` still mints 10,000 reward tokens into Rewards. One operator has 2,000 bp, two vaults have 2,000 bp each, and their shared curator has 1,000 bp stored once."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 219,
+      "title": "The distributor claims undistributed rewards",
+      "text": "`claimUndistributedRewards` still sums operator shares, vault shares, and then curator shares."
+    },
+    {
+      "contract": "0x05b5df6c4b3b09749ed5ed801a91a0099cb89269",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 106,
+      "occurrence": 1,
+      "title": "The curator's 1,000 bp is added once",
+      "text": "The first vault records the curator and adds the stored 1,000 bp once."
+    },
+    {
+      "contract": "0x05b5df6c4b3b09749ed5ed801a91a0099cb89269",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 103,
+      "occurrence": 3,
+      "title": "Fix: the second vault does not add the curator again",
+      "text": "The second vault has the same owner. The curator is already in the seen list, so the 1,000 bp share is not added a second time."
+    },
+    {
+      "contract": "0x05b5df6c4b3b09749ed5ed801a91a0099cb89269",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 111,
+      "title": "Undistributed amount uses the correct 7,000 bp",
+      "text": "`undistributedRewards` is 10,000 minus 10,000 times 7,000 / 10,000, which is 3,000 tokens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol",
+      "line": 227,
+      "title": "The run's 8,000 bp check reverts",
+      "text": "`lastTotalShares` is 7,000, so `require(totalShares == 8000, \"shares\")` reverts. The mint, claim, and later share claims are rolled back, and no 1,000-token leftover remains."
+    }
+  ]
+}

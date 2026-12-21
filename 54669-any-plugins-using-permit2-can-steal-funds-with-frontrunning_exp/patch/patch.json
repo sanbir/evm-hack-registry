@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the recipient in the Permit2 witness",
+  "summary": "`take` now calls `permitWitness`, so the signature covers the recipient. The front-runner's PermitSingle signature does not, Permit2 reverts `WitnessMismatch`, and the 1000 tokens stay with the signer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_sablier_jul2023.pdf",
+    "note": "Cantina finding 3.2.3 (Zach Obront, July 2023, SablierV2ProxyTarget.sol#L662) recommends permitWitnessTransferFrom so the signature binds the intended action: at least the target and the function, ideally the parameters. Sablier acknowledged the finding as a consequence of arbitrary plugin execution and said they would document the danger of Permit2 signatures in plugins. Cantina marked it Acknowledged. No executeWithPermit2 or witness permit was shipped in v2-periphery. This synthetic Permit2 already checks a witness that includes the recipient, the parameter the caller chooses. The patch switches Plugin.take to that check. The proxy, storage layout, and take's interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol",
+      "patched": "patch/src/test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol"
+    }
+  ],
+  "test": "test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WitnessMismatch",
+    "label": "Reverts with WitnessMismatch: transferFrom never runs and the front-runner's profit is 0"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 192,
+    "title": "Fix: take binds the recipient before the pull",
+    "text": "take calls _permitWitnessTransfer with the front-runner as recipient. That path calls permitWitness, so the signature has to cover the recipient. The victim signed a PermitSingle that does not, and Permit2 reverts WitnessMismatch before transferFrom."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "Same attack: the signer is credited 1000 tokens",
+      "text": "run() starts as before. mint gives the victim 1000. That balance is what the signed permit can spend."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "The balance is still 1000 just before the pull",
+      "text": "victimBefore reads 1000. Nothing has moved yet."
+    },
+    {
+      "contract": "0x7936fc2442711db2c131266a8871320305a13cc9",
+      "line": 167,
+      "title": "The proxy delegatecalls the plugin",
+      "text": "The plugin runs as the proxy, so Permit2 sees the spender the victim signed."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 192,
+      "title": "Fix: take passes the recipient into the witness permit",
+      "text": "take calls _permitWitnessTransfer with the front-runner as recipient. permitWitness hashes that address. The victim's PermitSingle does not name it."
+    },
+    {
+      "contract": "0x0b4f8c9356e50a24993f2acbc90a588e4c9e6154",
+      "line": 128,
+      "title": "The witness hash names the front-runner",
+      "text": "The struct hash covers the spender, the recipient, the token, the amount, the nonce, and the deadline. The victim never signed that hash."
+    },
+    {
+      "contract": "0x0b4f8c9356e50a24993f2acbc90a588e4c9e6154",
+      "line": 135,
+      "title": "The signature does not recover the victim",
+      "text": "ecrecover does not return the victim, so Permit2 reverts WitnessMismatch. transferFrom never runs. The run reverts and the front-runner's profit is 0."
+    }
+  ]
+}

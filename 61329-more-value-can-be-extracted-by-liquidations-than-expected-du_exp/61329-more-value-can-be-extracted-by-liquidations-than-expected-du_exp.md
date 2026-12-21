@@ -110,3 +110,89 @@ specify. Repeated partial liquidations amplify the surplus extraction.
 - [AuditVault finding #61329](https://github.com/Auditware/AuditVault/blob/main/findings/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.md)
 - [Cyfrin 2025-07-15 vii-v2.0 report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-15-cyfrin-vii-v2.0.md)
 - Vulnerable source: [kankodu/vii-finance-smart-contracts](https://github.com/kankodu/vii-finance-smart-contracts) — `ERC721WrapperBase.normalizedToFull` (fixed in b7549f2)
+
+## Fix
+
+**Scale each tokenId transfer by the violator's own ERC-6909 balance.**
+`normalizedToFull` now takes the account and multiplies by `balanceOf(user, tokenId)`
+instead of `totalSupply(tokenId)`. `transfer` passes `sender`. Storage layout is
+unchanged.
+
+This is the fix VII Finance shipped
+([commit b7549f2](https://github.com/kankodu/vii-finance-smart-contracts/commit/b7549f2700af133ce98a4d6f19e43c857b5ea78a)).
+
+```diff
+-    Root cause: ERC721WrapperBase.normalizedToFull multiplies by
+-    totalSupply(tokenId) instead of the sender's actual ERC-6909 balance of
+-    that tokenId. When the violator owns <100% of a tokenId (e.g. after a
+-    partial transfer / partial liquidation), a value-denominated transfer
+-    seizes MORE unit-of-account value than requested.
++    Fix: ERC721WrapperBase.normalizedToFull now takes the account and
++    multiplies by balanceOf(user, tokenId) instead of totalSupply(tokenId).
++    A value-denominated transfer seizes a proportional share of each
++    tokenId the sender actually owns, matching the requested
++    unit-of-account amount.
+ 
+-    Vulnerable line preserved verbatim below (@> VULN).
++    Patched conversion uses the user's tokenId balance.
+
+             uint256 tokenId = tokenIdOfOwnerByIndex(sender, i);
+             //this concludes the liquidation. The liquidator can come back to do whatever they want with the ERC6909 tokens
+-            _transfer(sender, to, tokenId, normalizedToFull(tokenId, amount, currentBalance));
++            _transfer(sender, to, tokenId, normalizedToFull(sender, tokenId, amount, currentBalance));
+         }
+         return true;
+     }
+
+-    /// @notice THE BUG: multiplies by totalSupply(tokenId) instead of the sender's
+-    ///         actual ERC-6909 balance of that tokenId.
+-    function normalizedToFull(uint256 tokenId, uint256 amount, uint256 currentBalance)
++    /// @notice Converts a normalized amount using the user's ERC-6909 balance
++    ///         of that tokenId, not the tokenId totalSupply.
++    function normalizedToFull(address user, uint256 tokenId, uint256 amount, uint256 currentBalance)
+         public
+         view
+         returns (uint256)
+     {
+-        // @audit => multiplying by the total ERC-6909 supply of the specified tokenId is incorrect
+-        return Math.mulDiv(amount, totalSupply(tokenId), currentBalance); // @> VULN: uses totalSupply instead of sender's tokenId balance
+-        // FIX: return Math.mulDiv(amount, balanceOf(msg.sender, tokenId), currentBalance);
++        // FIX: full amount is the user's ERC-6909 balance of tokenId, not totalSupply
++        return Math.mulDiv(amount, balanceOf(user, tokenId), currentBalance);
++        // VII Finance commit b7549f2: proportional share of the violator's own claim
+     }
+```
+
+**Why it stops the exploit.** The borrower still holds 50 of tokenId1 and 100 of
+tokenId2 (unit-of-account balance 150) and `transfer(liquidator, 75)` still walks
+both enabled ids. For tokenId1, `normalizedToFull` now multiplies by the
+borrower's balance of 50, so it returns `75 * 50 / 150 = 25` instead of 50.
+tokenId2 still converts `75 * 100 / 150 = 50`. The liquidator receives 75, equal
+to the request. The PoC's `run()` then hits
+`require(liquidatorValue > requestedAmount, "harm: liquidator should get more than requested")`
+and reverts, so no surplus is minted.
+
+**Provenance.** Cyfrin recommended changing `normalizedToFull` to multiply by
+`balanceOf(_msgSender(), tokenId)`. VII Finance shipped a close variant in
+b7549f2: the function takes the user explicitly and uses `balanceOf(user, tokenId)`,
+and `transfer` passes `sender`. This patch applies that shipped change. The
+synthetic has no EVC, so `sender` is `msg.sender` as in the original `transfer`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol](patch/src/test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol);
+[test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du_patch.sol](test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du_patch.sol)
+runs the same attack against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: liquidator receives 100 against a request of 75; surplus 25 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: replay seizes 25 + 50 = 75; `run()` reverts with `harm: liquidator should get more than requested`; no VAL minted |
+| `test_patched_partialAndFullTransfersStayExact` (functionality) | PASS: full-ownership transfer of 100 is exact; after a further partial send, transferring the remaining 75 empties the holder and leaves the other tokenId1 holder with 25 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed wrapper. "Go to the fix" stops on
+`normalizedToFull` for tokenId1, which now uses the borrower's remaining balance of 50.

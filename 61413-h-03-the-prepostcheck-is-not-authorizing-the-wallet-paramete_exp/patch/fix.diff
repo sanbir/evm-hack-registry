@@ -1,0 +1,20 @@
+--- a/test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol
++++ b/test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol
+@@ -52,13 +52,16 @@
+     Token public token;
+     mapping(address => uint256) public locked;
+ 
++    error WalletMismatch(address caller, address sender);
++
+     constructor(Token token_) {
+         token = token_;
+     }
+ 
+     function preCheck(address, uint256, bytes calldata msgData) external returns (bytes memory hookData) {
+         (address sender, uint256 amount) = abi.decode(msgData, (address, uint256));
+-        // @> VULN: sender is taken from the payload and is not checked against msg.sender
++        // FIX: the payload wallet must be the caller
++        if (msg.sender != sender) revert WalletMismatch(msg.sender, sender);
+         token.transferFrom(sender, msg.sender, amount);
+         locked[sender] += amount;
+         hookData = abi.encode(sender, locked[sender]);

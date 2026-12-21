@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Account vesting claims in rebase-invariant shares",
+  "summary": "`claim` now measures `amountToDistribute` as `sharesOf(this) + totalClaimedAmount` and pays with `transferShares`. Share units stay constant across a rebase, so two beneficiaries with equal 50% shares finish with equal holdings.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/CryptoLegacy/CryptoLegacy/README.md#1-rebaseable-tokens-cause-unfair-vesting-and-claim-failures",
+    "note": "MixBytes recommended entitlements from fixed shares so rebases stay proportional across originally vested tokens. CryptoLegacy later capped claims to the live balance and scaled claimed amounts on a negative rebase; those changes still recompute amountToDistribute as live balance plus stored claimed tokens, so the positive-rebase 1125 vs 875 split remains. MixBytes marked the finding fixed in 36c75d8, an unrelated error-name typo. Applying shares only to the remaining live balance would still leave A and B unequal after A claimed early. The patch uses the PoC token's share unit, matching CryptoLegacyVestingFixed already in the file (left unchanged). claimedAmount and totalClaimedAmount keep their slots and now store shares. Storage layout and the claim(address) interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "patched": "patch/src/test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol"
+    }
+  ],
+  "test": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Equal 50% shares finish with 1000 tokens each after the x2 rebase; the marker records a 0 disparity"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+    "line": 112,
+    "occurrence": 15,
+    "title": "Fix: B's claim uses the share pool, not the rebased balance",
+    "text": "After A's early claim and the x2 rebase, B claims. amountToDistribute is sharesOf(this) + totalClaimedAmount = 1000e18 shares, so B's 50% fully vested entitlement is 500e18 shares (1000 tokens at the new factor)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 216,
+      "title": "Same setup: A claims 250 while 50% vested",
+      "text": "run() still mints 1000 tokens into the vesting contract and has A claim at 50% vesting. At factor 1e18, 250e18 shares equal 250 tokens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 219,
+      "title": "The token still rebases x2",
+      "text": "factor becomes 2e18. Remaining contract shares stay 750e18; A's claimed 250e18 shares now read as 500 tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 112,
+      "occurrence": 15,
+      "title": "Fix: B's base is 1000e18 shares",
+      "text": "B's claim adds remaining shares to claimed shares. The live rebased balance is not mixed with the stored claimed total."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 115,
+      "occurrence": 3,
+      "title": "B is paid 500e18 shares",
+      "text": "vestedAmount is 500e18 shares and claimedAmount[B] is 0, so B receives 500e18 shares, which is 1000 tokens after the rebase."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 230,
+      "title": "A claims the remaining 250e18 shares",
+      "text": "A is now fully vested, already holds 250e18 claimed shares, and receives the other 250e18 shares (500 tokens)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol",
+      "line": 238,
+      "title": "No disparity is recorded",
+      "text": "A and B each hold 1000 tokens. disparity is 0, so the marker mints 0 to the sink."
+    }
+  ]
+}

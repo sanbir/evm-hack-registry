@@ -1,0 +1,22 @@
+--- a/test/54895-the-totalft-and-accretingprincipal-are-updated-incorrectly-i.sol
++++ b/test/54895-the-totalft-and-accretingprincipal-are-updated-incorrectly-i.sol
+@@ -95,18 +95,14 @@
+         uint256 assetBalance = token.balanceOf(address(this));
+         if (assetBalance >= amount) {
+             token.safeTransfer(recipient, amount);
+-            _totalFt -= amount;
+-            _accretingPrincipal -= amount;
+         } else {
+             amountLeft -= assetBalance;
+             if (amountLeft > 0) {
+                 uint256 maxWithdraw = amount - amountLeft;
+                 revert InsufficientFunds(maxWithdraw, amount);
+             }
+-            _totalFt -= amount;
+-            _accretingPrincipal -= amount;
+         }
+-        // @> VULN: the withdrawal was already subtracted above, so totalFt falls by twice the tokens that left
++        // Subtract this withdrawal once, after the assets move.
+         _totalFt -= amount;
+         _accretingPrincipal -= amount;
+     }

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Assign the masked word to the return variable",
+  "summary": "`load` now writes the shift-and-mask back to `value`, matching Matter Labs' fix of `mloadPotentiallyPaddedValue`. A word of `0xFFFFFFFF` with a shift of 8 returns `0xFFFFFF00`, so the caller's check that it got the unmasked word reverts and the low byte is never marked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/matter-labs/era-contracts/commit/9c5d76b02c13cafb8d075d36f4ac3d7e754c71c8",
+    "note": "OpenZeppelin recommended assigning the adjusted value directly to the return variable, without a shadowing `let`. Matter Labs shipped that change in era-contracts commit 9c5d76b (PR 1384): `let value := shl(shift, shr(shift, value))` became `value := shl(shift, shr(shift, value))`. This PoC models the same shadowing with an inner `uint256 inner` that is stored in `masked` and never written back. The patch keeps that mask computation and adds `if (shift > 0) value = masked`, which is the same assignment to the return variable. LoaderFixed, the control contract, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "patched": "patch/src/test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol"
+    }
+  ],
+  "test": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "full word returned",
+    "label": "Reverts with full word returned: load returns 0xFFFFFF00, so the unmasked word is never accepted and 0 LEAKED is marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+    "line": 27,
+    "title": "Fix: the mask is written to the return variable",
+    "text": "When the shift is 8, load now assigns the masked word to value. The word 0xFFFFFFFF becomes 0xFFFFFF00 on the return variable itself, not on a discarded inner local."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 62,
+      "title": "Same run: the loader is deployed",
+      "text": "run() starts as before. It deploys Loader and LeakMarker, then calls load with 0xFFFFFFFF and a shift of 8."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 23,
+      "title": "The shift is non-zero",
+      "text": "The mask branch still runs. The shift of 8 is stored as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 25,
+      "title": "The mask computes 0xFFFFFF00",
+      "text": "inner and masked still hold the cleared word, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 27,
+      "title": "Fix: value becomes 0xFFFFFF00",
+      "text": "The masked word is assigned to the return variable. The low byte 0xFF is cleared on value itself."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 28,
+      "title": "The returned word is the masked word",
+      "text": "returned stores 0xFFFFFF00. The caller receives that same word, not the original 0xFFFFFFFF."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol",
+      "line": 65,
+      "title": "The unmasked-word check reverts",
+      "text": "run() requires the return to be 0xFFFFFFFF. It got 0xFFFFFF00, so require(out == WORD) reverts with full word returned. The mint never runs and the sink holds 0 LEAKED."
+    }
+  ]
+}

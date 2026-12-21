@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute mint and spot quotes instead of trusting pregen_info",
+  "summary": "`balanceAdapters` always sets `mintReturns` to the asset amount and `spotReturns` to `pool.quoteAssetToPt`. Caller bytes can no longer pick the swap, so a proposer who has moved the pool cannot force a cheap PT buy.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/adapter-fi/AdapterVault/commit/a8fe7a58edfad241477faee61e47ca1b4be22066",
+    "note": "0x52 recommended withdraw_only on the fee-claim `_balanceAdapters` call; AdapterFi shipped that in commit a8fe7a58 (`_balanceAdapters(claim_amount, pregen_info, True)`). PendleAdapter still trusts pregen_info on deposit. This PoC has no withdraw/deposit split: `balanceAdapters` is the adapter deposit. Applying withdraw_only here would stop honest conversion of the vault's 5000 asset. The patch therefore ignores caller pregen_info and computes both quotes, which is the write-up's other remediation and the PoC's own control vault (`trustCaller = false`)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "patched": "patch/src/test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol"
+    }
+  ],
+  "test": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault bought few PT",
+    "label": "Reverts with vault bought few PT: the vault mints 5000 PT and the proposer cannot extract 3002"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+    "line": 109,
+    "title": "Fix: the vault quotes the pool itself",
+    "text": "spotReturns is pool.quoteAssetToPt(5000). After the proposer bought 3334 PT the quote is 1667, below the mint of 5000, so the lying pregen of (0, 1) is ignored."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 151,
+      "title": "Buy 3334 PT with 5000 asset",
+      "text": "The pool moves from 10000/10000 to 6666 PT and 15000 asset, the same front-run as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 153,
+      "title": "Pass a lying PregenInfo",
+      "text": "mint_returns is 0 and spot_returns is 1. The patched vault does not decode these bytes."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 154,
+      "title": "The vault is told to rebalance 5000",
+      "text": "The proposer still calls balanceAdapters with the lying bytes."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 109,
+      "title": "Fix: the vault quotes the pool itself",
+      "text": "quoteAssetToPt(5000) returns 1667. Mint of 5000 is better, so the swap branch is skipped."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 113,
+      "title": "The vault mints 5000 PT",
+      "text": "pt.mint credits 5000 PT. The pool is not asked to sell PT at the moved price."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol",
+      "line": 155,
+      "title": "Harm check reverts",
+      "text": "require(vaultPt == 1667) fails with vault bought few PT. The run reverts, so the 3002 extraction never happens."
+    }
+  ]
+}

@@ -70,6 +70,49 @@ Bob's balance rises by 80. That 80 is yield that the pre-deposit ratio assigned 
 
 When `totalStaked` and the token balance are nonzero, credit `amount * totalStaked / balance` instead of `amount`.
 
+## Fix
+
+**Credit stake deposits as shares of the pre-deposit pool.** `stake` now reads the token balance before the transfer and, when `totalStaked` and that balance are both nonzero, sets `credited = amount * totalStaked / bal`. It then adds `credited` to `totalStaked` and to `stakedBalances`. Storage layout and the `stake` / `unstake` signatures stay the same. The constructor flag `shareAdjusted` remains; both of its branches now credit shares. This is the share-mint formula Coinflip shipped in `finalizeStake`, quoted in the follow-up review ([Coinflip security review, 2025-02-19](https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md)): if `currentShares == 0 || totalBalance == 0` mint 1:1, else `mintedShares = (depositAmount * currentShares) / totalBalance`.
+
+```diff
+         uint256 credited = amount;
+-        if (shareAdjusted && info.totalStaked != 0) {
+-            uint256 bal = StakeToken(token_).balanceOf(address(this));
++        uint256 bal = StakeToken(token_).balanceOf(address(this));
++        // FIX: mint shares of the pre-deposit pool, matching the shipped finalizeStake formula
++        if (info.totalStaked != 0 && bal != 0) {
+             credited = amount * info.totalStaked / bal;
+         }
+         info.totalStaked += credited;
+-        if (!shareAdjusted) {
+-            // @> VULN: the stake balance is the raw deposit, not a share of existing rewards
+-            stakedBalances[token_][msg.sender] += amount;
+-        } else {
+-            stakedBalances[token_][msg.sender] += credited;
+-        }
++        // FIX: credit shares, not the raw deposit
++        stakedBalances[token_][msg.sender] += credited;
+```
+
+**Why it stops the exploit.** Alice stakes 100 and 100 of yield arrives, so the pool holds 200 against 100 of stake. Bob deposits 400. The patched `stake` credits `400 * 100 / 200 = 200` shares. `totalStaked` becomes 300 and the balance becomes 600, so Bob's claim is `200 * 600 / 300 = 400`. `run()` requires `bobShare == 480 ether` and reverts with `bob share`. The revert rolls the transfers back: Bob still holds 800, Alice still holds 400, and the pool is empty. The recorded profit is 0.
+
+**Provenance.** Pashov H-03 ([Coinflip security review, 2025-02-05](https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-05.md)) recommended crediting the later deposit as a share of the current pool. The follow-up review of the same repository quotes the shipped `finalizeStake` formula above. `play-turbo/coinflip-contracts` is not publicly reachable, so the patch applies that quoted formula to this reduction's `stake`. The first-round recommendation did not spell out the zero-share / zero-balance 1:1 branch; the shipped code does, and the patch uses that branch.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol](patch/src/test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol). [test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards_patch.sol](test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards_patch.sol) runs the same `Exploit` against it. The original [test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards_exp.sol](test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards_exp.sol) is the control.
+
+```bash
+cd 55486-h-03-users-can-potentially-steal-other-users-staking-rewards_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_harm_and_control` (control, original code) | PASS: `run()` completes; Bob's share is 480 and Alice is left with 120 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob share`; Bob still holds 800, Alice still holds 400, the pool is empty |
+| `test_patched_stakeAndUnstakeStillWork` (functionality) | PASS: Alice stakes 100, yield of 100 arrives, she withdraws 200; a later 400 deposit is credited 200 shares, Bob withdraws 400, Alice's 200 remains |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the share mint, where Bob's 400 deposit is credited 200 shares.
+
 ## How to reproduce
 
 ```bash

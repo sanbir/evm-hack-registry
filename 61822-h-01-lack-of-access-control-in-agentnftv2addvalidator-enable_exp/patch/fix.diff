@@ -1,0 +1,21 @@
+--- a/test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol
++++ b/test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol
+@@ -66,6 +66,7 @@
+     }
+ 
+     function addValidator(uint256 virtualId, address validator) public {
++        require(msg.sender == minter, "minter");
+         if (isValidator[virtualId][validator]) return;
+         _addValidator(virtualId, validator);
+         _initValidatorScore(virtualId, validator);
+@@ -80,8 +81,9 @@
+     }
+ 
+     function _addValidator(uint256 virtualId, address validator) internal {
++        if (isValidator[virtualId][validator]) return;
+         isValidator[virtualId][validator] = true;
+-        // @> VULN: mint pushes again; addValidator has no role to stop the first insert
++        // FIX: mint's second insert is a no-op when the founder is already listed
+         _validators[virtualId].push(validator);
+     }
+ 

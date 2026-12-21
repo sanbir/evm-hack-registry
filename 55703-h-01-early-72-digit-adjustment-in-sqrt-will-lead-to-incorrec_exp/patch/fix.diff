@@ -1,0 +1,21 @@
+--- a/test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol
++++ b/test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol
+@@ -150,14 +150,14 @@
+         rExp = aExp - int256(MAX_DIGITS_L);
+         Lresult = true;
+         unchecked {
+-            // ---- verbatim Float128.sqrt L738–L742 (buggy order) ----
++            // ---- Float128.sqrt large path (Forte 26dbc57): halve, then trim ----
++            rExp = (rExp) / 2; // FIX: halve BEFORE the 73-digit trim so ++rExp is kept
+             if (rMan > MAX_L_DIGIT_NUMBER) {
+                 rMan /= BASE;
+                 ++rExp;
+             }
+-            rExp = (rExp) / 2; // @> VULN: halve AFTER 73-digit trim; integer div drops the +1 (2195/2=1097, not 1098)
+-            // FIX: rExp = (rExp) / 2;  THEN  if (rMan > MAX_L) { rMan /= BASE; ++rExp; }
+-            // ---- end blamed block; residual L→M downscale kept for fidelity ----
++            // 2194/2 = 1097, then ++rExp -> 1098 for the PoC input
++            // ---- end adjustment; residual L→M downscale kept for fidelity ----
+             if (rExp <= MAXIMUM_EXPONENT - int256(DIGIT_DIFF_L_M)) {
+                 rMan /= BASE_TO_THE_DIGIT_DIFF;
+                 rExp += int256(DIGIT_DIFF_L_M);

@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict setFunctionFeeConfig to the FeeController owner",
+  "summary": "`setFunctionFeeConfig` now reverts with `NotOwner` unless `msg.sender` is the owner, as OctoDeFi shipped in PR 12. The Exploit that deploys `FeeController` is not that owner, so it cannot write a 100% deposit fee and the later deposit never pays it 100e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/octodefi/strategy-builder-plugin/pull/12",
+    "note": "Cyfrin recommended onlyOwner on setFunctionFeeConfig, setTokenGetter and setGlobalTokenGetter. OctoDeFi shipped that in PR 12 (commit 8951039): those three functions gained the onlyOwner modifier, and Cyfrin verified the change. This reduction only has setFunctionFeeConfig, so only that setter is gated. The shipped contract is Ownable with a constructor initialOwner; this PoC's FeeController constructor takes no owner and Exploit deploys it, so owner = msg.sender would leave the attacker as owner. The constructor still takes no argument, and owner is set to 0xB0B, the same address the PoC's FeeControllerFixed control already uses. The check reverts with the file's existing NotOwner error. FeeControllerFixed is unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+      "patched": "patch/src/test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol"
+    }
+  ],
+  "test": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotOwner",
+    "label": "Reverts with NotOwner: the deposit fee stays 0 and the executor takes 0 of the 100e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+    "line": 70,
+    "title": "Fix: a non-owner caller is rejected",
+    "text": "setFunctionFeeConfig first requires msg.sender == owner. The caller is the Exploit contract and owner is 0xB0B, so the call reverts with NotOwner. functionFeeConfigs is not written, the 100% fee is never stored, and run() reverts before the deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+      "line": 143,
+      "title": "Fund the depositor with 100e18",
+      "text": "run() starts as before: the depositor is minted 100e18. The later deposit would pull this balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+      "line": 144,
+      "title": "The depositor approves the vault",
+      "text": "The depositor approves the vault for 100e18. The fix does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+      "line": 147,
+      "title": "The caller tries to set the deposit fee to 10000 bps",
+      "text": "The Exploit, which is not the owner, calls setFunctionFeeConfig with 10000, the same write that stored 100% in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol",
+      "line": 70,
+      "title": "Fix: the owner check reverts",
+      "text": "msg.sender is the Exploit, not owner 0xB0B, so setFunctionFeeConfig reverts with NotOwner. The fee stays 0, the deposit never runs, and the executor takes 0."
+    }
+  ]
+}

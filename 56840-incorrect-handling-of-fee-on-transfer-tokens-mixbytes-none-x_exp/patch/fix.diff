@@ -1,0 +1,16 @@
+--- a/test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol
++++ b/test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol
+@@ -54,9 +54,11 @@
+     }
+ 
+     function receiveTokens(uint256 amount) external {
+-        // @> VULN: credits `amount` with no check that the balance rose by `amount`
++        uint256 beforeBal = token.balanceOf(address(this));
+         token.transferFrom(msg.sender, address(this), amount);
+-        balances[msg.sender] += amount;
++        uint256 got = token.balanceOf(address(this)) - beforeBal;
++        require(got == amount, "fee-on-transfer");
++        balances[msg.sender] += got;
+     }
+ 
+     function withdraw(uint256 amount) external {

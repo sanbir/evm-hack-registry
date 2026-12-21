@@ -1,0 +1,24 @@
+--- a/test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol
++++ b/test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol
+@@ -101,16 +101,13 @@
+         asset.approve(address(pool_), type(uint256).max);
+     }
+ 
+-    function balanceAdapters(uint256 assetAmount, bytes calldata pregenInfo) external returns (uint256 ptOut) {
++    function balanceAdapters(uint256 assetAmount, bytes calldata) external returns (uint256 ptOut) {
+         uint256 mintReturns;
+         uint256 spotReturns;
+-        if (trustCaller && pregenInfo.length > 0) {
+-            (mintReturns, spotReturns) = abi.decode(pregenInfo, (uint256, uint256));
+-        } else {
+-            mintReturns = assetAmount;
+-            spotReturns = pool.quoteAssetToPt(assetAmount);
+-        }
+-        // @> VULN: caller mint_returns and spot_returns choose mint versus the pool swap
++        // FIX: pregen_info is untrusted. Always compute mint and spot quotes on-chain.
++        mintReturns = assetAmount;
++        spotReturns = pool.quoteAssetToPt(assetAmount);
++        // mint versus swap uses the computed quotes, not caller numbers
+         if (mintReturns > spotReturns) {
+             ptOut = assetAmount;
+             pt.mint(address(this), ptOut);

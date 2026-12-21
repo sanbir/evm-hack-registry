@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record one killed-gauge clawback per period with es.killedDistributed",
+  "summary": "The killed-gauge branch of `_distribute` now sets `es.killedDistributed` after the first clawback and returns early on a replay, as Pashov recommended. `es.distributed` stays false, so a revived gauge can still be paid, and a second `distribute(killedGauge)` no longer drains the Voter.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md",
+    "note": "Pashov H-01 is marked Resolved and the report lists fixes-review commit e9a0af4bf8d92ef7a0c5f61db8934e94adef9fe0 of the private Kittenswap/contracts-v2 repo. That source is not public, and the live HyperEVM Voter implementation 0x957685ab613965edb7e4964e7698f192370e1284 is unverified, so the shipped diff cannot be checked. The patch implements the report's recommendation: a separate es.killedDistributed flag, return early on a replay, leave es.distributed unset so revival can still pay the gauge. The flag is written before the minter transfer."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "patched": "patch/src/test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol"
+    }
+  ],
+  "test": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "killed-gauge replay did not drain the Voter",
+    "label": "Reverts: the nine killed-gauge replays are no-ops, the Voter still holds 90e18, and the exploit's drain check fails"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+    "line": 243,
+    "occurrence": 2,
+    "title": "Fix: the killed-gauge replay returns without clawing back",
+    "text": "The first distribute(gauge_c) set es.killedDistributed. On the replay the new check sees that flag and returns, so the 10e18 is not sent to the minter a second time. The Voter keeps the 90e18 owed to the live gauges."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 305,
+      "title": "Same attack: first distribute of the killed gauge",
+      "text": "run() starts as before. The minter funds the Voter with 100e18, then distribute(gauge_c) takes the killed-gauge branch."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 236,
+      "title": "The original distributed guard still does not trip",
+      "text": "es.distributed is still false for the killed gauge, so this check passes, as it must if a later revival is to pay the missed emissions."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 245,
+      "title": "The first clawback still sends 10e18 to the minter",
+      "text": "gauge_c is killed, so its 10e18 share is routed back to the minter once. The Voter holds 90e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 311,
+      "title": "The attacker replays distribute(gauge_c)",
+      "text": "The same replay loop as the original run. On the vulnerable Voter each call drained another 10e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 243,
+      "occurrence": 2,
+      "title": "Fix: killedDistributed is already set, so the replay returns",
+      "text": "es.killedDistributed is true, so _distribute returns before the transfer. The nine replays leave the Voter at 90e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol",
+      "line": 326,
+      "title": "The drain check fails and the run reverts",
+      "text": "improperlyDrained is 0, not 90e18, so require(..., \"killed-gauge replay did not drain the Voter\") reverts. The live gauges keep their emissions and nothing is marked at the SINK."
+    }
+  ]
+}

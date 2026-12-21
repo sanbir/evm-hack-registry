@@ -1,0 +1,107 @@
+--- a/test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol
++++ b/test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol
+@@ -21,7 +21,7 @@
+     mapping(address => uint256) public balanceOf;
+     mapping(address => mapping(address => uint256)) public allowance;
+ 
+-    function mint(address to, uint256 amount) external {
++    function mint(address to, uint256 amount) public virtual {
+         balanceOf[to] += amount;
+     }
+ 
+@@ -30,7 +30,7 @@
+         return true;
+     }
+ 
+-    function transfer(address to, uint256 amount) external returns (bool) {
++    function transfer(address to, uint256 amount) public virtual returns (bool) {
+         return _transfer(msg.sender, to, amount);
+     }
+ 
+@@ -52,13 +52,22 @@
+ contract IncentivizedERC20 is RewardToken {
+     address public hook;
+     bytes32 public poolId;
++    address public wrapper;
+ 
+     constructor(address hook_, bytes32 id) {
+         hook = hook_;
+         poolId = id;
++        wrapper = address(new IncentivizedWrapper(address(this)));
+     }
+ 
++    function transfer(address to, uint256 amount) public override returns (bool) {
++        require(msg.sender == wrapper || to == wrapper, "wrap");
++        ITokenizedHook(hook).notifyTransfer(poolId, msg.sender, to, amount);
++        return _transfer(msg.sender, to, amount);
++    }
++
+     function transferFrom(address from, address to, uint256 amount) public override returns (bool) {
++        require(from == wrapper || to == wrapper, "wrap");
+         ITokenizedHook(hook).notifyTransfer(poolId, from, to, amount);
+         return super.transferFrom(from, to, amount);
+     }
+@@ -88,11 +97,27 @@
+     function claim(bytes32 id, address token, address account, address to) external {
+         uint256 liq = poolUserLiquidity[id][account];
+         require(liq > 0 && liq == totalLiquidity[id], "holder");
++        if (_isWrapper(account)) {
++            require(msg.sender == account, "wrap");
++            to = account;
++        }
+         uint256 amt = rewards[token];
+         require(amt > 0, "empty");
+         rewards[token] = 0;
+         RewardToken(token).transfer(to, amt);
+     }
++
++    function _isWrapper(address account) internal view returns (bool) {
++        try IncentivizedWrapper(account).lp() returns (IncentivizedERC20 underlying) {
++            try underlying.wrapper() returns (address w) {
++                return w == account;
++            } catch {
++                return false;
++            }
++        } catch {
++            return false;
++        }
++    }
+ }
+ 
+ error RecycledToken();
+@@ -192,3 +217,35 @@
+         require(logic.rewards(address(reward)) == 0, "pot left");
+     }
+ }
++
++contract IncentivizedWrapper is RewardToken {
++    IncentivizedERC20 public immutable lp;
++    uint256 public totalSupply;
++
++    constructor(address lp_) {
++        lp = IncentivizedERC20(lp_);
++    }
++
++    function mint(address, uint256) public pure override {
++        revert("mint");
++    }
++
++    function wrap(uint256 amount) external {
++        lp.transferFrom(msg.sender, address(this), amount);
++        totalSupply += amount;
++        balanceOf[msg.sender] += amount;
++    }
++
++    function unwrap(uint256 amount) external {
++        require(balanceOf[msg.sender] >= amount, "bal");
++        balanceOf[msg.sender] -= amount;
++        totalSupply -= amount;
++        lp.transfer(msg.sender, amount);
++    }
++
++    function claimRewards(address rewardToken) external {
++        require(balanceOf[msg.sender] > 0 && balanceOf[msg.sender] == totalSupply, "holder");
++        IncentiveLogic(lp.hook()).claim(lp.poolId(), rewardToken, address(this), address(this));
++        RewardToken(rewardToken).transfer(msg.sender, RewardToken(rewardToken).balanceOf(address(this)));
++    }
++}

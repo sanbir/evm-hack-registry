@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject burns that exceed the vault's accounting idle balance",
+  "summary": "`burn` now requires `availableBalance() >= amount` before subtracting from `totalSupplies`, the check CAP Labs shipped in PR #96. A 15-token withdrawal after a 5-token donation reverts with `idle`, so supply stays 100, borrows stay 90, and later borrows still work.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/96",
+    "note": "Trail of Bits TOB-CAP-5 recommended validating burn against the accounting available balance. CAP Labs resolved it in PR #96 (commit ff797cb): VaultLogic.burn calls _verifyBalance, which requires availableBalance (totalSupplies - totalBorrows) >= amountOut and reverts InsufficientReserves. This reduced Vault already exposes availableBalance(); the patch adds that same check at the start of burn. The later fee-inclusive _verifyBalance amount is unused here because the PoC has no fees. VaultFixed in the original file is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "patched": "patch/src/test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol"
+    }
+  ],
+  "test": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "idle",
+    "label": "Reverts with idle: the 15-token burn is rejected, totalSupplies stays 100 and totalBorrows stays 90"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+    "line": 72,
+    "title": "Fix: burn requires the accounting idle balance",
+    "text": "availableBalance() is 10 after Bob's 90-token borrow. The 5 donated tokens do not raise that figure, so require(availableBalance() >= 15) reverts with idle before totalSupplies is reduced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "line": 130,
+      "title": "100 tokens are minted into the supply",
+      "text": "run() starts as before. totalSupplies becomes 100. Bob has not borrowed yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "line": 131,
+      "title": "Bob borrows 90",
+      "text": "totalBorrows is 90. Accounting idle balance is 10, and the vault holds 10 tokens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "line": 132,
+      "occurrence": 2,
+      "title": "5 tokens are transferred in outside mint",
+      "text": "The direct transfer does not update totalSupplies. The vault now holds 15 tokens, but accounting idle balance is still 10."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "line": 133,
+      "title": "A 15-token burn is attempted",
+      "text": "The same burn as in the vulnerable run. The vault physically holds 15 tokens, so the old code would have paid them out."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol",
+      "line": 72,
+      "title": "Fix: the idle-balance check reverts",
+      "text": "availableBalance() is 10, which is less than 15. burn reverts with idle. totalSupplies stays 100, totalBorrows stays 90, and borrowing is not bricked."
+    }
+  ]
+}

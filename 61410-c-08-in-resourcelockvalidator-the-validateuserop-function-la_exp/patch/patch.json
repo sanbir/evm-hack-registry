@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a ResourceLock batch whose execution list is not length 1",
+  "summary": "`_getResourceLock` now reverts with `RLV_InvalidBatchLength` unless the decoded batch has exactly one execution. A two-item userOp can no longer pass validation from the first `enableSessionKey` while the wallet later runs a second, unsigned transfer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify C-08 recommended requiring batch length exactly 1, checking target/value, and checking the single-call selector. Etherspot shipped those checks in the first-round audit-fix commit bbbbf946, including `if (batchExecs.length != 1) revert RLV_InvalidBatchLength(batchExecs.length)`. This PoC models only the batch-length drain, so the patch applies that shipped length check and error. The target, value, and single-call selector checks need a CredibleAccountModule address this reduction does not have; the honest length-1 path still targets SessionTarget."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "patched": "patch/src/test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol"
+    }
+  ],
+  "test": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RLV_InvalidBatchLength(2)",
+    "label": "Reverts with RLV_InvalidBatchLength(2): the two-item batch is rejected and the wallet keeps 1,000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+    "line": 164,
+    "title": "Fix: a batch whose length is not 1 reverts",
+    "text": "_getResourceLock now requires batchExecs.length == 1. The attack batch has two executions, so validation reverts with RLV_InvalidBatchLength(2) before the lock is parsed and before the wallet can run the USDC transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 378,
+      "title": "Same attack: the exploit submits the signed batch",
+      "text": "run() still calls submit with the owner's signature over the resource-lock root."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 368,
+      "title": "The wallet installs the validator for its owner",
+      "text": "onInstall still stores WALLET_OWNER. That is the address the signature must recover."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 371,
+      "title": "The wallet is asked to handle the two-item userOp",
+      "text": "The batch is still enableSessionKey plus a transfer of 1,000 USDC to the attacker."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 254,
+      "title": "The wallet asks the validator to authorize the userOp",
+      "text": "handleOp still calls validateUserOp before executing any batch item."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 162,
+      "title": "The batch is decoded as before",
+      "text": "decodeBatch still reads both executions. The new check then looks at the array length."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol",
+      "line": 164,
+      "title": "Fix: the length-2 batch reverts",
+      "text": "batchExecs.length is 2, so _getResourceLock reverts with RLV_InvalidBatchLength(2). handleOp never executes the transfer, and the wallet keeps its 1,000 USDC."
+    }
+  ]
+}

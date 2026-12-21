@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit stake deposits as shares of the pre-deposit pool",
+  "summary": "`stake` now mints `amount * totalStaked / balance` when the pool already has shares and tokens, and writes that share count to `stakedBalances`. A later deposit after yield can no longer take a one-for-one claim on rewards that were already there.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md",
+    "note": "Pashov H-03 (2025-02-05) recommended crediting the deposit as a share of the current pool. The follow-up Coinflip review (2025-02-19) quotes the shipped `finalizeStake` formula: if `currentShares == 0 || totalBalance == 0` mint 1:1, else `mintedShares = (depositAmount * currentShares) / totalBalance`. play-turbo/coinflip-contracts is not publicly reachable, so the patch applies that quoted formula to this reduction's `stake`. The constructor flag `shareAdjusted` is left in place; both branches now credit shares. Storage layout and the `stake`/`unstake` signatures are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "patched": "patch/src/test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol"
+    }
+  ],
+  "test": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob share",
+    "label": "Reverts with bob share: Bob is credited 200 shares and his claim is 400, so the run's check for 480 fails and Alice keeps 200"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+    "line": 74,
+    "title": "Fix: Bob is credited 200 shares, not 400",
+    "text": "The pool already holds 200 against 100 of stake. Bob's 400 deposit mints 400 * 100 / 200 = 200 shares. His later claim is 400, not 480."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 137,
+      "title": "Alice stakes 100",
+      "text": "The pool is empty, so the new share mint is 1:1. totalStaked and her balance are both 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 138,
+      "title": "100 of yield arrives",
+      "text": "The token balance becomes 200. totalStaked stays 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 139,
+      "title": "Bob stakes 400",
+      "text": "The same deposit as before. The pool now prices new shares against the 200 balance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 74,
+      "title": "Fix: Bob is credited 200 shares",
+      "text": "credited = 400 * 100 / 200 = 200. totalStaked becomes 300 and the token balance becomes 600."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 140,
+      "title": "Bob's share is 400",
+      "text": "userShareOf returns 200 * 600 / 300 = 400, exactly his deposit."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol",
+      "line": 141,
+      "title": "The 480 check reverts",
+      "text": "run() requires bobShare == 480 ether and reverts with bob share. The transfers roll back, so Bob still holds 800 and Alice's 200 is not taken."
+    }
+  ]
+}

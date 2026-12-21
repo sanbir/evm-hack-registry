@@ -1,0 +1,13 @@
+--- a/test/61950-c-01-carryvoteforward-enables-double-voting-pashov-audit-gro.sol
++++ b/test/61950-c-01-carryvoteforward-enables-double-voting-pashov-audit-gro.sol
+@@ -88,8 +88,9 @@
+             _weightList[i] = ps.tokenIdVotes[_gauge][_tokenId];
+         }
+ 
++        period[nextPeriod].voted[_tokenId] = true; // FIX: mark the token voted for nextPeriod, as vote() does
+         // deposit votes to next period
+-        _vote(nextPeriod, _tokenId, _poolList, _weightList); // @> VULN: casts votes for nextPeriod but never sets period[nextPeriod].voted[_tokenId]=true, so checkPeriodVoted stays false and the notVoted guard is bypassed
++        _vote(nextPeriod, _tokenId, _poolList, _weightList);
+     }
+ }
+ 

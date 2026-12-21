@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject enableSessionKey when the session key is already mapped to a wallet",
+  "summary": "enableSessionKey() now reverts with `SessionKeyAlreadyExists` when `sessionKeyToWallet[sessionKey]` is already set, before the caller is stored as the owner. A second wallet can no longer take over a live key and claim the 1000 the first wallet escrowed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b4",
+    "note": "Shieldify recommended reverting when sessionKeyToWallet[sessionKey] is already set. Etherspot shipped that check in enableSessionKey: if sessionKeyToWallet[sessionKey] != address(0) revert SessionKeyAlreadyExists (commit bbbbf946, first round of audit fixes). The patch applies that shipped check to this PoC's CredibleAccountModule, using the reduced error name SessionKeyAlreadyExists. CredibleAccountModuleFixed, storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "patched": "patch/src/test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol"
+    }
+  ],
+  "test": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SessionKeyAlreadyExists(0x4444444444444444444444444444444444444444)",
+    "label": "Attacker enable reverts with SessionKeyAlreadyExists: the victim stays owner and the module keeps the 1000 escrow"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+    "line": 72,
+    "occurrence": 2,
+    "title": "Fix: the attacker enable reverts because the key is already mapped",
+    "text": "enableSessionKey now requires sessionKeyToWallet[sessionKey] to be empty. The victim already stored this key, so the attacker's call reverts with SessionKeyAlreadyExists before sessionKeyToWallet is overwritten. claim never runs, and the 1000 escrow stays with the victim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "line": 168,
+      "title": "Same attack: mint 1000 to the victim",
+      "text": "run() still mints 1000 to the victim, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "line": 169,
+      "title": "Victim opens the session",
+      "text": "The victim approves the module and enables the key, depositing 1000. sessionKeyToWallet is still empty, so this call is allowed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "line": 72,
+      "occurrence": 1,
+      "title": "The new uniqueness check passes on the first enable",
+      "text": "sessionKeyToWallet[sessionKey] is address(0), so enableSessionKey records the lock and maps the key to the victim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "line": 172,
+      "title": "Attacker enables the same key",
+      "text": "The attacker still passes amount 0, so they deposit nothing. In the vulnerable run this overwrote the owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol",
+      "line": 72,
+      "occurrence": 2,
+      "title": "Fix: the takeover reverts",
+      "text": "sessionKeyToWallet[sessionKey] is already the victim, so the call reverts with SessionKeyAlreadyExists. The mapping is not overwritten, claim never pays, and the module still holds the 1000."
+    }
+  ]
+}

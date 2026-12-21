@@ -79,6 +79,53 @@ flowchart TD
 
 Iterate the unique curator addresses for the epoch, and add `curatorShares[epoch][curator]` once per curator.
 
+## Fix
+
+**Count each curator's epoch shares once in claimUndistributedRewards.** `claimUndistributedRewards` now adds `curatorShares[epoch][curatorOwner]` only the first time that curator appears among the epoch's vaults. Storage layout and the external interface stay the same. `RewardsFixed` in the PoC file is unchanged.
+
+This is the unique-curator summation Suzaku shipped ([commit 8f4adaa](https://github.com/suzaku-network/suzaku-core/pull/155/commits/8f4adaaca91402b1bde166f2d02c3ac9d72fc96c)). The protocol records unique curators in `_epochCurators` while vault shares are stored, then iterates that set at claim time. This PoC has no share-calculation path and no `EnumerableSet`, so the patch applies the same unique-curator count at claim time with a local seen list.
+
+```diff
+-        // @> VULN: curatorShares already stores the curator's total, but it is added again for every vault they own
++        // Sum curator shares (unique curators)
++        address[] memory uniqueCurators = new address[](vaults.length);
++        uint256 uniqueCount;
+         for (uint256 i = 0; i < vaults.length; i++) {
+             address curatorOwner = VaultTokenized(vaults[i]).owner();
+-            totalDistributedShares += curatorShares[epoch][curatorOwner];
++            bool seen;
++            for (uint256 j = 0; j < uniqueCount; j++) {
++                if (uniqueCurators[j] == curatorOwner) {
++                    seen = true;
++                    break;
++                }
++            }
++            if (!seen) {
++                uniqueCurators[uniqueCount] = curatorOwner;
++                uniqueCount++;
++                totalDistributedShares += curatorShares[epoch][curatorOwner];
++            }
+         }
+```
+
+**Why it stops the exploit.** One curator owns both vaults, and `curatorShares[3][curator]` is already the 1,000 bp total. The patched loop adds that 1,000 bp once, so `totalDistributedShares` is 2,000 + 2,000 + 2,000 + 1,000 = 7,000 bp. `claimUndistributedRewards` pays 3,000 of the 10,000 pool. The exploit then hits `require(totalShares == 8000, "shares")` and reverts, so the 1,000-token leftover never remains. On the original code the same claim paid 2,000 and left 1,000 stuck.
+
+**Provenance.** Cyfrin recommended tracking unique curators and iterating them in `claimUndistributedRewards`. Suzaku shipped that approach in commit 8f4adaa (`_epochCurators` plus a claim-time loop over unique curators). The patch keeps the shipped unique-count rule and implements it inside this PoC's `Rewards.claimUndistributedRewards`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol](patch/src/test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr.sol); [test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr_patch.sol](test/61233-incorrect-summation-of-curator-shares-in-claimundistributedr_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_counts_curator_and_locks_rewards` (control, original code) | PASS: 8,000 bp sum, distributor paid 2,000, 1,000 locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shares`; Rewards holds 0, locked stays 0 |
+| `test_patched_claimCountsCuratorOnceAndPaysShares` (honest claims) | PASS: 7,000 bp, distributor paid 3,000, then operator/vault/curator claims empty the contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `Rewards`. "Go to the fix" stops on the second vault, where `if (!seen)` skips adding the curator share again.
+
 ## How to reproduce
 
 ```bash

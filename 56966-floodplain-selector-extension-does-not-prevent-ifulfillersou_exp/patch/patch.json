@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject the singular sourceConsideration extension in execute",
+  "summary": "`execute` now rejects `bytes28(keccak256(\"IFulfiller.sourceConsideration\"))` as well as `SELECTOR_EXTENSION` and `permit2`. The hook can no longer call `sourceConsideration` on a fulfiller, so the same calldata reverts with `MALICIOUS_CALL` and the 500 stay on the victim.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.md",
+    "note": "Searched the Cyfrin finding (AuditVault 56966), the public Cyfrin Bunni v2.1 summary PDF, 0x's response, Bacon Labs' acknowledgement, and Bunniapp/bunni-v2. Flood/0x shipped no Hooks.execute change; 0x said fulfillers should handle the magic value. Bacon Labs acknowledged and said they would fix the rebalancer later; the public bunni-v2 Hub/Hook sources do not add a selectorExtension check. Cyfrin's written mitigation is fulfiller-side: require selectorExtension == SELECTOR_EXTENSION, because Flood looked unmaintained. That check would only protect this reduction's victim and would leave execute able to invoke sourceConsideration on any fulfiller that still checks the singular hash. The patch adds the missing singular comparison on the hook, the same extra require as the PoC's FloodPlainFixed control. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "patched": "patch/src/test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol"
+    }
+  ],
+  "test": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MALICIOUS_CALL",
+    "label": "Reverts with MALICIOUS_CALL: the singular sourceConsideration hook is rejected, the attacker receives 0, and the fulfiller keeps 500"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+    "line": 58,
+    "title": "Fix: execute rejects the singular sourceConsideration extension",
+    "text": "The hook data's extension is keccak256 of IFulfiller.sourceConsideration. The require now rejects that hash as well as SELECTOR_EXTENSION and permit2, so it reverts MALICIOUS_CALL before the victim is called. The 500 never leave the fulfiller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "line": 76,
+      "title": "Same attack: victim fulfiller is funded with 500",
+      "text": "run() starts as before. The victim is minted 500, the inventory the hook would pull."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "line": 78,
+      "title": "Pack sourceConsideration, not sourceConsiderations",
+      "text": "The extension word is still keccak256 of IFulfiller.sourceConsideration, without the final s. The recipient is the attacker and the amount is 500."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "line": 81,
+      "title": "Fulfill by running the hook",
+      "text": "FloodPlain.execute is called with the victim and that calldata, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "line": 56,
+      "title": "The extension word is recorded",
+      "text": "lastExtension is set to the singular hash. That write is unchanged; the new check is the next line."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56966-floodplain-selector-extension-does-not-prevent-ifulfillersou.sol",
+      "line": 58,
+      "title": "Fix: the singular extension is rejected",
+      "text": "require now fails because the extension equals keccak256 of IFulfiller.sourceConsideration. execute reverts MALICIOUS_CALL, the victim is never called, and the attacker receives 0."
+    }
+  ]
+}

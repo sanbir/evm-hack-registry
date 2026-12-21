@@ -1,0 +1,11 @@
+--- a/test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol
++++ b/test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol
+@@ -207,7 +207,7 @@
+ 
+     function _beforeWithdraw(uint256 assets_, uint256 shares_) internal {
+         V1Storage storage $ = _getV1Storage();
+-        RedeemRequest memory request = $.redeemRequests[msg.sender]; // @> VULN: request loaded into MEMORY; the decrements below are never written back to $.redeemRequests[msg.sender]
++        RedeemRequest storage request = $.redeemRequests[msg.sender]; // FIX: decrements persist in $.redeemRequests[msg.sender]
+         require(request.assets >= assets_, Errors.WITHDRAW_TOO_LARGE());
+         require(request.shares >= shares_, Errors.WITHDRAW_TOO_LARGE());
+         request.assets -= uint64(assets_);

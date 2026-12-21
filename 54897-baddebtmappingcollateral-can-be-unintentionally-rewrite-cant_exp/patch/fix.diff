@@ -1,0 +1,11 @@
+--- a/test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol
++++ b/test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol
+@@ -54,7 +54,7 @@
+     function redeemFromMarket(uint256 ftReserve, uint256 totalRedeem) external {
+         if (totalRedeem < ftReserve) {
+             address coll = address(collateral);
+-            badDebtMapping[coll] = ftReserve - totalRedeem; // @> VULN: replaces the previous shortfall instead of adding to it
++            badDebtMapping[coll] += ftReserve - totalRedeem; // FIX: add this shortfall; a later redeem must not replace it
+         }
+     }
+ 

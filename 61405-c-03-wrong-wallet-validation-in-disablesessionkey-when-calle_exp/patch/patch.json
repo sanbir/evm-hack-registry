@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the session owner's validUntil in disableSessionKey",
+  "summary": "`disableSessionKey` reads `sessionData[_sessionKey][targetWallet].validUntil` instead of `msg.sender`. A `SESSION_KEY_DISABLER` can no longer skip `LockedTokensNotClaimed` on a live unclaimed session, so the 1,000 locked USDC stays locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify C-03 recommended indexing targetWallet instead of msg.sender (https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md). Etherspot shipped that change in commit bbbbf94 ('First round of audit fixes'), together with a 30-second DISABLE_SESSION_KEY_TIME_BUFFER from finding L-05. This patch adopts only the C-03 wallet index: the PoC model has no time buffer, and L-05 is a separate finding. CredibleAccountModuleFixed, the control already in the file, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "patched": "patch/src/test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol"
+    }
+  ],
+  "test": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LockedTokensNotClaimed",
+    "label": "Reverts with LockedTokensNotClaimed: the live session stays, and the 1,000 USDC remains locked and unspent"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+    "line": 127,
+    "title": "Fix: the lock check reads the victim wallet and reverts",
+    "text": "disableSessionKey now evaluates sessionData[key][targetWallet].validUntil. The victim session is still live (uint48 max) and the 1,000 USDC is unclaimed, so LockedTokensNotClaimed reverts. The session and its lock record stay in place."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 188,
+      "title": "The victim wallet is funded with 1,000 USDC",
+      "text": "run() starts as before. That balance is what the session will lock. Nothing has been spent yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 189,
+      "title": "The wallet enables a live unclaimed session",
+      "text": "validUntil is uint48 max and claimedAmount is 0, so 1,000 USDC is locked to the session key."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 191,
+      "title": "The disabler calls disableSessionKey",
+      "text": "The caller holds SESSION_KEY_DISABLER and is not the victim wallet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 120,
+      "title": "targetWallet is the victim, as before",
+      "text": "sessionOwner is the victim wallet, so targetWallet is set to that address. The role check still lets the disabler through."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 127,
+      "title": "Fix: the lock check reads the victim wallet",
+      "text": "The condition now uses targetWallet. validUntil is uint48 max, which is still >= block.timestamp, and the tokens are unclaimed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol",
+      "line": 128,
+      "title": "LockedTokensNotClaimed reverts the disable",
+      "text": "The revert unwinds run(). The victim session stays live, lockedOf stays 1,000, and the wallet cannot spend the locked USDC."
+    }
+  ]
+}

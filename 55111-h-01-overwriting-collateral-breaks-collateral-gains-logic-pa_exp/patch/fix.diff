@@ -1,0 +1,71 @@
+--- a/test/55111-h-01-overwriting-collateral-breaks-collateral-gains-logic-pa.sol
++++ b/test/55111-h-01-overwriting-collateral-breaks-collateral-gains-logic-pa.sol
+@@ -43,9 +43,9 @@
+ 
+ /// @dev Reduced StabilityPool focused on collateral index overwrite + gains.
+ contract StabilityPool {
+-    // index => collateral token (reused after sunset)
++    // index => collateral token (one slot per collateral; never reused)
+     mapping(uint256 => MockCollateral) public collateralTokens;
+-    // index => sunset expiry (0 = active; past = overwriteable)
++    // index => sunset expiry (0 = active; nonzero = sunset timestamp)
+     mapping(uint256 => uint256) public sunsetExpiry;
+     uint256 public collateralCount;
+ 
+@@ -58,36 +58,31 @@
+     // deposits of debt token (MEAR) by depositor
+     mapping(address => uint256) public deposits;
+     uint256 public totalDeposits;
++    // Retired by disableAfterExpiry. Appended so existing slots stay put.
++    mapping(uint256 => bool) public collateralDisabled;
+ 
+     uint256 public constant INDEX_A = 0;
+ 
+     function enableCollateral(MockCollateral coll) external returns (uint256 index) {
+-        // Prefer overwriting a sunset-expired slot (the buggy path).
+-        for (uint256 i = 0; i < collateralCount; i++) {
+-            if (sunsetExpiry[i] != 0 && sunsetExpiry[i] <= block.timestamp) {
+-                index = i;
+-                _overwriteCollateral(index, coll);
+-                return index;
+-            }
+-        }
++        // Never reuse a sunset index. Pending gains stay on the collateral that
++        // accrued them; retire that collateral with disableAfterExpiry.
+         index = collateralCount;
+         collateralTokens[index] = coll;
+         sunsetExpiry[index] = 0;
+         collateralCount += 1;
+     }
+ 
+-    /// @dev Bug: clears product sums but NOT per-depositor gain state.
+-    function _overwriteCollateral(uint256 index, MockCollateral coll) internal {
+-        collateralTokens[index] = coll;
+-        sunsetExpiry[index] = 0;
+-        // Clear product sums for the reused index…
+-        epochToScaleToSums[index][0][0] = 0; // @> VULN: only product sums cleared
+-        // FIX: also clear depositSums[*][index] and collateralGainsByDepositor[*][index]
+-        // (or never reuse the index). Per-user maps are intentionally NOT wiped here.
++    /// @dev Retire a sunset collateral after expiry. The index is not reassigned
++    ///      and collateralGainsByDepositor / depositSums are left intact.
++    function disableAfterExpiry(uint256 index) external {
++        require(index < collateralCount, "index");
++        require(sunsetExpiry[index] != 0 && sunsetExpiry[index] <= block.timestamp, "not expired");
++        require(!collateralDisabled[index], "already disabled");
++        collateralDisabled[index] = true;
+     }
+ 
+     function startCollateralSunset(uint256 index) external {
+-        // Reduced: expiry = now so overwrite is immediately available (no 180d wait).
++        // Reduced: expiry = now so disableAfterExpiry is immediately available (no 180d wait).
+         sunsetExpiry[index] = block.timestamp;
+     }
+ 
+@@ -101,6 +96,7 @@
+     /// @dev Liquidation distributes `collGain` of collateral `index` to SP depositors
+     ///      by bumping the product sum; simplified 1:1 accrual to depositors later.
+     function offsetAndDistribute(uint256 index, uint256 collGain) external {
++        require(!collateralDisabled[index], "collateral disabled");
+         MockCollateral coll = collateralTokens[index];
+         // Collateral is sent into the pool by the liquidation path.
+         coll.mint(address(this), collGain);

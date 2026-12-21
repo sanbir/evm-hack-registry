@@ -1,0 +1,20 @@
+--- a/test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol
++++ b/test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol
+@@ -89,8 +89,15 @@
+         uint256 elapsed = currentEpoch - pos.fromEpoch;
+         uint256 userRewardWeight = pos.fromRewardWeight - elapsed * pos.rewardWeightDecrease;
+         GlobalPoint memory point = _getLastGlobalPoint();
+-        // @> VULN: fromEpoch has not been rolled in, but its slope is subtracted anyway.
+-        point.totalRewardWeightDecrease -= pos.rewardWeightDecrease;
++        if (currentEpoch == pos.fromEpoch) {
++            // if cancelling unwinding on the first epoch, the reward weight has not started
++            // decreasing yet, so we do not need to update the global point's slope
++            // instead, we cancel the slope change that will happen in the next epoch
++            rewardWeightDecreases[currentEpoch] -= pos.rewardWeightDecrease;
++        } else {
++            // if cancelling unwinding after the first epoch, we correct the global point's slope
++            point.totalRewardWeightDecrease -= pos.rewardWeightDecrease;
++        }
+         point.totalRewardWeight -= userRewardWeight;
+         _updateGlobalPoint(point);
+         rewardWeightIncreases[pos.toEpoch] -= pos.rewardWeightDecrease;

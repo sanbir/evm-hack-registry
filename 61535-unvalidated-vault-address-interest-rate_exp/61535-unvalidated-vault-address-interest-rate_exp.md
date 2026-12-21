@@ -60,6 +60,61 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Store utilization index and lastUpdate per vault.** `rate` now reads and writes `vaultIndex[_vault]` and `vaultLastUpdate[_vault]`. The original `lastIndex`, `lastUpdate` and `utilizationMultiplier` slots stay in place, and the two mappings are appended after them. The `rate(address,address)` signature is unchanged. This is the fix CAP Labs shipped ([PR #100](https://github.com/cap-labs-dev/cap-contracts/pull/100)): `utilizationData` is keyed by vault and asset instead of by asset alone.
+
+```diff
+     uint256 public utilizationMultiplier = 1e18;
++    mapping(address => uint256) public vaultIndex;
++    mapping(address => uint256) public vaultLastUpdate;
+ 
+     function rate(address _vault, address _asset) external returns (uint256 latestAnswer) {
+         uint256 elapsed;
+         uint256 utilization;
+-        if (block.timestamp > lastUpdate) {
++        if (block.timestamp > vaultLastUpdate[_vault]) {
+             uint256 index = IVaultRate(_vault).currentUtilizationIndex(_asset);
+-            elapsed = block.timestamp - lastUpdate;
++            elapsed = block.timestamp - vaultLastUpdate[_vault];
+             if (elapsed != block.timestamp) {
+-                utilization = (index - lastIndex) / elapsed;
++                utilization = (index - vaultIndex[_vault]) / elapsed;
+             } else {
+                 utilization = IVaultRate(_vault).utilization(_asset);
+             }
+-            lastIndex = index;
+-            lastUpdate = block.timestamp;
++            vaultIndex[_vault] = index;
++            vaultLastUpdate[_vault] = block.timestamp;
+         } else {
+             utilization = IVaultRate(_vault).utilization(_asset);
+         }
+-        // @> VULN: the caller-supplied _vault is never validated against an allowlist.
++        // FIX: index and lastUpdate are stored per vault, so a caller-supplied
++        // vault cannot overwrite the shared lastIndex / lastUpdate slots.
+         latestAnswer = utilization * utilizationMultiplier / 1e18;
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `rate` with the malicious vault, and that vault still returns `1_000_000 ether`. The patched adapter writes that index into `vaultIndex[malicious]`. The shared `lastIndex` stays `0`, so `require(adapter.lastIndex() == 1_000_000 ether)` reverts with `crafted index not recorded`. `confirmed` stays false. An honest vault can still call `rate` and store its own index.
+
+**Provenance.** Trail of Bits recommended access control on `rate` or a vault allowlist. CAP Labs instead isolated utilization state per vault-asset pair in [PR #100](https://github.com/cap-labs-dev/cap-contracts/pull/100) (commit `6f5d058`); the report's fix log records TOB-CAP-12 as resolved that way. This patch applies that isolation to the reduced adapter.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61535-unvalidated-vault-address-interest-rate.sol](patch/src/test/61535-unvalidated-vault-address-interest-rate.sol); [test/61535-unvalidated-vault-address-interest-rate_patch.sol](test/61535-unvalidated-vault-address-interest-rate_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: malicious vault records `lastIndex = 1_000_000 ether` and `confirmed` is set |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `crafted index not recorded`; `lastIndex` stays 0 and `confirmed` stays false |
+| `test_patched_honestVaultRateStillWorks` (honest vault still works) | PASS: honest `rate` returns `1 ether` and stores index `2 ether`; a later malicious call leaves that slot unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed adapter. "Go to the fix" stops on the `lastIndex` check that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,22 @@
+--- a/test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol
++++ b/test/55704-h-02-sqrt-function-silently-reverts-the-entire-control-flow.sol
+@@ -43,13 +43,13 @@
+                 revert(ptr, 0x64)
+             }
+         }
+-        // Zero path isolated so the @> STOP line is only executed for a == 0
+-        // (mirrors the real `if iszero(a) { stop() }` branch body).
++        // Zero path isolated so the FIX line is only executed for a == 0
++        // (mirrors Forte PR #36: `if (packedFloat.unwrap(a) == 0) return a;`).
++        // Inlined into this consumer, returning from sqrt means continue to settlement.
+         if (a == 0) {
+-            assembly {
+-                stop() // @> VULN: stop() ends the whole call frame; should be `r := 0; leave`
+-                // FIX: r := 0; leave
+-            }
++            r = 0; // FIX: sqrt(0) returns packed 0; do not stop() the call frame
++            // leave is wrong here: it would exit computeAndSettle and skip settlement
++            // (the real library's `return a` only leaves sqrt, then the caller continues)
+         }
+         // Settlement that MUST run after sqrt(0) returns 0 mathematically.
+         // With the bug, this body is never reached for a == 0.

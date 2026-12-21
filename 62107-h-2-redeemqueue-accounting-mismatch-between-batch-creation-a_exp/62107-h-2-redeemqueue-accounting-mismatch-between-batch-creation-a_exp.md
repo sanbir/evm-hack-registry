@@ -86,3 +86,50 @@ Broken batch accounting permanently strands later-batched shares and lets inelig
 - [AuditVault finding #62107](https://github.com/Auditware/AuditVault/blob/main/findings/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.md)
 - [Sherlock issue #65](https://github.com/sherlock-audit/2025-07-mellow-flexible-vaults-judging/issues/65)
 - Reduced source: `RedeemQueue.sol` @ `sherlock-audit/2025-07-mellow-flexible-vaults@eca8836`
+
+## Fix
+
+**Keep the last eligible redeem in the batch.** `handleReport` no longer decrements
+`latestEligibleIndex` after `_upperLookupRecent`. The last request at or before the report
+timestamp stays in the batch. Storage layout and the external interface are unchanged.
+
+This is the fix Mellow shipped ([flexible-vaults PR #11](https://github.com/mellow-finance/flexible-vaults/pull/11)):
+`RedeemQueue._handleReport` drops `latestEligibleIndex--`.
+
+```diff
+                 return;
+             }
+-            latestEligibleIndex--; // @> VULN: excludes the last eligible request from the batch
+-            // FIX: remove the line above
++            // FIX: keep the lookup result so the last eligible request stays in the batch
+         }
+```
+
+**Why it stops the exploit.** The T+150 report looks up User2 as the last eligible request.
+With the decrement gone, batch 0 holds User1 and User2 (20M shares) and `handleReport` tries
+to pull 20M assets. The exploit minted only 10M, so `transferFrom` underflows and `run()`
+reverts. User2 never claims, User1 is not locked out, and the queue keeps 0 assets.
+
+**Provenance.** Sherlock H-2 recommended removing `latestEligibleIndex--`. Mellow shipped that
+deletion in [PR #11](https://github.com/mellow-finance/flexible-vaults/pull/11) (merge
+`8ff3ad4`). A later protocol commit also changed the `latestEligibleIndex == 0` early return;
+that path is not this finding and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol](patch/src/test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol);
+[test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a_patch.sol](test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: batch 0 holds 10M shares, User2 receives 10M assets, User1 receives 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on arithmetic underflow while funding the 20M batch; User2 holds 0, queue holds 0 |
+| `test_patched_eligibleRedeemersClaimFromSharedBatch` (functionality) | PASS: T+150 batches 20M shares; User1 and User2 each claim 10M; User3 waits, then is batched on the T+200 report |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed queue. "Go to the fix" stops on the batch loop that now includes
+the last eligible request.

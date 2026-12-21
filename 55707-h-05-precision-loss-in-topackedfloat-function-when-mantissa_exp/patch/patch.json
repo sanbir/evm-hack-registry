@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Force L-size encoding when the mantissa has more than 38 digits",
+  "summary": "`toPackedFloat` now sets `isResultL` when the pre-adjust multiplier is non-negative, matching Forte's shipped check. A 39–71 digit mantissa is expanded to 72 digits instead of being divided down to 38, so encode/decode keeps every significant digit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Forte-Service-Company-Ltd/float128/commit/d6da288a305e49d82b14276eaa7713d75fe823d8",
+    "note": "Code4rena recommended `isResultL := or(isResultL, gt(digitsMantissa, MAX_DIGITS_M))`. Forte shipped PR #42 / commit d6da288: `let isResultL := or(iszero(negativeMultiplier), slt(MAXIMUM_EXPONENT, add(exponent, mantissaMultiplier)))`, with `negativeMultiplier` taken from the pre-adjust `mantissaMultiplier`. This PoC already recomputes `negativeMultiplier` after the L adjustment for mul/div, so the patch applies only the shipped `isResultL` expression."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+      "patched": "patch/src/test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol"
+    }
+  ],
+  "test": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy encode must force M-size (38 digits)",
+    "label": "run() reverts: 2^235 at exponent -51 now encodes as a 72-digit L mantissa, so the PoC's 38-digit assertion fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+    "line": 67,
+    "title": "Fix: isResultL is true when the mantissa has more than 38 digits",
+    "text": "For 2^235 the mantissa has 71 digits, so mantissaMultiplier is 33 (non-negative). isResultL is now true even though exponent+multiplier is -18. The encoder subtracts 34 from the multiplier, multiplies the mantissa by 10, and stores a 72-digit L float at exponent -52."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+      "line": 168,
+      "title": "Same input: encode 2^235 with exponent -51",
+      "text": "run() still calls toPackedFloat(2^235, -51). The 71-digit mantissa sits between MAX_M (38) and MIN_L (72)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+      "line": 67,
+      "title": "Fix: non-negative multiplier forces L",
+      "text": "isResultL is or(iszero(sign of mantissaMultiplier), exponent check). Multiplier 33 is non-negative, so the encoder takes the L path instead of dividing away 33 digits."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+      "line": 169,
+      "title": "Decode yields a 72-digit mantissa",
+      "text": "decode returns mantissa 2^235 * 10 and exponent -52. Reverse-normalizing recovers 2^235 exactly."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol",
+      "line": 173,
+      "title": "run() reverts: the 38-digit assertion fails",
+      "text": "findNumberOfDigits of the decoded mantissa is 72, so require(digitsOut == 38) reverts with \"buggy encode must force M-size (38 digits)\"."
+    }
+  ]
+}

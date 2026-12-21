@@ -50,3 +50,68 @@ flowchart TD
     E --> F["Early redeem pays 100 DGT"]
     F --> G["Late redeem reverts and 1000 DGT stays"]
 ```
+
+## Fix
+
+**Look up each terms record by index instead of scanning.** `getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record. `redeem` takes the same index and checks that the token at that slot matches. Storage layout is unchanged (`token` remains the only state). This is the fix MetaMask shipped ([delegation-framework commit 49b57f4](https://github.com/MetaMask/delegation-framework/commit/49b57f4a55f10d83fe9b1a990a0dd52cced186c8), [PR 104](https://github.com/MetaMask/delegation-framework/pull/104)).
+
+```diff
+-    function getTermsInfo(bytes calldata _terms, address _token)
++    function getTermsInfo(bytes calldata _terms, uint256 _tokenIndex)
+         public
+         pure
+-        returns (uint256 periodAmount_, uint256 periodDuration_, uint256 startDate_)
++        returns (address token_, uint256 periodAmount_, uint256 periodDuration_, uint256 startDate_)
+     {
+         uint256 termsLength_ = _terms.length;
+         require(termsLength_ != 0 && termsLength_ % 116 == 0, "MultiTokenPeriodEnforcer:invalid-terms-length");
+-        for (uint256 offset_ = 0; offset_ < termsLength_;) {
+-            // @> VULN: every record is scanned, so a token at the end blows the remaining gas
+-            address token_ = address(bytes20(_terms[offset_:offset_ + 20]));
+-            if (token_ == _token) {
+-                periodAmount_ = uint256(bytes32(_terms[offset_ + 20:offset_ + 52]));
+-                periodDuration_ = uint256(bytes32(_terms[offset_ + 52:offset_ + 84]));
+-                startDate_ = uint256(bytes32(_terms[offset_ + 84:offset_ + 116]));
+-                return (periodAmount_, periodDuration_, startDate_);
+-            }
+-            unchecked {
+-                offset_ += 116;
+-            }
+-        }
+-        revert("MultiTokenPeriodEnforcer:token-config-not-found");
++        // FIX: read the record at _tokenIndex instead of scanning every 116-byte entry
++        uint256 numConfigs_ = termsLength_ / 116;
++        require(_tokenIndex < numConfigs_, "MultiTokenPeriodEnforcer:invalid-token-index");
++        uint256 offset_ = _tokenIndex * 116;
++        token_ = address(bytes20(_terms[offset_:offset_ + 20]));
++        periodAmount_ = uint256(bytes32(_terms[offset_ + 20:offset_ + 52]));
++        periodDuration_ = uint256(bytes32(_terms[offset_ + 52:offset_ + 84]));
++        startDate_ = uint256(bytes32(_terms[offset_ + 84:offset_ + 116]));
+     }
+ 
+-    function redeem(bytes calldata terms, address token_, address to) external {
+-        (uint256 periodAmount_,,) = getTermsInfo(terms, token_);
++    function redeem(bytes calldata terms, address token_, address to, uint256 _tokenIndex) external {
++        (address configured_, uint256 periodAmount_,,) = getTermsInfo(terms, _tokenIndex);
++        require(configured_ == token_, "MultiTokenPeriodEnforcer:token-mismatch");
+         Mini(token_).transfer(to, periodAmount_);
+     }
+```
+
+**Why it stops the exploit.** The attack prices the lists and then redeems with the old `getTermsInfo(bytes,address)` and `redeem(bytes,address,address)` selectors. Those selectors are gone, so the first `getTermsInfo` call reverts with empty data and `run()` reverts with it. The 200-record scan never starts, and the gas-capped late redeem never runs. An honest caller who passes index 199 still moves the 1000 DGT; that indexed redeem used 181568 gas, under the 200000-gas bound the original control already used.
+
+**Provenance.** ConsenSys recommended an index parameter. MetaMask shipped that change: `getTermsInfo(bytes,uint256)` reads one record and returns the token, and the hook takes the index in `_args` and checks `token-mismatch`. This PoC's `redeem` is the stand-in for that hook, so it takes `_tokenIndex` and the same check. The patched `Exploit` reaches the old selectors through `IMultiTokenPeriodEnforcerV1` so it still sends the same calldata. The file's existing `MultiTokenPeriodEnforcerFixed` control contract is unchanged. The rest of the protocol commit (allowance hash keys, duplicate-token accounting) is outside this model.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol](patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol); [test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol](test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_late_token_stays_locked` (control, original code) | PASS: gasFirst 3504, gasLast 199182, cap 48504; 1000 DGT stays locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; old `redeem(bytes,address,address)` leaves 1000 DGT in the enforcer |
+| `test_patched_indexedRedeemStillWorks` (functionality) | PASS: index 199 pays 1000 DGT in 181568 gas; bad index and token mismatch revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the first `getTermsInfo` call, which now reverts because the scan selector is gone.

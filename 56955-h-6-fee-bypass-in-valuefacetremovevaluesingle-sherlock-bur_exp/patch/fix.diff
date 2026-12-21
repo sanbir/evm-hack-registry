@@ -1,0 +1,11 @@
+--- a/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol
++++ b/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol
+@@ -196,7 +196,7 @@
+         // @> BUG: `removedBalance` is the named return and is still 0 here; it
+         // @> should be `realRemoved`. So realTax == mulDiv(0, ...) == 0 always.
+         uint256 realTax = FullMath.mulDiv(
+-            removedBalance, // @> should be realRemoved
++            realRemoved, // FIX: prorate the fee from the real tokens removed
+             nominalTax,
+             removedNominal
+         );

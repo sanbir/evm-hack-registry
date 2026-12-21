@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute realTax from realRemoved instead of the unassigned return",
+  "summary": "`removeValueSingle` now prorates the fee with `FullMath.mulDiv(realRemoved, nominalTax, removedNominal)`. `realRemoved` is already assigned, so a 1000 removal with a nominal tax of 100 records 100 of earnings and pays the caller 900.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc",
+    "note": "Sherlock issue 311 recommended replacing removedBalance with realRemoved in the mulDiv. Burve shipped that substitution in ValueFacet.removeValueSingle (commit ca58c88). The same commit also changes Closure.removeValueSingle accounting; this PoC's Closure is a stub that returns a fixed 1000/100, so the patch applies only the ValueFacet line. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "patched": "patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol"
+    }
+  ],
+  "test": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee skipped",
+    "label": "Reverts with fee skipped: realTax is 100, so the exploit's check that the fee was 0 fails and the 1000-token removal is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+    "line": 68,
+    "title": "Fix: realTax multiplies realRemoved",
+    "text": "via-IR records the mulDiv on this store. realTax is now 1000 * 100 / 1000 = 100, so realTaxCharged saves 100 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 113,
+      "title": "Same run: the nominal fee on 1000 is 100",
+      "text": "run() starts as before. fairTax is 1000 * 100 / 1000 = 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 114,
+      "title": "A single-token removal is requested",
+      "text": "The exploit calls removeValueSingle with minReceive 0, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 68,
+      "title": "Fix: the stored fee is 100",
+      "text": "realTaxCharged saves the mulDiv result. The numerator is realRemoved (1000), so the fee is 100, not 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 69,
+      "title": "Earnings records 100",
+      "text": "addEarnings credits 100. The protocol keeps the intended fee."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 71,
+      "title": "The payout of 900 clears minReceive",
+      "text": "removedBalance is 1000 minus 100. The slip check sees 900, which is at least minReceive 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 72,
+      "title": "900 tokens are transferred",
+      "text": "The facet pays 900 and keeps 100. The fee is no longer skipped."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol",
+      "line": 115,
+      "title": "The skipped-fee check reverts",
+      "text": "chargedTax is 100. require(chargedTax == 0) reverts with fee skipped, so the removal is rolled back: the facet still holds 1000 and earnings stay 0."
+    }
+  ]
+}

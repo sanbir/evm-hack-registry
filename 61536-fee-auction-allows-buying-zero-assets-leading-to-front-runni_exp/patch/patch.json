@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert a buy when the auction transfers no assets",
+  "summary": "`_transferOutAssets` now requires that the summed balances are greater than zero. A buy of an empty basket reverts with `zero assets` before payment is pulled, so the second bidder's 200 stays unspent.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf",
+    "note": "Trail of Bits TOB-CAP-13 recommends reverting when the sum of asset balances is zero, before payment is accepted. CAP later shipped caller-supplied `_maxPrice` and `_minAmounts` in PR #92 (https://github.com/cap-labs-dev/cap-contracts/pull/92). Those change the `buy` interface and only protect a caller who sets the bounds. This PoC's `buy(assets, receiver)` has neither parameter, so the patch applies the report's short-term check. The write-up's sample `require(bal > 0)` per asset is stricter than the recommendation, because a basket may list a token whose balance is already zero; the patch checks the sum, matching the PoC's `buyFixed`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "patched": "patch/src/test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol"
+    }
+  ],
+  "test": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero assets",
+    "label": "Reverts with zero assets: the victim keeps 200, the auction still holds the 1000 tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+    "line": 83,
+    "occurrence": 3,
+    "title": "Fix: the empty basket reverts before payment",
+    "text": "The first buy transferred 1000, so `total > 0` passed. The second buy finds every listed balance at 0, `total` is 0, and `require(total > 0, \"zero assets\")` reverts. Payment is never pulled and `startPrice` is not doubled a second time. The revert unwinds `run()`, so the auction still holds 1000 and the victim still holds 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 126,
+      "title": "Same attack: the searcher buys the live basket first",
+      "text": "The auction holds 1000 tokens and the start price is 100. `run()` starts exactly as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 79,
+      "title": "The first buy still transfers the 1000",
+      "text": "The basket is non-empty, so the listed asset is transferred to the searcher, as on the original code."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 83,
+      "title": "The first buy's sum is 1000, so the new check passes",
+      "text": "`require(total > 0)` succeeds. Payment of 100 is then pulled and `startPrice` doubles to 200."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 127,
+      "title": "The victim's buy is included second",
+      "text": "The victim still has 200 of the payment token approved, which is the new price."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 99,
+      "title": "The victim calls buy on the same asset list",
+      "text": "There is still no auction id. The call applies to whatever the contract holds now, which is nothing."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol",
+      "line": 83,
+      "occurrence": 3,
+      "title": "Fix: the empty basket reverts",
+      "text": "Every listed balance is 0, so `total` is 0 and the buy reverts with `zero assets`. The 200 is not taken. The revert unwinds `run()`, so the auction still holds 1000 and the victim still holds 200."
+    }
+  ]
+}

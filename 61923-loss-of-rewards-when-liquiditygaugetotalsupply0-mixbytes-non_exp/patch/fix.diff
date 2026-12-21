@@ -1,0 +1,29 @@
+--- a/test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol
++++ b/test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol
+@@ -80,7 +80,7 @@
+     }
+ 
+     function _vest() internal returns (uint256 d) {
+-        if (rewardFinish > rewardLast && processed < rewardTotal) {
++        if (totalSupply > 0 && rewardFinish > rewardLast && processed < rewardTotal) {
+             d = (rewardTotal - processed) * (block.timestamp - rewardLast) / (rewardFinish - rewardLast);
+             if (processed + d > rewardTotal) d = rewardTotal - processed;
+             processed += d;
+@@ -91,7 +91,7 @@
+         if (block.timestamp > integralInv.t) {
+             uint256 elapsed = block.timestamp - integralInv.t;
+             uint256 supply = totalSupply;
+-            if (!keepEmptyTime && supply == 0) {
++            if (supply == 0) {
+                 // fixed: do not consume the empty interval
+             } else {
+                 // @> VULN: unsafe_div by totalSupply 0 returns 0 and this interval is discarded
+@@ -103,7 +103,7 @@
+         if (block.timestamp > rateIntegral.t) {
+             uint256 dt = block.timestamp - rateIntegral.t;
+             uint256 grown = integralInv.v - invAtToken;
+-            if (dt > 0 && (keepEmptyTime || totalSupply > 0)) {
++            if (dt > 0 && totalSupply > 0) {
+                 rateIntegral.v += (grown * dReward) / dt;
+                 rateIntegral.t = block.timestamp;
+                 invAtToken = integralInv.v;

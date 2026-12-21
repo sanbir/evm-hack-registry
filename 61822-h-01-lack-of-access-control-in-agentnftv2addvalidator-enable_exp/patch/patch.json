@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict addValidator to the minter and skip a duplicate insert",
+  "summary": "`addValidator` now requires `msg.sender == minter`, and `_addValidator` returns without pushing when the address is already a validator. The front-run cannot list the founder before `mint`, and `mint` cannot store the same founder twice, so the reward loop accounts one 500 residual instead of two.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-virtuals-protocol",
+    "note": "Code4rena H-01 recommends onlyRole(VALIDATOR_ADMIN_ROLE) on addValidator. Virtuals marked the finding informative and the current AgentNftV2.sol still leaves addValidator public, because AgentVeToken.stake() calls it. The sample modifier would lock out that intended caller, and this reduction has no AccessControl and no veToken. The Exploit deploys AgentNftV2 with minter = address(this), so a constructor-set admin equal to msg.sender would still be the Exploit; the Attacker that calls addValidator is a different contract. The patch therefore reuses the reduction's existing minter check (`require(msg.sender == minter, \"minter\")`) on addValidator, which the Attacker does not pass, and makes `_addValidator` a no-op when `isValidator` is already set so mint cannot duplicate a listed founder. No caller denylist. Layout, constructor, and the Exploit are unchanged. Honest mint still inserts the founder internally."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+      "patched": "patch/src/test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol"
+    }
+  ],
+  "test": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minter",
+    "label": "Reverts with minter: the founder is not listed before mint, the pool is not inflated, and the founder is not shorted 500"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+    "line": 69,
+    "title": "Fix: addValidator rejects a caller who is not the minter",
+    "text": "addValidator first requires msg.sender == minter. The caller is the Attacker contract, not the Exploit that holds minter, so the call reverts with minter before the founder is pushed. run() reverts with it: the list stays empty, no 1000 reward is pulled, and the founder is not shorted 500."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+      "line": 170,
+      "title": "Same attack: read the next virtual id",
+      "text": "run() starts exactly as before. nextVirtualId is 1, the id mint will use."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+      "line": 171,
+      "title": "The Attacker still tries the front-run",
+      "text": "Attacker.frontRun calls addValidator for the founder on id 1, the same call that listed the founder in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+      "line": 68,
+      "title": "addValidator is entered",
+      "text": "The patched function still exists. The first statement is now the minter check."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol",
+      "line": 69,
+      "title": "Fix: the caller is not the minter",
+      "text": "msg.sender is the Attacker, minter is the Exploit, so require(..., \"minter\") reverts. The founder is not pushed, mint never runs, and the 1000 reward tokens are never pulled."
+    }
+  ]
+}

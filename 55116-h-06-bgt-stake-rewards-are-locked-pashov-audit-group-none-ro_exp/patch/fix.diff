@@ -1,0 +1,15 @@
+--- a/test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol
++++ b/test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol
+@@ -130,6 +130,12 @@
+             rewardCache.activateBoost(address(this), pubkey);
+         }
+     }
++
++    function claimBoostRewards(address to) external returns (uint256 paid) {
++        BGTStaker vault = BGTStaker(rewardCache.staker());
++        paid = vault.getReward();
++        vault.honey().transfer(to, paid);
++    }
+ }
+ 
+ contract RootsStakerFixed {

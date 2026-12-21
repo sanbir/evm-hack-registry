@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Migrate first, then stake only the new amount",
+  "summary": "`_delegateStake` calls `_migrateStake` and then `delegateStake`s only `amount`. The migrated stake is no longer added a second time, so the migration deposit can pull the share tokens it actually holds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/euler-xyz/evk-periphery/commit/3f6a90f91724c252431b9c320a6c8bda30e4212d",
+    "note": "Euler shipped this in commit 3f6a90f (PR #270): `_delegateStake` migrates, then stakes only `amount`, and `_migrateStake` no longer returns the migrated amount. MixBytes recommended the same `_delegateStake` split and recorded the finding as fixed. The patch applies that shipped change to the inlined HookTargetStakeDelegator in the synthetic file. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol",
+      "patched": "patch/src/test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol"
+    }
+  ],
+  "test": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected migration DoS from double count",
+    "label": "Reverts with expected migration DoS from double count: the migration deposit succeeds and OWNER is credited 140e18, so run()'s check that the deposit reverted fails"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol",
+    "line": 1380,
+    "occurrence": 6,
+    "title": "Fix: the new shares are staked without adding the migrated amount",
+    "text": "After `_migrateStake` has already moved ACCOUNT's 100e18 to OWNER, `_delegateStake` stakes only the new 40e18. The hook holds exactly those 40e18 share tokens, so `delegateStake(OWNER, 40e18)` succeeds and OWNER ends with 140e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 1540,
+      "title": "Same run: ACCOUNT is funded before its owner is registered",
+      "text": "run() starts as before. ACCOUNT receives 100e18 shares while getAccountOwner(ACCOUNT) is still 0, so the hook stakes those shares to ACCOUNT."
+    },
+    {
+      "contract": "exploit",
+      "line": 1544,
+      "title": "The EVC owner is registered",
+      "text": "getAccountOwner(ACCOUNT) now returns OWNER. The next deposit must migrate ACCOUNT's 100e18 to OWNER."
+    },
+    {
+      "contract": "exploit",
+      "line": 1552,
+      "title": "The second deposit starts the migration path",
+      "text": "ACCOUNT receives 40e18 more shares. runCheck enters `_delegateStake` for that increase, which must migrate the earlier 100e18."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol",
+      "line": 1379,
+      "occurrence": 3,
+      "title": "Migration still runs first",
+      "text": "`_delegateStake` calls `_migrateStake` before staking the new amount. ACCOUNT's 100e18 is withdrawn so it can be credited to OWNER."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol",
+      "line": 1426,
+      "title": "The migrated 100e18 is staked to OWNER once",
+      "text": "`_migrateStake` stakes the withdrawn 100e18 to OWNER. That amount is no longer returned for a second stake."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol",
+      "line": 1380,
+      "occurrence": 6,
+      "title": "Fix: only the new 40e18 is staked",
+      "text": "`delegateStake(OWNER, 40e18)` pulls the 40e18 share tokens the hook just minted. OWNER is credited 140e18 in total, and the deposit completes."
+    },
+    {
+      "contract": "exploit",
+      "line": 1559,
+      "title": "The run reverts on the DoS check",
+      "text": "run() still requires that the migration deposit reverted. It succeeded, so require(migrationReverted) reverts with expected migration DoS from double count and the whole run is rolled back."
+    }
+  ]
+}

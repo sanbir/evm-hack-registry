@@ -1,0 +1,26 @@
+--- a/test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol
++++ b/test/61287-rebaseable-tokens-cause-unfair-vesting-and-claim-failures-.sol
+@@ -106,10 +106,10 @@
+ 
+     // _claimTokenWithVesting (faithful minimal double)
+     function claim(address _token) external {
+-        // total distributable = current live balance + everything already claimed.
+-        // On a rebasing token balanceOf() shifts while totalClaimedAmount does not,
+-        // so equal shares yield unequal payouts across claims.
+-        uint256 amountToDistribute = IRebaseToken(_token).balanceOf(address(this)) + totalClaimedAmount; // @>
++        // total distributable = remaining shares + shares already claimed.
++        // Share units do not move when the token rebases, unlike balanceOf().
++        // Equal beneficiary shares therefore stay equal across claims.
++        uint256 amountToDistribute = IRebaseToken(_token).sharesOf(address(this)) + totalClaimedAmount; // FIX: rebase-invariant shares
+ 
+         uint256 vestedAmount = amountToDistribute * sharesBps[msg.sender] / BASE * vestingBps[msg.sender] / BASE;
+         uint256 claimAmount = vestedAmount - claimedAmount[msg.sender];
+@@ -117,7 +117,7 @@
+         claimedAmount[msg.sender] += claimAmount;
+         totalClaimedAmount += claimAmount;
+ 
+-        require(IRebaseToken(_token).transfer(msg.sender, claimAmount), "transfer failed");
++        require(IRebaseToken(_token).transferShares(msg.sender, claimAmount), "transfer failed");
+     }
+ }
+ 

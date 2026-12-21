@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send deposits to the token-index system address",
+  "summary": "`VaultEscrow.deposit` transfers to `assetSystemAddr()`, the HyperCore address whose first byte is `0x20` and whose low bytes are token index 200 (`0x2000...00C8`). The legacy `0x2222...2222` bridge is no longer the recipient, so 1000 USDC no longer lands on the retired address.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/75f880ff70b3e28cd4a20b6454a67042f6599ca9",
+    "note": "Pashov H-03 recommended transferring each token to its HyperCore system address. Blueberry shipped that in commit 75f880ff (PR #7, merged as c79f5ba9): deposit calls assetSystemAddr(), which returns address(uint160(0x2000...0000) | uint160(_assetIndex)). This PoC's escrow is the USDC reduction with token index 200, so TOKEN_INDEX is the constant 200 and the constructor stays (Token). The unused HYPERLIQUID_SPOT_BRIDGE getter is left in place. The same commit also switched withdraw's sendSpot destination; this reduction has no withdraw."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "patched": "patch/src/test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol"
+    }
+  ],
+  "test": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "legacy did not receive N",
+    "label": "Reverts with \"legacy did not receive N\": 1000 USDC goes to 0x2000...00C8, and 0x2222...2222 stays at 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+    "line": 57,
+    "title": "Fix: deposit transfers to the token-index system address",
+    "text": "deposit now calls token.transfer(assetSystemAddr(), amount). For token index 200 that recipient is 0x20000000000000000000000000000000000000C8, so the 1000 USDC leaves the escrow toward HyperCore's current system address instead of 0x2222...2222."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 92,
+      "title": "Same run: mint 1000 USDC into the escrow",
+      "text": "run() starts as before. N = 1000000000 base units, which is 1000 USDC at 6 decimals."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 26,
+      "title": "The escrow is credited 1000 USDC",
+      "text": "The balance that deposit will forward is sitting on VaultEscrow."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 93,
+      "title": "Call deposit for the full 1000 USDC",
+      "text": "deposit still takes the same uint64 amount and forwards the escrow's tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 57,
+      "title": "Fix: the transfer targets the token-index system address",
+      "text": "assetSystemAddr() returns 0x2000...00C8. The legacy constant 0x2222...2222 is not the recipient."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 33,
+      "title": "1000 USDC is credited to 0x2000...00C8",
+      "text": "The recipient of the transfer is the token-index system address. The legacy bridge is not credited."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol",
+      "line": 94,
+      "title": "The run reverts: the legacy bridge did not receive N",
+      "text": "balanceOf(0x2222...2222) is 0, so require(..., \"legacy did not receive N\") fails. The 1000 USDC is not sitting on the retired bridge."
+    }
+  ]
+}

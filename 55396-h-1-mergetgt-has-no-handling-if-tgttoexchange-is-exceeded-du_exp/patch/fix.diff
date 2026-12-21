@@ -1,0 +1,45 @@
+--- a/test/55396-h-1-mergetgt-has-no-handling-if-tgttoexchange-is-exceeded-du.sol
++++ b/test/55396-h-1-mergetgt-has-no-handling-if-tgttoexchange-is-exceeded-du.sol
+@@ -58,8 +58,11 @@
+ }
+ 
+ /// @notice Reduced MergeTgt: deposit TITN, accept TGT via onTokenTransfer,
+-///         quote and claim — with NO cap on total TGT deposited.
++///         quote and claim. Deposits cannot push total TGT past TGT_TO_EXCHANGE.
+ contract MergeTgt {
++    error TGTExceeded();
++    error MaxLimitExceeded();
++
+     MockERC20 public immutable tgt;
+     MockERC20 public immutable titn;
+ 
+@@ -70,6 +73,7 @@
+     mapping(address => uint256) public claimableTitnPerUser;
+     uint256 public totalTitnClaimable;
+     uint256 public totalTitnClaimed;
++    uint256 public totalTgtDeposited;
+ 
+     constructor(address _tgt, address _titn) {
+         tgt = MockERC20(_tgt);
+@@ -91,12 +95,18 @@
+         _onTokenTransfer(from, amount);
+     }
+ 
+-    /// @notice tgt transferAndCall / onTokenTransfer path (verbatim accrual).
++    /// @notice tgt transferAndCall / onTokenTransfer path. Deposits stop at TGT_TO_EXCHANGE.
+     function _onTokenTransfer(address from, uint256 amount) internal {
+-        // FIX: require(tgt.balanceOf(address(this)) + amount <= TGT_TO_EXCHANGE)
+-        uint256 titnOut = quoteTitn(amount); // @> VULN: no deposit cap vs TGT_TO_EXCHANGE
++        if (totalTgtDeposited + amount > TGT_TO_EXCHANGE) {
++            revert TGTExceeded();
++        }
++        uint256 titnOut = quoteTitn(amount);
++        if (totalTitnClaimable + titnOut > titn.balanceOf(address(this))) {
++            revert MaxLimitExceeded();
++        }
+         claimableTitnPerUser[from] += titnOut;
+         totalTitnClaimable += titnOut;
++        totalTgtDeposited += amount;
+     }
+ 
+     function quoteTitn(uint256 tgtAmount) public view returns (uint256 titnAmount) {

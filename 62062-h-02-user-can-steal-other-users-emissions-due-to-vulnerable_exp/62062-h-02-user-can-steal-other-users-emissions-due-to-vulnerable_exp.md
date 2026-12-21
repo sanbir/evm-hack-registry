@@ -71,3 +71,35 @@ Direct theft of other depositors' emissions budget; victim claims fail for lack 
 - Repo@commit: code-423n4/2025-02-blend@f23b3260763488f365ef6a95bfb139c95b0ed0f9 `blend-contracts-v2/backstop/src/emissions/claim.rs`
 
 Taxonomy: `[[direct-drain]]` · `[[lockup]]` · `severity/high` · `sector/lending`
+
+## Fix
+
+**Deposit claimed backstop shares to `from`, not a third-party `to`.** `execute_claim` now credits the minted LP shares to `from`. `from` was already checkpointed by `update_emissions(from)`, so a fresh third-party address never receives shares with a missing emission index. The `to` argument stays on this reduction's signature so existing callers keep the same selector. Storage layout is unchanged. This is the fix Blend shipped ([commit 77373e3](https://github.com/blend-capital/blend-contracts-v2/commit/77373e35f8fd91408df9a3f79d1e4443c13e8f4a)): `claim.rs` now loads and stores the user balance for `from`.
+
+```diff
+-        UserBalance storage ub = users[to];
+-        // FIX: update_emissions(to); before add_shares
+-        ub.shares += to_mint; // @> VULN: to's balance updated without update_emissions(to) — emis data not synced/initialized
++        // Protocol fix 77373e3: claimed LP is deposited to `from`, not a third-party `to`.
++        UserBalance storage ub = users[from];
++        ub.shares += to_mint;
+```
+
+**Why it stops the exploit.** The run still calls `execute_claim(userA, addressC)` after the same setup. The 100e18 minted shares are written to userA, who already has emission data. addressC still has 0 shares, so `require(userShares(addressC) == 100e18)` reverts with `addrC shares`. The second claim from addressC never runs, the exploit holds 0 BLND, and userB can still claim the fair 100e18.
+
+**Provenance.** The auditor recommended calling `update_emissions(to)` before adding shares when `from != to`. Blend instead removed the `to` recipient in commit 77373e3. This patch adopts only that deposit-to-`from` change. The rest of the emissions rewrite in that commit is left out. The `to` argument remains on the Solidity signature so the PoC's `execute_claim(from, to)` call still compiles.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol](patch/src/test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol); [test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable_patch.sol](test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claimWithoutUpdateStealsEmissions` (control, original code) | PASS: inflated claim takes 200e18; userB cannot claim |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `addrC shares`; addressC shares 0; userB claims 100e18; exploit BLND 0 |
+| `test_patched_honestClaimRestakesAndVictimCanClaim` (functionality) | PASS: userA restakes to 200e18 shares; userB claims 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Backstop. "Go to the fix" stops on the share write that now credits `from`.
+

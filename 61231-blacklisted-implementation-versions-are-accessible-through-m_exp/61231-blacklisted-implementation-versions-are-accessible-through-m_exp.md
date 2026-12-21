@@ -79,3 +79,36 @@ forge test -vv
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61231-blacklisted-implementation-versions-are-accessible-through-m.md
 - Cyfrin report: https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-07-cyfrin-suzaku-core-v2.0.md
+
+## Fix
+
+**Refuse a blacklisted version on migrate, matching create.** `Factory.migrate` now requires `!blacklisted[version]` before `setImpl`, the same check `create` already used. Storage layout and the external interface are unchanged; `checkMigrate` remains in storage but migrate no longer consults it. This is the fix Suzaku shipped ([commit d3f98b8](https://github.com/suzaku-network/suzaku-core/commit/d3f98b82653ec3fa1f6f4b26049e9508cd9cda07)).
+
+```diff
+     function migrate(Vault vault, uint64 version) external {
+-        if (checkMigrate) {
+-            require(!blacklisted[version], "blacklisted");
+-        }
+-        // @> VULN: migrate does not read blacklisted[version], so version 2 is installed.
++        require(!blacklisted[version], "blacklisted");
+         vault.setImpl(address(bad));
+     }
+```
+
+**Why it stops the exploit.** The run still calls `create(2)`, which reverts, then `migrate(vault, 2)`. Version 2 is blacklisted, so migrate now reverts with `blacklisted` before `setImpl`. `sweep` never runs, the caller receives 0 DAI, and a separately funded vault still holds 1,000e18. An honest `migrate(vault, 1)` still installs the implementation.
+
+**Provenance.** Cyfrin H-1 recommended adding the create-path blacklist check to `migrate`. Suzaku shipped that check in `VaultFactory.migrate` ([commit d3f98b8](https://github.com/suzaku-network/suzaku-core/commit/d3f98b82653ec3fa1f6f4b26049e9508cd9cda07)), reverting with `MigratableFactory__VersionBlacklisted`. This PoC uses `require(..., "blacklisted")` on `create`, so the patch applies the same require on `migrate`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol](patch/src/test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol); [test/61231-blacklisted-implementation-versions-are-accessible-through-m_patch.sol](test/61231-blacklisted-implementation-versions-are-accessible-through-m_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_blacklisted_impl_sweeps` (control, original code) | PASS: 1,000e18 swept; create and the control migrate both revert; the control vault keeps 1,000e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `blacklisted`; caller balance 0; a funded vault keeps 1,000e18 and `impl` stays unset |
+| `test_patched_migrateAllowedVersionStillWorks` (functionality) | PASS: `create(1)` and `migrate(vault, 1)` succeed; `create(2)` and `migrate(vault, 2)` revert; the vault keeps 1,000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `migrate` blacklist require that now reverts.

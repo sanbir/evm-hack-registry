@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip reward credits when a transfer's sender and recipient are the same",
+  "summary": "`transfer` now credits `rewards` only when `msg.sender != to`, matching ResolvStakingV2._update, which runs checkpoints only when `_from != _to`. A self-transfer leaves the caller's reward at its previous value instead of doubling it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xd1062547981471b821755c13cafa0f13d099705a#code",
+    "note": "Pashov C-01 recommended require(_from != _to). MixBytes recommended skipping logic when _from == _to and marked the issue fixed in resolv-im/resolv-contracts commit 2f71574 (the GitHub repo is private). The deployed ResolvStakingV2 implementation at 0xD1062547981471b821755c13CaFa0F13D099705A still transfers on a self-transfer, but _update runs the two checkpoint() calls only when `_from != address(0) && _to != address(0) && _from != _to`. This reduction's transfer() only models those reward credits, so the patch skips both credits on a self-transfer. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "patched": "patch/src/test/61872-resolv-self-transfer-rewards.sol"
+    }
+  ],
+  "test": "test/61872-resolv-self-transfer-rewards_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Self-transfer leaves rewards at 0 instead of 2; attack() completes with success false and 0 ETH profit"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61872-resolv-self-transfer-rewards.sol",
+    "line": 19,
+    "occurrence": 1,
+    "title": "Fix: the self-transfer no longer doubles rewards",
+    "text": "attack() still calls transfer(address(this), 1). The patched transfer sees msg.sender == to and skips both reward credits, so rewards(address(this)) stays 0 rather than 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "line": 18,
+      "occurrence": 1,
+      "title": "Same attack: attack() starts",
+      "text": "attack() is entered as before. The Exploit already holds the Vulnerable instance deployed in the constructor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "line": 19,
+      "occurrence": 1,
+      "title": "Fix: self-transfer skips both reward credits",
+      "text": "attack() still calls bug.transfer(address(this), 1). The patched transfer sees msg.sender == to and skips both credits, so rewards stays 0 instead of 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "line": 19,
+      "occurrence": 6,
+      "title": "rewards == 2 is false",
+      "text": "The check reads rewards(address(this)), which is 0. success stays false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "line": 18,
+      "occurrence": 2,
+      "title": "Attack completes with no doubled reward",
+      "text": "attack() returns. The doubled-reward flag was never set, and the run records 0 ETH profit."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the promptMulti cache key after each TBA load",
+  "summary": "`promptMulti` now starts `prevAgentId` at `type(uint256).max`, writes `prevAgentId = agentId` after loading a TBA, and rejects a zero TBA. Agent ID 0 is loaded on the first iteration, and a later return to an earlier ID reloads that agent's TBA instead of paying a stale account.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-virtuals-protocol",
+    "note": "Code4rena H-06 recommends initializing prevAgentId to type(uint256).max, updating prevAgentId after the TBA load, and requiring a non-zero TBA. Virtuals marked the finding informative; the C4 snapshot and a search of later Virtuals sources showed no shipped fix commit. The patch applies those cache-related checks to this PoC's AgentInference.promptMulti. The recommendation's unrelated `require(amounts[i] > 0)` is omitted. The write-up Remediation sample only assigns prevAgentId and leaves the zero initializer, which would still skip the first load when agentId is 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "patched": "patch/src/test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol"
+    }
+  ],
+  "test": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "first payment not burned",
+    "label": "Reverts with first payment not burned: 10 units go to agent 0, 20 to agent 1, 30 back to agent 0, and address(0) keeps 0"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+    "line": 12,
+    "occurrence": 1,
+    "title": "Fix: the first ID loads its TBA and records the cache key",
+    "text": "prevAgentId starts at type(uint256).max, so ID 0 enters the load branch. agentTba becomes vault0, the zero-TBA check passes, and prevAgentId is set to 0. The first 10 units go to agent 0 instead of address(0)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "line": 23,
+      "title": "Same batch: IDs 0, 1, 0",
+      "text": "run() still submits agent IDs [0, 1, 0] and amounts [10, 20, 30] to promptMulti."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "line": 10,
+      "title": "Cache starts at type(uint256).max",
+      "text": "prevAgentId is no longer 0, so the first agent ID cannot match the empty cache."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "line": 12,
+      "occurrence": 1,
+      "title": "Fix: ID 0 loads vault0 and stores the key",
+      "text": "The load branch runs, agentTba becomes vault0, and prevAgentId is written to 0. The first payment is not sent to address(0)."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "line": 12,
+      "occurrence": 9,
+      "title": "The later ID 0 reloads vault0",
+      "text": "After ID 1, prevAgentId is 1, so the last ID 0 loads vault0 again instead of reusing agent 1's TBA."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol",
+      "line": 23,
+      "occurrence": 12,
+      "title": "The burn check reverts",
+      "text": "address(0) holds 0, so require(burned==10) reverts with first payment not burned and the whole run is rolled back."
+    }
+  ]
+}

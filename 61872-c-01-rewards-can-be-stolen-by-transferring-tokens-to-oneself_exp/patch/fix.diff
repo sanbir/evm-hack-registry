@@ -1,0 +1,11 @@
+--- a/test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol
++++ b/test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol
+@@ -71,7 +71,7 @@
+     }
+ 
+     function _update(address _from, address _to, uint256 _value) internal {
+-        if (_from != address(0) && _to != address(0)) {
++        if (_from != address(0) && _to != address(0) && _from != _to) {
+             checkpoint(_from, -int256(_value));
+             checkpoint(_to, int256(_value)); // @> VULN: second checkpoint runs before balanceOf(_to) changes
+             // FIX: require(_from != _to, "self");

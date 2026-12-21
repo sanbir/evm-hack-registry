@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store utilization index and lastUpdate per vault",
+  "summary": "`rate` now reads and writes `vaultIndex[_vault]` and `vaultLastUpdate[_vault]`, the reduced form of CAP Labs keying `utilizationData` by vault and asset. A caller-supplied vault can still be queried, but it writes only its own slot, so the shared `lastIndex` stays 0 and the exploit's record check reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/100",
+    "note": "Trail of Bits recommended access control on rate() or a vault allowlist. CAP Labs instead isolated utilizationData per vault-asset pair in PR #100 (commit 6f5d058); the report's fix log records TOB-CAP-12 as resolved that way. The patch applies that isolation to this reduced adapter: the original lastIndex/lastUpdate/utilizationMultiplier slots stay in place, and two per-vault mappings are appended. rate() no longer writes the shared slots."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+      "patched": "patch/src/test/61535-unvalidated-vault-address-interest-rate.sol"
+    }
+  ],
+  "test": "test/61535-unvalidated-vault-address-interest-rate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "crafted index not recorded",
+    "label": "Reverts with crafted index not recorded: lastIndex stays 0, confirmed stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+    "line": 62,
+    "title": "Fix: lastIndex stays 0, so the record check reverts",
+    "text": "rate() wrote the crafted 1,000,000 ether index into vaultIndex[malicious], not into the shared lastIndex. require(adapter.lastIndex() == 1_000_000 ether) fails with crafted index not recorded, and confirmed is never set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+      "line": 59,
+      "title": "Same attack: run() is called",
+      "text": "The exploit starts exactly as before and asks the adapter for a rate using the malicious vault."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+      "line": 60,
+      "title": "rate() is called with the unvalidated vault",
+      "text": "adapter.rate(malicious, 0xCAFE) still accepts the caller-supplied vault. The adapter stores the returned index in that vault's own slot."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+      "line": 61,
+      "title": "The quoted rate is still inflated",
+      "text": "observedRate is still above 1e18, because rate() still reads the malicious vault. That quote is not written into the shared lastIndex."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-interest-rate.sol",
+      "line": 62,
+      "title": "Fix: the record check reverts",
+      "text": "run() requires lastIndex to equal 1,000,000 ether. It is still 0, so the call reverts with crafted index not recorded and confirmed stays false."
+    }
+  ]
+}

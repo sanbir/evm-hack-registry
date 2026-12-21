@@ -1,0 +1,15 @@
+--- a/test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol
++++ b/test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol
+@@ -18,9 +18,9 @@
+ 
+     function run() external payable {
+         entered = msg.value;
+-        // @> VULN: msg.value / 1e18 drops the fractional REEF
+-        wholeReef = msg.value / 1e18;
+-        payout = wholeReef * 1e18;
++        // FIX: record and pay msg.value; do not divide by 1e18
++        wholeReef = msg.value;
++        payout = wholeReef;
+         stuck = entered - payout;
+         (bool ok,) = payable(SELLER).call{value: payout}("");
+         require(ok, "pay seller");

@@ -1,0 +1,26 @@
+--- a/test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol
++++ b/test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol
+@@ -116,16 +116,17 @@
+         totalValue += value;
+     }
+ 
+-    /// @dev Mirrors ValueFacet.addValue — deposit exact realNeeded, credit full value.
++    /// @dev Mirrors ValueFacet.addValue — deposit exact realNeeded, credit only minted shares.
+     function addValue(address recipient, uint256 value) external {
+         uint256 realNeeded = value;
+         token.transferFrom(msg.sender, address(this), realNeeded);
+         token.approve(address(vault), realNeeded);
+-        // Deposit exact amount; fee vault mints fewer shares. // @> VULN
+-        vault.deposit(realNeeded, address(this)); // @> VULN: no fee coverage; full value credited
+-        // FIX: pull extra tokens to cover fee, OR credit only net shares
+-        valueOf[recipient] += value;
+-        totalValue += value;
++        uint256 sharesBefore = vault.balanceOf(address(this));
++        vault.deposit(realNeeded, address(this));
++        // Credit only the shares the vault minted, so a deposit fee is not socialized.
++        uint256 minted = vault.balanceOf(address(this)) - sharesBefore;
++        valueOf[recipient] += minted;
++        totalValue += minted;
+     }
+ 
+     function removeValue(uint256 value) external {

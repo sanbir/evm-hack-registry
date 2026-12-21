@@ -47,6 +47,41 @@ weth.transfer(address(pool), poolFee); // @> VULN: the vault prices shares off t
 
 The launch fee that was meant to stay in the pool as yield is withdrawn by the dominant staker in the same transaction. Here that amount is 89.1 of the 90 pool fee.
 
+## Fix
+
+**Refuse a LiquidityPool withdraw in the same block as the deposit.** `deposit` records `lastDepositBlock[msg.sender]`, and `withdraw` requires a later block. The mapping is appended after the existing state; the original variables, the `deployLiquidity` transfer, and the external interface stay as they were.
+
+```diff
+     bool public pricesFromBalance;
++    mapping(address => uint256) public lastDepositBlock;
+ ...
+         accounted += amt;
++        lastDepositBlock[msg.sender] = block.number;
+         lastAssets = weth.balanceOf(address(this));
+ ...
+     function withdraw(uint256 shareAmt) external returns (uint256 assets) {
++        require(block.number > lastDepositBlock[msg.sender], "same block");
+         uint256 supply = totalShares;
+```
+
+**Why it stops the exploit.** The attack deposits 99, launches so the 90 fee lands in the pool, and withdraws in the same call. On the patched pool that withdraw hits `require(block.number > lastDepositBlock[msg.sender])` and reverts with `same block`. `run()` rolls back and the attacker keeps 0 of the fee. Replaying the same steps against a live patched pool, the withdraw reverts and the pool still holds the 100 of deposits plus the 90 fee (190). A staker who deposited in an earlier block can still withdraw.
+
+**Provenance.** Hexens recommended this for [RUSH1-7](https://hexens.io/audit-reports/rush-trading-token-deployment-liquidity-bootstrapping-jan-2025): "Flash loan staking should be protected against by not allowing users to deposit and withdraw in the same block." Rush acknowledged the finding and did not ship a code change. `LiquidityPool.sol` is the same at the audited commit `60504a66` and at the report's fix commit `2ba660b1`, and current `main` still has no same-block lock; the client relied on RushRouterAlpha signatures. The patch applies the recommendation to this PoC's pool.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol](patch/src/test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol); [test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake_patch.sol](test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_staker_takes_89_1_of_the_fee` (control, original code) | PASS: attacker receives 89.1, withdrawal is 188.1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `same block`; pool keeps 190, attacker keeps 0 of the fee |
+| `test_patched_depositThenNextBlockWithdrawWorks` (functionality) | PASS: next-block withdraw returns the 50 stake; launch still sends 10 to the pair and 90 to the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the `withdraw` check that now reverts with `same block`.
+
 ## How to reproduce
 
 ```bash

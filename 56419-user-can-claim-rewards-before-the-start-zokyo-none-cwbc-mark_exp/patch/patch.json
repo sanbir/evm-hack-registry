@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject claimReward while rewardGenerationStartTime is still 0",
+  "summary": "`claimReward` now requires `rewardGenerationStartTime != 0` before the timestamp comparison. A holder can no longer mint ARK while rewards have never been started, because `block.timestamp >= 0` is no longer enough.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-02-27-CWBC.md",
+    "note": "Zokyo's finding says rewardGenerationStartTime is not checked against 0, so the timestamp condition is always true, and recommends adding the necessary conditions. No protocol fix commit was found. The patch adds require(rewardGenerationStartTime != 0, \"not started\") in claimReward, the same check the PoC's ArkoudaFixed control already uses. startRewardGeneration already sets the start once. Layout and the rest of claimReward are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+      "patched": "patch/src/test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol"
+    }
+  ],
+  "test": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not started",
+    "label": "Reverts with not started: rewardGenerationStartTime is still 0, so 0 ARK is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+    "line": 45,
+    "title": "Fix: claimReward reverts because rewards were never started",
+    "text": "claimReward now requires rewardGenerationStartTime != 0. The start time is still 0, so the call reverts with not started. The timestamp comparison is never reached, lastReward stays 0, and no ARK is minted."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+      "line": 32,
+      "title": "The NFT id is free",
+      "text": "mintNft requires ownerOf[id] == 0, then the holder and acquisition time 1 are stored. startRewardGeneration has still never been called."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+      "line": 43,
+      "title": "Only the holder reaches the claim",
+      "text": "claimReward checks ownerOf. The caller holds token 1, so the holder check passes as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+      "line": 44,
+      "title": "The claim attempt is counted",
+      "text": "holdersChecked increments. rewardGenerationStartTime is still 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol",
+      "line": 45,
+      "title": "Fix: the unset start is rejected",
+      "text": "require(rewardGenerationStartTime != 0) fails with not started. The timestamp gate is never entered, 0 ARK is minted, and the whole run is rolled back."
+    }
+  ]
+}

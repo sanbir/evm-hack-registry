@@ -75,6 +75,49 @@ The front-runner receives 1000 tokens. The victim's balance goes from 1000 to 0.
 
 Use `permitWitnessTransferFrom` and require the proxy to check that the witness contains the target and the recipient before forwarding the call. Do not accept a bare `permit` signature inside a plugin.
 
+## Fix
+
+**Bind the recipient in the Permit2 witness.** `take` now calls `_permitWitnessTransfer`, which calls `permitWitness` with the recipient, so the signature has to cover that address. No state variable is added or reordered, and `take(address,bytes)` is unchanged. `takeBound` is left as it was.
+
+```diff
+     function take(address recipient, bytes calldata signature) external {
++        // The signature must bind the recipient. A PermitSingle that omits it does not recover the victim.
++        _permitWitnessTransfer(recipient, signature);
++    }
++
++    function _permitWitnessTransfer(address recipient, bytes calldata signature) internal {
+         Permit2.PermitSingle memory permitSingle = Permit2.PermitSingle({
+             token: address(token),
+             amount: uint160(AMOUNT),
+             expiration: type(uint48).max,
+             nonce: 0,
+             spender: address(this)
+         });
+-        // @> VULN: the signature names the proxy, the token, and the amount, not the recipient.
+-        permit2.permit(victim, permitSingle, DEADLINE, signature);
++        permit2.permitWitness(victim, permitSingle, DEADLINE, recipient, signature);
+         permit2.transferFrom(victim, recipient, uint160(AMOUNT), address(token));
+     }
+```
+
+**Why it stops the exploit.** The attack signature is a PermitSingle over the proxy, the token, and 1000. `permitWitness` hashes the front-runner as the recipient. `ecrecover` does not return the victim, so Permit2 reverts `WitnessMismatch` before `transferFrom`. The patched playground run reverts with profit 0. In Foundry the victim is funded with 1000 before `run()`; after the revert they still hold 1000 and the caller holds 0. A witness signature that names `0x0000000000000000000000000000000000000B0B` pays that address 1000. The same signature used for the caller reverts, and the signer keeps the 1000.
+
+**Provenance.** Cantina finding 3.2.3 (Zach Obront, July 2023) recommends `permitWitnessTransferFrom`, with the witness covering at least the target and the function, and ideally the parameters ([report](https://cdn.cantina.xyz/reports/cantina_sablier_jul2023.pdf)). Sablier acknowledged the finding and said they would document the danger of Permit2 signatures in plugins. Cantina marked it Acknowledged. `v2-periphery` did not add `executeWithPermit2` or a witness permit. This model's `permitWitness` binds the recipient, which is the parameter the caller chooses, and `take` now uses that check.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol](patch/src/test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol). [test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning_patch.sol](test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning_patch.sol) runs the same `Exploit` against it. The original test file is the control.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_frontrun_permit_pulls_1000` (control, original code) | PASS: caller receives 1000, victim ends at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `WitnessMismatch`; the pre-funded victim keeps 1000; caller balance stays 0 |
+| `test_patched_signedRecipientIsPaid` (witness signature) | PASS: signature for `0x0000000000000000000000000000000000000B0B` pays that address 1000; the same signature for the caller reverts and the signer keeps 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed plugin. "Go to the fix" stops on `_permitWitnessTransfer(recipient, signature)` in `take`. The replay reverts with `WitnessMismatch` and profit 0.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.md

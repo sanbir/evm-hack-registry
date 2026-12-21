@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count an infinite lock's deposit as vote bias",
+  "summary": "`vote` now treats `lockEnd == type(uint256).max` as an infinite lock and sets `newBias` to `lockedAmount * userWeight / 10000`. The stored vote bias is subtracted on a later vote, so a slope of 0 no longer writes a gauge weight of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yield-basis/yb-core/commit/f46a125604c6f16d3522ddd4a40969dbfd3ff8e6",
+    "note": "Yield Basis first counted infinite locks in GaugeController in f46a125: when lock_end is max, new_bias comes from the VotingEscrow point bias and is stored on VotedSlope so a later vote can subtract it. a97447e0 then scaled that bias by user weight / 10000. MixBytes listed the finding as fixed in 4378752a, which did not change GaugeController. This patch applies the current vote_for_gauge_weights formula. The PoC escrow has no get_last_user_point; for an infinite lock that point's bias equals the deposit, so the patch reads lockedAmount."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "patched": "patch/src/test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol"
+    }
+  ],
+  "test": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "infinite vote ignored",
+    "label": "Reverts with infinite vote ignored: Alice's 9900 lock writes bias 9900, so the PoC's require(biasA == 0) fails and the 10000 pot is not paid out"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+    "line": 102,
+    "title": "Fix: infinite vote bias is the locked amount",
+    "text": "Alice's lock ends at type(uint256).max, so vote no longer multiplies slope 0 by dt. newBias is lockedAmount * 10000 / 10000 = 9900 ether, and gauge A records that weight."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 147,
+      "title": "Alice locks 9900 forever",
+      "text": "The escrow stores amount 9900, slope 0, and end type(uint256).max, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 148,
+      "title": "Bob locks 100 for 100 seconds",
+      "text": "His slope times the duration is still 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 149,
+      "title": "Alice votes 100 percent for gauge A",
+      "text": "The patched controller sees an infinite lock end and does not rebuild bias from the slope."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 102,
+      "title": "Fix: new bias is the 9900 deposit",
+      "text": "lockedAmount * 10000 / 10000 writes 9900 ether of bias to gauge A."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 150,
+      "title": "Bob votes 100 percent for gauge B",
+      "text": "His finite lock still writes bias 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 151,
+      "title": "Read gauge A bias",
+      "text": "biasA is 9900 ether, not 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol",
+      "line": 157,
+      "title": "run reverts: infinite vote was counted",
+      "text": "Alice is paid 9900 of the pot, then require(biasA == 0) fails with infinite vote ignored. The whole run rolls back."
+    }
+  ]
+}

@@ -99,3 +99,36 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.md
 - Shieldify report: https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md
 - Reviewed source: https://github.com/etherspot/etherspot-modular-accounts/blob/d4774db9f544cc6f69000c55e97627f93fe7242b/src/modules/validators/ResourceLockValidator.sol
+
+## Fix
+
+**Reject a ResourceLock batch whose execution list is not length 1.** `_getResourceLock` now reverts with `RLV_InvalidBatchLength` unless the decoded batch has exactly one execution. Storage layout and the external interface stay the same; the only additions are the new error and that check. This is the batch-length check Etherspot shipped ([commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+     error RLV_InvalidCallType();
++    error RLV_InvalidBatchLength(uint256 batchLength);
+...
+                 for (uint256 i; i < batchExecs.length; ++i) {
++                    if (batchExecs.length != 1) {
++                        revert RLV_InvalidBatchLength(batchExecs.length);
++                    }
+                     if (bytes4(batchExecs[i].callData[:4]) == ENABLE_SELECTOR) {
+```
+
+**Why it stops the exploit.** The attack batch still contains `enableSessionKey` plus `USDC.transfer(attacker, 1,000e6)`. `_getResourceLock` now sees `batchExecs.length == 2` and reverts with `RLV_InvalidBatchLength(2)` before the lock is parsed. `handleOp` never executes the transfer, the attacker balance stays 0, the wallet keeps 1,000 USDC, and `executions` stays 0. The patched playground run records profit 0.
+
+**Provenance.** Shieldify C-08 recommended requiring batch length exactly 1, checking target and value, and checking the single-call selector. Etherspot shipped those checks in commit bbbbf946, including `if (batchExecs.length != 1) revert RLV_InvalidBatchLength(batchExecs.length)`. This PoC models the batch-length drain, so the patch applies that shipped length check. The target, value, and single-call selector checks need a `CredibleAccountModule` address this reduction does not have; the honest length-1 path still targets `SessionTarget`. `ResourceLockValidatorFixed` is unchanged as the original control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol](patch/src/test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol); [test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la_patch.sol](test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_batch_drains_1000_usdc` (control, original code) | PASS: attacker receives 1,000 USDC; wallet balance 0; `executions` is 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `RLV_InvalidBatchLength(2)`; attacker balance 0; wallet keeps 1,000 USDC; `executions` is 0 |
+| `test_patched_lengthOneEnableStillWorks` (honest flow) | PASS: a length-1 `enableSessionKey` batch is accepted, wallet keeps 1,000 USDC, `executions` is 1; a wrong signature is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed validator. "Go to the fix" stops on the batch-length check that now reverts `RLV_InvalidBatchLength(2)`.

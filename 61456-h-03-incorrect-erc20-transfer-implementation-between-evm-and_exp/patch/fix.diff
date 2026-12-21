@@ -1,0 +1,26 @@
+--- a/test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol
++++ b/test/61456-h-03-incorrect-erc20-transfer-implementation-between-evm-and.sol
+@@ -40,14 +40,21 @@
+     address public constant HYPERLIQUID_SPOT_BRIDGE = 0x2222222222222222222222222222222222222222;
+ 
+     Token public token;
++    uint64 public constant TOKEN_INDEX = 200;
+ 
+     constructor(Token token_) {
+         token = token_;
+     }
+ 
++    /// @notice System address for this token: first byte 0x20, index in the low bytes.
++    function assetSystemAddr() public pure returns (address) {
++        uint160 base = uint160(0x2000000000000000000000000000000000000000);
++        return address(base | uint160(TOKEN_INDEX));
++    }
++
+     function deposit(uint64 amount) external {
+-        // @> VULN: legacy bridge, not the token-index system address 0x2000...00c8
+-        token.transfer(HYPERLIQUID_SPOT_BRIDGE, amount);
++        // FIX: send to the token-index system address, not the legacy 0x2222 bridge
++        token.transfer(assetSystemAddr(), amount);
+     }
+ }
+ 

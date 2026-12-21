@@ -73,3 +73,36 @@ cd 61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **one redeem request of 1000 USDC withdrawn twice against the never-cleared request, draining the shared Escrow so an honest depositor's reserved 1000 USDC withdrawal reverts (funds frozen)**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Bind the redeem request as storage so withdraw decrements persist.** `_beforeWithdraw` now loads `RedeemRequest storage request` instead of a memory copy, so `request.assets -= …` and `request.shares -= …` write `$.redeemRequests[msg.sender]`. Storage layout and the external interface stay the same. This is the fix Blueberry shipped ([commit a50d636](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/a50d636a05d23e98b36e1e83b5b289e7e2c9877d)).
+
+```diff
+     function _beforeWithdraw(uint256 assets_, uint256 shares_) internal {
+         V1Storage storage $ = _getV1Storage();
+-        RedeemRequest memory request = $.redeemRequests[msg.sender]; // @> VULN: request loaded into MEMORY; the decrements below are never written back to $.redeemRequests[msg.sender]
++        RedeemRequest storage request = $.redeemRequests[msg.sender]; // FIX: decrements persist in $.redeemRequests[msg.sender]
+         require(request.assets >= assets_, Errors.WITHDRAW_TOO_LARGE());
+         require(request.shares >= shares_, Errors.WITHDRAW_TOO_LARGE());
+         request.assets -= uint64(assets_);
+```
+
+**Why it stops the exploit.** The first `withdraw(1000, 1000)` still pays the reserved 1000 USDC, and the stored request is now zero. The second `withdraw(1000, 1000)` then fails `require(request.assets >= assets_)` and reverts `WITHDRAW_TOO_LARGE`. `run()` reverts, profit is 0, and the shared Escrow is not drained, so the honest depositor's reserved 1000 USDC can still be paid.
+
+**Provenance.** Pashov H-04 recommended writing the memory copy back with `$.redeemRequests[msg.sender] = request`. Blueberry instead changed `RedeemRequest memory request` to `RedeemRequest storage request` in commit a50d636. A later commit deducted the request from `owner` rather than `msg.sender` (H-05); this PoC's `withdraw` is always called by the request owner, so the patch applies only the memory-to-storage change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol](patch/src/test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol); [test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi_patch.sol](test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_staleRedeemRequest_blocksOtherWithdrawals` (control, original code) | PASS: stored `request.assets` stays 1000000000 after a full redeem; attacker withdraws 2000000000; 1000000000 recorded at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `WITHDRAW_TOO_LARGE`; after a replay the first withdraw clears the request, the second withdraw reverts, and the honest depositor receives 1000000000 |
+| `test_patched_redeemClearsRequestAndPaysOut` (honest flow) | PASS: a partial withdraw decrements the stored request, a full redeem clears it, leftover shares can be transferred, and a second depositor can still redeem 1000000000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the storage bind in `_beforeWithdraw`.
+

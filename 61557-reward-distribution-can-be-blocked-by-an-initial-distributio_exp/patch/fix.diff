@@ -1,0 +1,11 @@
+--- a/test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol
++++ b/test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol
+@@ -80,7 +80,7 @@
+     }
+ 
+     function depositRewards(uint256 amount, uint256 duration) external {
+-        require(duration >= 1 weeks, "duration");
++        require(duration >= 1 weeks && duration <= 4 weeks, "duration");
+         reward.transferFrom(msg.sender, address(this), amount);
+         uint32 endTimestampCache = rewardData.endTimestamp;
+         if (endTimestampCache < nowTs) {

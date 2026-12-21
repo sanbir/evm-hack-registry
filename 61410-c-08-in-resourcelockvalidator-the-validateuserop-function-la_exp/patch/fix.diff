@@ -1,0 +1,20 @@
+--- a/test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol
++++ b/test/61410-c-08-in-resourcelockvalidator-the-validateuserop-function-la.sol
+@@ -121,6 +121,7 @@
+     error RLV_ResourceLockHashNotInProof();
+     error RLV_InvalidSelector();
+     error RLV_InvalidCallType();
++    error RLV_InvalidBatchLength(uint256 batchLength);
+ 
+     struct ValidatorStorage {
+         address owner;
+@@ -160,6 +161,9 @@
+                 // @> VULN: batch length is not required to be 1; the first enableSessionKey wins
+                 Execution[] calldata batchExecs = ExecutionLib.decodeBatch(callData[100:]);
+                 for (uint256 i; i < batchExecs.length; ++i) {
++                    if (batchExecs.length != 1) {
++                        revert RLV_InvalidBatchLength(batchExecs.length);
++                    }
+                     if (bytes4(batchExecs[i].callData[:4]) == ENABLE_SELECTOR) {
+                         return _lockFromEnable(batchExecs[i].callData);
+                     }

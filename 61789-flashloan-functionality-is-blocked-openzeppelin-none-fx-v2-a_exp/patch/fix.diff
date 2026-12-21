@@ -1,0 +1,21 @@
+--- a/test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol
++++ b/test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol
+@@ -87,16 +87,16 @@
+     }
+ 
+     function flashLoan(address receiver, uint256 amount, bytes calldata data) external returns (bool) {
+-        uint256 prevBalance = token.balanceOf(address(this));
+         uint256 fee = flashFee(address(token), amount);
+         require(token.transfer(receiver, amount), "send");
++        uint256 prevBalance = token.balanceOf(address(this));
+         require(
+             Borrower(receiver).onFlashLoan(msg.sender, address(token), amount, fee, data)
+                 == Borrower(receiver).CALLBACK(),
+             "callback"
+         );
+         uint256 returnedAmount = token.balanceOf(address(this)) - prevBalance;
+-        // @> VULN: returnedAmount is only the fee, so amount + fee never fits
++        // FIX: prevBalance is sampled after the principal leaves, so returnedAmount is principal + fee
+         if (returnedAmount < amount + fee) {
+             revert("ErrorInsufficientFlashLoanReturn");
+         }

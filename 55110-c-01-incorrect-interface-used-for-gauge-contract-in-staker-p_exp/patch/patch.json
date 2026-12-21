@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call getReward with the account and the recipient",
+  "summary": "`IGauge.getReward` now takes `(account, recipient)`, and `_fetchRewards` calls `gauge.getReward(address(this), address(this))`. The reward vault's selector matches, so `withdraw` transfers the recorded stake instead of reverting.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov C-01 recommends gauge.getReward(address(this), address(this)). The report names fixes-review commit ce3f41d9d96211fdcd6fb4a68510fa8195c90637 on roots-fi/roots-core; that repository returns 404 and the finding has no separate resolution note, so the patch follows the recommendation. IGauge is given the two-argument signature the call needs in order to compile. Storage layout and Staker's external functions are unchanged. In this reduction the reward is the same collateral token: the 5 reward is credited to the staker and withdraw sends only locked (the 5 stake) to the user."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "patched": "patch/src/test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol"
+    }
+  ],
+  "test": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw should revert",
+    "label": "Reverts with withdraw should revert: the two-argument getReward succeeds, so the run's check that withdraw failed rolls the call back and the staker holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+    "line": 65,
+    "title": "Fix: getReward is called with account and recipient",
+    "text": "gauge.getReward(address(this), address(this)) uses the selector RewardVault implements. The vault transfers its 5 collateral to the staker and the call returns, so withdraw continues and sends the recorded 5 stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 100,
+      "title": "5 collateral is placed in the staker",
+      "text": "run() mints 5 collateral to the staker and 5 to the reward vault, the same funding as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 102,
+      "title": "The stake is recorded",
+      "text": "deposit is called with 5. The tokens are already in the staker."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 60,
+      "title": "locked becomes 5",
+      "text": "locked increases by 5. withdraw can send that amount once the reward call returns."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 103,
+      "title": "withdraw is attempted",
+      "text": "withdraw calls _fetchRewards before it transfers the stake, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 65,
+      "title": "Fix: getReward is called with account and recipient",
+      "text": "gauge.getReward(address(this), address(this)) matches RewardVault. The vault sends its 5 collateral to the staker and the call returns."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55110-c-01-incorrect-interface-used-for-gauge-contract-in-staker-p.sol",
+      "line": 110,
+      "title": "The run rejects a successful withdraw",
+      "text": "withdraw returned, so withdrew is true. require(withdrew == false) reverts with withdraw should revert. The mint, the reward transfer and the stake transfer roll back, and the staker holds 0."
+    }
+  ]
+}

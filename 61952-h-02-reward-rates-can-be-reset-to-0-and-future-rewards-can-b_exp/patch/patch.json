@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return early when the gauge has no votes for the period",
+  "summary": "`Voter._distribute` now returns when `ps.gaugeTotalVotes[_gauge] == 0`. A past-period `distribute` for a gauge that had no votes no longer calls `notifyRewardAmount(0)`, so the Algebra eternal-farming reward rate stays at the value the current-period distribution set.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md",
+    "note": "Pashov Audit Group (H-02) recommends returning early when the gauge has no votes for the period, so a stale distribute cannot claim Algebra pool fees twice or reset the virtual pool's reward rate to 0. The report marks the finding Resolved and names fixes-review commit e9a0af4bf8d92ef7a0c5f61db8934e94adef9fe0 in Kittenswap/contracts-v2, but that repository is not public (GitHub 404) and the live HyperEVM Voter implementation 0x957685ab613965edb7e4964e7698f192370e1284 is unverified, so the shipped code could not be checked. The patch adopts the recommendation as a one-line early return in this PoC's _distribute. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "patched": "patch/src/test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol"
+    }
+  ],
+  "test": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward rate was not reset to 0",
+    "label": "Reverts with reward rate was not reset to 0: the period-6 rate stays positive, so the run's check that the rate was zeroed fails and the 1000e18 is not stranded"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+    "line": 309,
+    "occurrence": 3,
+    "title": "Fix: _distribute returns when the gauge has no votes",
+    "text": "Period 4 is a valid past period with global votes, but this gauge had gaugeTotalVotes == 0. The new check returns before emissions is computed, so notifyRewardAmount(0) is never called and the eternal-farming reward rate is left alone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "line": 386,
+      "title": "Same run: period 6 is distributed as before",
+      "text": "run() starts exactly as before. The gauge has votes in period 6, so the new check does not fire and the legitimate distribution funds the pool."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "line": 311,
+      "title": "Period 6 still computes a positive emissions share",
+      "text": "gaugeTotalVotes is 100, so emissions is 1000e18. The Voter still approves the gauge and notifyRewardAmount funds the virtual pool and sets a positive reward rate."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "line": 396,
+      "title": "The attack still calls distribute(4, gauge)",
+      "text": "The attacker supplies past period 4, in which this gauge had no votes, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "line": 309,
+      "occurrence": 3,
+      "title": "Fix: the zero-vote period returns immediately",
+      "text": "gaugeTotalVotes[gauge] is 0 for period 4, so _distribute returns. The Algebra gauge is not notified with 0 and the reward rate set for period 6 is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol",
+      "line": 403,
+      "title": "The run's check that the rate was zeroed fails",
+      "text": "rateAfterAttack is still the positive period-6 rate, so require(rateAfterAttack == 0) reverts with reward rate was not reset to 0. The whole run is rolled back and the sink holds 0."
+    }
+  ]
+}

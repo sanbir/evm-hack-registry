@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve uncompounded fees for shares already outstanding",
+  "summary": "Shares minted while uncompoundable fees sit on Burve are marked excluded. Only the snapshotted idle amounts are reserved when they later compound, so a JIT depositor redeeming after range re-entry gets principal only and later fees still go to current shares.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2025-04-burve-judging/issues/288",
+    "note": "Sherlock H-5 / issue 288 was Sponsor Confirmed and Won't Fix. The finding's mitigation is operational: add a small weighted big range so some Burve range stays in-range. That does not close this PoC: with only one-sided token1 on the contract, collectAndCalcCompound still min-gates to ~0 even if a second range is in-range. Issue 318 suggested tracking uncompounded fees in a reserve. The patch appends that reserve accounting: newly minted shares are excluded from the delayed compound of fees that were already idle."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "patched": "patch/src/test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol"
+    }
+  ],
+  "test": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no fee capture",
+    "label": "Reverts with no fee capture: the JIT withdraw pays principal only and the sink receives 0 token1"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+    "line": 4135,
+    "title": "Fix: excluded shares redeem principal, not reserved fees",
+    "text": "burn prices the withdrawal off principalLiq = totalNominalLiq - reservedNominalLiq. The JIT shares are excluded, so they do not receive the delayed compound of the 100 token1 fees."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 5093,
+      "title": "Same attack: JIT deposit while out of range",
+      "text": "run() still mints 40,000 nominal liquidity while the range is below the pool tick. The deposit-time compound is still gated, so the 100 token1 fees stay idle."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 3999,
+      "title": "Idle fees open exclusion for the new shares",
+      "text": "After compoundV3Ranges returns, token1 still sits on Burve and cannot compound, so feeExclusionOpen is set and the shares minted next are marked excluded."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 5105,
+      "title": "Price is pushed back through the range",
+      "text": "The attacker still moves the pool price above the range so both tokens can be used to compound."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 5109,
+      "title": "Attacker burns the JIT shares",
+      "text": "burn still compounds first, then redeems the shares minted a moment earlier."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 4550,
+      "title": "Fix: delayed compound is reserved",
+      "text": "The withdraw-time compound adds the fee liquidity to totalNominalLiq and, because excluded shares exist, records the snapshotted idle amount in reservedNominalLiq."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 4135,
+      "title": "Fix: excluded burn uses principal only",
+      "text": "principalLiq subtracts reservedNominalLiq, so the excluded JIT shares redeem their deposit rather than a slice of the 100 token1 fees."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 5112,
+      "title": "The fee-capture check reverts",
+      "text": "run() requires token1 withdrawn > fair principal. That check fails with no fee capture, the transfer to the sink never happens, and profit stays 0."
+    }
+  ]
+}

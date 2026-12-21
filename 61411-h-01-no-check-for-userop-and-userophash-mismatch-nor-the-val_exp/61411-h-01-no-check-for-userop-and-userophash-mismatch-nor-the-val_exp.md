@@ -120,3 +120,42 @@ High impact loss-of-liveness / funds-stuck for affected accounts.
 - [AuditVault finding #61411](https://github.com/Auditware/AuditVault/blob/main/findings/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.md)
 - [Shieldify — Etherspot CredibleAccountModule Security Review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md)
 - Vulnerable source: [etherspot/etherspot-modular-accounts@d4774db](https://github.com/etherspot/etherspot-modular-accounts/blob/d4774db9f544cc6f69000c55e97627f93fe7242b/src/modules/validators/CredibleAccountModule.sol#L272-L273)
+
+## Fix
+
+**Require validateUserOp's caller to be userOp.sender.** `validateUserOp` now reverts with `CredibleAccountModule_InvalidCaller` unless `msg.sender` is `userOp.sender`. Storage layout and the rest of the module interface are unchanged. This is the fix Etherspot shipped ([commit bbbbf94](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
++    error CredibleAccountModule_InvalidCaller();
++
+     event SessionClaimed(address sessionKey, address by);
+     {
++        // Etherspot shipped: reject a caller that is not the account named in userOp.
++        if (msg.sender != userOp.sender) {
++            revert CredibleAccountModule_InvalidCaller();
++        }
+         if (userOp.signature.length < 65) return VALIDATION_FAILED;
+         ...
+-        // Missing: require(userOp.sender == msg.sender) and userOpHash == hash(userOp)
+-        // FIX: require(userOp.sender == msg.sender, "sender");
+-        //      require(userOpHash == getUserOpHash(userOp), "hash mismatch");
+```
+
+**Why it stops the exploit.** The attack calls `validateUserOp` on the module directly, so `msg.sender` is the exploit and `userOp.sender` is the victim account. That pair fails the new check, `validateUserOp` reverts with `CredibleAccountModule_InvalidCaller`, and `run()` reverts with `"validateUserOp should succeed for attacker"`. The session is never claimed. On a fresh setup the account can still call `executeUserOp` and release the 1000 locked tokens. The patched playground run reverts with profit 0.
+
+**Provenance.** Shieldify recommended requiring `op.sender == msg.sender`, and optionally reconstructing the EIP-4337 hash from `userOp`. Etherspot shipped the sender check as `CredibleAccountModule_InvalidCaller` and did not add hash reconstruction in that commit or in the later fixes-review commit `a233fcf`. The patch applies that shipped sender check. The same commit's `ModuleNotInstalled` check and signature-length tightening address other findings and are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol](patch/src/test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol); [test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val_patch.sol](test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker claims the session; victim `executeUserOp` reverts; 1000 tokens stay locked |
+| `test_legitimateClaim_byAccount` (control, original code) | PASS: the account executes the session and releases the 1000 locked tokens |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"validateUserOp should succeed for attacker"`; session not claimed |
+| `test_patched_accountCanValidateAndRelease` (honest path) | PASS: a direct caller is rejected; the account can `validateUserOp`; after a rejected direct call the account still releases the 1000 locked tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `msg.sender` / `userOp.sender` check that now reverts.

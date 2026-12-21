@@ -79,3 +79,59 @@ cd 61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a legitimate period-6 distribution funds the pool with 1000e18 KITTEN and a positive reward rate, then `distribute(4, gauge)` for a zero-vote past period resets the rate to 0 and strands the full 1000e18 from its voters**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Return early when the gauge has no votes for the period.** `_distribute` now returns as soon as
+`ps.gaugeTotalVotes[_gauge] == 0`, before it computes emissions, claims Algebra pool fees, or
+calls `notifyRewardAmount`. Nothing else changes: the storage layout, the external interface, and
+the rest of the distribution path are as before.
+
+```diff
+         PeriodState storage ps = periodState[_period];
+         IVoter.Emissions storage es = ps.gaugeEmissions[_gauge];
+ 
++        // FIX: a gauge with no votes for this period has nothing to distribute.
++        // Returning here skips notifyRewardAmount(0), which would reset the
++        // Algebra eternal-farming reward rate, and skips the Algebra fee claim.
++        if (ps.gaugeTotalVotes[_gauge] == 0) return;
++
+         uint256 emissions = (ps.totalEmissions * ps.gaugeTotalVotes[_gauge]) / // @> VULN: a valid past `_period` in which this gauge had no votes gives gaugeTotalVotes==0 -> emissions==0 with NO early return; the 0 is forwarded to notifyRewardAmount(0), resetting the gauge's eternal-farming reward rate to 0
+             ps.globalTotalVotes;
+```
+
+**Why it stops the exploit.** The attack is `distribute(4, gauge)` after a legitimate period-6
+distribution has funded the pool with 1000e18 KITTEN and set `rewardRate0` to 1653441887304707
+per second. Period 4 is a valid past period, but this gauge had no votes then, so the new check
+returns and the gauge is never notified with 0. The run's check that the rate was reset
+(`require(rateAfterAttack == 0)`) reverts with `reward rate was not reset to 0`, and the whole
+run is rolled back. Replaying the same two distributes on the patched Voter, the period-6 rate
+stays 1653441887304707 and the pool still holds 1000e18.
+
+**Provenance.** Pashov Audit Group's recommendation for H-02: when distributing to gauges, if the
+gauge has no votes for the period, return early so a stale distribute cannot claim Algebra pool
+fees twice or reset the virtual pool's reward rate to 0
+([KittenSwap security review, 31 Jul 2025](https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md)).
+The report marks the finding Resolved and names fixes-review commit
+`e9a0af4bf8d92ef7a0c5f61db8934e94adef9fe0` in `Kittenswap/contracts-v2`, but that repository is
+not public, and the live HyperEVM Voter implementation is unverified, so the shipped code could
+not be checked. The patch adopts the recommendation as that early return.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol](patch/src/test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol);
+[test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b_patch.sol](test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pastPeriodDistribution_resetsRewardRate` (control, original code) | PASS: period-6 rate 1653441887304707, attack resets it to 0, 1000e18 stranded |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reward rate was not reset to 0`; the same two distributes leave the rate at 1653441887304707 and the reserve at 1000e18 |
+| `test_patched_distributionWithVotesStillPaysGauge` (functionality) | PASS: period 6 still funds 1000e18 at a positive rate; a later past period in which the gauge had votes still pays another 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Voter. "Go to the fix" stops on the early return that fires when
+`distribute(4, gauge)` finds zero votes for that period.

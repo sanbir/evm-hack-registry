@@ -1,0 +1,15 @@
+--- a/test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol
++++ b/test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol
+@@ -182,8 +182,10 @@
+ 
+         IERC20(assetToken).transferFrom(sender, address(this), amount); // real: SafeERC20.safeTransferFrom (reduced)
+         _mint(receiver, amount);
+-        // Recommended fix: only delegate on self-stake -> if (sender == receiver) { _delegate(receiver, delegatee); }
+-        _delegate(receiver, delegatee); // @audit-high Anybody can change delegate if they stake 1 wei LP // @> VULN
++        // FIX: only the staker may set their own delegate; a third-party stake cannot rewrite it.
++        if (sender == receiver) {
++            _delegate(receiver, delegatee);
++        }
+         // _balanceCheckpoints[receiver].push(clock(), SafeCast.toUint208(balanceOf(receiver))); // checkpoint (simplified out)
+     }
+ }

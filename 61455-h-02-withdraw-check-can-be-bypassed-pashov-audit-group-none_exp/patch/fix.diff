@@ -1,0 +1,61 @@
+--- a/test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol
++++ b/test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol
+@@ -39,6 +39,12 @@
+     uint64 lockedUntilTimestamp;
+ }
+ 
++/// @dev Per-block withdraw accounting shipped in VaultEscrow (commit 8a0733b).
++struct L1WithdrawState {
++    uint64 lastWithdrawBlock;
++    uint64 lastWithdraws;
++}
++
+ /// @dev Minimal double of the protocol Errors library (custom error verbatim).
+ library Errors {
+     error INSUFFICIENT_VAULT_EQUITY();
+@@ -152,6 +158,7 @@
+     uint64 internal _assetIndex;
+     uint8 internal _perpDecimals;
+     uint8 internal _evmSpotDecimals;
++    L1WithdrawState internal _l1WithdrawState;
+ 
+     modifier onlyVaultWrapper() {
+         require(msg.sender == vaultWrapper, "only vault wrapper");
+@@ -180,7 +187,13 @@
+ 
+     // ── VERBATIM audited source ──────────────────────────────────────────────
+     function withdraw(uint64 assets_) external override onlyVaultWrapper {
+-        require(assets_ <= _vaultEquity(), Errors.INSUFFICIENT_VAULT_EQUITY()); // @> VULN: equity is read from the stale once-per-block precompile, so every same-block withdrawal passes this check and the total can exceed the real equity
++        uint64 vaultEquity_ = uint64(_vaultEquity());
++
++        L1WithdrawState storage l1WithdrawState_ = _l1WithdrawState;
++        _updateL1WithdrawState(l1WithdrawState_);
++
++        l1WithdrawState_.lastWithdraws += assets_;
++        require(vaultEquity_ >= l1WithdrawState_.lastWithdraws, Errors.INSUFFICIENT_VAULT_EQUITY()); // FIX: same-block withdrawals accumulate against the block-start equity
+         uint256 amountPerp = (_perpDecimals > _evmSpotDecimals)
+             ? assets_ * (10 ** (_perpDecimals - _evmSpotDecimals))
+             : assets_ / (10 ** (_evmSpotDecimals - _perpDecimals));
+@@ -203,6 +216,22 @@
+ 
+         return equityInSpot;
+     }
++
++    /// @dev Updates the withdraw state of the current block.
++    function _updateL1WithdrawState(L1WithdrawState storage l1WithdrawState_) internal {
++        uint64 currentL1Block = l1Block();
++        if (currentL1Block > l1WithdrawState_.lastWithdrawBlock) {
++            l1WithdrawState_.lastWithdrawBlock = currentL1Block;
++            l1WithdrawState_.lastWithdraws = 0;
++        }
++    }
++
++    /// @dev The protocol reads HyperCore's L1 block from precompile 0x…0809.
++    ///      This PoC has no such precompile; block.number is the same-block id
++    ///      the stale-equity window is defined on.
++    function l1Block() public view returns (uint64) {
++        return uint64(block.number);
++    }
+     // ── end VERBATIM ───────────────────────────────────────────────────────────
+ }
+ 

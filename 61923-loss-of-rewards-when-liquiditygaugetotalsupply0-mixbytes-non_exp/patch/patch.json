@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the empty-supply checkpoint and leave the reward interval open",
+  "summary": "`_checkpoint` now requires `totalSupply > 0` before `unsafe_div` and before advancing the integral times, and `_vest` does not mark rewards processed while nobody is staked. A later depositor still receives the interval that used to be discarded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Yield%20Basis/DAO/README.md#2-loss-of-rewards-when-liquiditygaugetotalsupply0",
+    "note": "MixBytes recommends checking totalSupply() > 0 before unsafe_div. The report marks the finding Fixed in yb-core 4378752, but that commit does not change LiquidityGauge._checkpoint; later master still advances the integral at supply 0. Checking only the division is not enough: advancing t or vesting while supply is 0 still discards the interval. The patch applies the recommendation and keeps t and processed unchanged until someone is staked. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "patched": "patch/src/test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol"
+    }
+  ],
+  "test": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nothing credited",
+    "label": "Reverts with nothing credited: the later staker is paid the 1000, so the run's require(claimedAmt == 0) fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+    "line": 94,
+    "title": "Fix: empty supply skips the checkpoint",
+    "text": "poke checkpoints with totalSupply 0. The guard now takes the skip branch, so unsafe_div is not run, integralInv.t stays at the previous second, and the 1000 is not consumed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 166,
+      "title": "Same attack: mint 1000 reward tokens",
+      "text": "run() starts as before. These 1000 tokens are funded into the empty gauge."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 168,
+      "title": "Fund a one-second reward window",
+      "text": "integral.t is still block.timestamp minus 1, so the interval is real in this block."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 169,
+      "title": "Checkpoint while totalSupply is 0",
+      "text": "poke still runs. Vesting now returns 0 because nobody is staked, and the checkpoint hits the new supply guard."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 94,
+      "title": "Fix: supply 0 leaves the interval open",
+      "text": "The skip branch runs. Time is not advanced and the 1000 stays unprocessed, waiting for a staker."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 170,
+      "title": "A staker deposits after the checkpoint",
+      "text": "Same block as before. totalSupply is now 1 ether, so the open interval can still be credited."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 171,
+      "title": "The staker claims the 1000",
+      "text": "claim vests and checkpoints with supply > 0. The staker is paid 1000 instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol",
+      "line": 172,
+      "title": "The gauge holds 0, then the run reverts",
+      "text": "stuck is 0 because the staker was paid. require(claimedAmt == 0) then fails with nothing credited and the run rolls back."
+    }
+  ]
+}

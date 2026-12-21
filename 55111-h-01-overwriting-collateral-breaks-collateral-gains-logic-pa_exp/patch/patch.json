@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give each collateral its own index and retire sunset slots in place",
+  "summary": "enableCollateral always appends a new index. disableAfterExpiry retires a sunset collateral after expiry without reassigning the slot or clearing collateralGainsByDepositor and depositSums, so leftover gains cannot be paid in a later collateral's token.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov H-01 says to avoid overwriting sunset collaterals and to add a function that disables them after expiry. The report lists fixes-review commit ce3f41d9 on roots-fi/roots-core, which is not public, so this patch follows that recommendation: the overwrite loop and _overwriteCollateral are removed, and disableAfterExpiry sets an appended collateralDisabled flag. offsetAndDistribute rejects a disabled index; claims of gains already accrued still pay the original token. Per-user maps cannot be wiped without enumerating depositors, which is why the index is not reused."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55111-h-01-overwriting-collateral-breaks-collateral-gains-logic-pa.sol",
+      "patched": "patch/src/test/55111-h-01-overwriting-collateral-breaks-collateral-gains-logic-pa.sol"
+    }
+  ],
+  "test": "test/55111-h-01-overwriting-collateral-breaks-collateral-gains-logic-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should overwrite index 0",
+    "label": "Reverts with should overwrite index 0: coll C is assigned index 1, so Alice receives no coll C and index 0 stays coll A"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 69,
+    "title": "Fix: the new collateral gets the next index",
+    "text": "enableCollateral sets index = collateralCount instead of reusing a sunset slot. Coll A already occupies index 0, so this call stores coll C at index 1. collateralGainsByDepositor and depositSums on index 0 are not cleared and are not retargeted at coll C."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Alice accrues coll-A gains and leaves them unclaimed",
+      "text": "After 100 coll A is distributed, alice.withdraw0 accrues her 50e18 share on index 0 and does not claim it."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Coll A is sunset",
+      "text": "startCollateralSunset(0) sets the expiry to the current timestamp. The pending 50e18 gain stays on index 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Coll C is enabled",
+      "text": "run() deploys coll C and calls enableCollateral, the same call that used to overwrite index 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 69,
+      "title": "Fix: coll C is stored at the next index",
+      "text": "index = collateralCount is 1, because index 0 is still coll A. The sunset slot is not overwritten, and Alice's collateralGainsByDepositor[index 0] is left at 50e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The overwrite assertion reverts",
+      "text": "require(idx == 0) fails with should overwrite index 0. The call rolls back, so Alice's coll C balance stays 0 and the pool is not drained."
+    }
+  ]
+}

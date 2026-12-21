@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale each tokenId transfer by the violator's own ERC-6909 balance",
+  "summary": "`normalizedToFull` now multiplies by `balanceOf(user, tokenId)` instead of `totalSupply(tokenId)`, as VII Finance shipped in commit b7549f2. An enabled tokenId the violator does not hold converts to a zero transfer, so liquidation can seize the owned collateral and clear the debt.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/kankodu/vii-finance-smart-contracts/commit/b7549f2700af133ce98a4d6f19e43c857b5ea78a",
+    "note": "Cyfrin recommended using the violator's tokenId balance in normalizedToFull, decrementing tokensOwed after a partial unwrap, and optionally blocking enable when the sender holds none of that tokenId. VII Finance shipped the first two (commits b7549f2 and 8c6b6cc). Cyfrin verified that enable-without-balance remains possible and becomes a zero-value transfer. This PoC's path is the enable-unowned plus totalSupply conversion, so the patch applies only b7549f2: normalizedToFull takes the user and reads that user's tokenId balance, and transfer passes sender. tokensOwed is not in this reduction. enableTokenIdAsCollateral is left unchanged, matching the shipped code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "patched": "patch/src/test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol"
+    }
+  ],
+  "test": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: liquidation must revert",
+    "label": "Reverts with harm: liquidation must revert: the seize succeeds, debt of 50 is cleared, and the PoC's harm check fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+    "line": 106,
+    "occurrence": 4,
+    "title": "Fix: unowned tokenId1 converts to a zero transfer",
+    "text": "normalizedToFull(attacker, tokenId1, 50, 100) now multiplies by the attacker's tokenId1 balance of 0, so it returns 0. The ERC-6909 transfer of 0 succeeds. The owned tokenId2 still converts 50 of 100, the liquidator receives that half, and the vault clears the debt of 50."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "line": 205,
+      "title": "Same attack: honest user wraps tokenId1; attacker wraps tokenId2",
+      "text": "run() starts as before. Two independent positions of 100 ERC-6909 each are wrapped. Only the attacker will enable both tokenIds as collateral."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "line": 209,
+      "title": "Attacker still enables unowned tokenId1 and borrows 50",
+      "text": "enableTokenIdAsCollateral is unchanged, so the attacker can still enable tokenId1 with a zero balance, then borrow 50 against the wrapper."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "line": 216,
+      "title": "Liquidator calls liquidate",
+      "text": "The vault still seizes half the collateral value (50) through the violator's transfer hook."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "line": 106,
+      "occurrence": 4,
+      "title": "Fix: tokenId1 converts with balance 0",
+      "text": "The second enabled id is tokenId1. normalizedToFull uses the attacker's balance of 0, returns 0, and the transfer of 0 does not revert. tokenId2 still moves 50 to the liquidator."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol",
+      "line": 222,
+      "title": "The harm check fails: liquidation succeeded",
+      "text": "liquidate returned, so liquidationReverted stays false and the debt is 0. require(liquidationReverted) reverts with harm: liquidation must revert, and the run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+--- a/test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol
++++ b/test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol
+@@ -59,10 +59,11 @@
+     }
+ 
+     function _ogMint(address to, uint64 numOfRings) internal {
+-        // @> VULN: mask keeps only the free-mint field, so the write below deletes paid mints in bits 24-63.
+-        uint64 aux = (_getAux(to) >> 3) & 0x0fffff;
++        // FIX: read the full aux word and OR the free-mint flag into it so bits 24-63 survive.
++        uint64 _aux = _getAux(to);
++        uint64 aux = (_aux >> 3) & 0x0fffff;
+         if (aux == numOfRings) revert AlreadyMinted();
+-        _setAux(to, uint64(aux | (numOfRings << 3)));
++        _setAux(to, uint64(_aux | (numOfRings << 3)));
+         _safeMint(to, numOfRings);
+     }
+ 

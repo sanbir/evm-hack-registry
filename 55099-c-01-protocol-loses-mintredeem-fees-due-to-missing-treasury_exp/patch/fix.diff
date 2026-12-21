@@ -1,0 +1,60 @@
+--- a/test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol
++++ b/test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol
+@@ -29,31 +29,40 @@
+     uint256 public lastMinted;
+     uint256 public lastBurned;
+     uint256 public lastNet;
++    address public treasury;
+ 
+     event CustodianMinted(address indexed to, uint256 value);
+     event Redeemed(address indexed from, uint256 burned, uint256 value, string recipient);
+ 
++    constructor() {
++        treasury = address(this);
++    }
++
+     function seed(address to, uint256 amount) external {
+         _mint(to, amount);
+     }
+ 
+     function custodianMint(address to, uint256 value) public {
++        uint256 fee;
+         if (mintFeeRate > 0) {
+-            // @> VULN: mint fee is removed from the minted amount and never forwarded to a treasury
+-            value -= (value * mintFeeRate) / BASE_RATE;
++            fee = (value * mintFeeRate) / BASE_RATE;
++            value -= fee;
+         }
+         lastMinted = value;
+         _mint(to, value);
++        if (fee != 0) _mint(treasury, fee);
+         emit CustodianMinted(to, value);
+     }
+ 
+     function redeem(uint256 value, string memory recipient) public {
+         uint256 burned = value;
+-        // @> VULN: the full redeem amount, fee included, is burned and nothing is forwarded to a treasury
+-        _burn(msg.sender, burned);
++        uint256 fee;
+         if (redeemFeeRate > 0) {
+-            value -= (burned * redeemFeeRate) / BASE_RATE;
++            fee = (burned * redeemFeeRate) / BASE_RATE;
++            value -= fee;
+         }
++        if (fee != 0) _transfer(msg.sender, treasury, fee);
++        _burn(msg.sender, burned - fee);
+         lastBurned = burned;
+         lastNet = value;
+         emit Redeemed(msg.sender, burned, value, recipient);
+@@ -68,6 +77,11 @@
+         balanceOf[from] -= amount;
+         totalSupply -= amount;
+     }
++
++    function _transfer(address from, address to, uint256 amount) internal {
++        balanceOf[from] -= amount;
++        balanceOf[to] += amount;
++    }
+ }
+ 
+ contract BeraBitcoinFixed {

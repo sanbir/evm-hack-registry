@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract pending undelegations before pricing LP shares",
+  "summary": "`process_lp_unstake` now sets `lp_amount` to `totalUnderlying - unstaked_pending_amounts`, and `process_lp_stake` divides by the same live underlying. After B unstakes 50, A's 50 shares unbond 50 instead of 75, so the remaining 50 shares stay backed 1:1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-cabal-liquid-staking-token",
+    "note": "Code4rena H-01 recommends subtracting unstaked_pending_amounts from lp_amount so conversions ignore tokens whose Cabal shares were already burned. The same finding notes process_lp_stake mints too few shares while those tokens are still counted, so the patch applies the subtraction on stake as well. The contest repo still shows the original process_lp_unstake; no public fix commit was found. CabalVaultFixed in the PoC already uses this formula and is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "patched": "patch/src/test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol"
+    }
+  ],
+  "test": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "50000000000000000000",
+    "label": "A's 50 shares unbond 50 ULP; the attacker EOA receives that fair 50, and 50 ULP remains for A's leftover 50 shares"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+    "line": 66,
+    "occurrence": 5,
+    "title": "Fix: lp_amount subtracts the 50 pending tokens",
+    "text": "A unstakes 50 shares. totalUnderlying is still 150 because B's 50 is pending, and unstaked_pending_amounts is 50, so lp_amount is 100. unbonding_amount = 50 * 100 / 100 = 50."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 173,
+      "title": "B unstakes 50 shares",
+      "text": "B's shares are burned now. The 50 ULP stays in the vault because the validator undelegation has not been paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 174,
+      "title": "Shares left are 100",
+      "text": "After B exits, totalShares is 100. Those shares are all A's."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 175,
+      "title": "Underlying is still 150",
+      "text": "The 50 pending tokens are still in totalUnderlying. The fix subtracts them before pricing the next unstake."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 176,
+      "title": "Pending is 50",
+      "text": "unstaked_pending_amounts is 50. That is the amount the next conversion will exclude."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 66,
+      "occurrence": 5,
+      "title": "Fix: lp_amount is 150 minus 50",
+      "text": "A's unstake prices against 100 live underlying, not the inflated 150. 50 shares unbond 50 ULP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 180,
+      "title": "A is paid 50 for 50 shares",
+      "text": "The batch transferred 50 ULP to A, the fair amount. The extra 25 from the vulnerable run is not paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol",
+      "line": 181,
+      "title": "50 ULP backs the remaining 50 shares",
+      "text": "A still has 50 shares. The vault holds 50 ULP. The leftover stake is still backed 1:1."
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap utilization at 100% in calculateFee",
+  "summary": "`calculateFee` now stores `min(raw utilization, 1e18)`. A 1 wei snapshot can no longer push the slope-2 fee into the ether range; the same 0.00001 ether, 1 second sponsored launch bills the 100% curve fee of 558092 wei.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rush-trading/contracts/commit/2ba660b19dc5f4828f904d983a38d893d4a300e7",
+    "note": "Hexens RUSH1-8 recommended max(actual, snapshot) on the sponsored path and min(actual, snapshot) on LiquidityDeployer. Rush Trading instead capped the ratio in FeeCalculator: Math.min(Math.mulDiv(...), 1e18) in commit 2ba660b. The patch adopts that shipped cap. This synthetic has no Math library, so it uses a local _min helper; layout and the calculateFee interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "patched": "patch/src/test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol"
+    }
+  ],
+  "test": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "U",
+    "label": "Reverts with U: utilization is 1e18, not 1e31, so the sponsor is not billed 5.945585996749963533 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+    "line": 82,
+    "title": "Fix: utilization is capped at 1e18",
+    "text": "The raw ratio is still (0 + 0.00001 ether) * 1e18 / 1 wei = 1e31, but _min clips it to 1e18. Slope 2 then prices 100% utilization, not a ratio a trillion times past the kink."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 239,
+      "title": "Same attack: the snapshot is still 1 wei",
+      "text": "run() starts as before. The pool was seeded with 1 wei and snapshotted, so lastSnapshotTotalAssets is 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 138,
+      "title": "1 WETH is deposited without a new snapshot",
+      "text": "The attacker supplies the launch liquidity. Shares are credited. lastSnapshotTotalAssets stays 1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 183,
+      "title": "The sponsor escrows 10 WETH",
+      "text": "A sponsored launch still pulls its fee from this balance. The snapshot passed into calculateFee is still 1 wei."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 190,
+      "title": "The charge still calls calculateFee with the stale snapshot",
+      "text": "totalLiquidity is 1 wei, outstanding liquidity is 0, and newLiquidity is 0.00001 ether, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 82,
+      "title": "Fix: utilization is stored as 1e18",
+      "text": "_min clips the raw 1e31 ratio to 1e18. The fee curve then uses 100% utilization."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol",
+      "line": 255,
+      "title": "The run requires the old 1e31 ratio and reverts",
+      "text": "lastUtilization is 1e18, so require(utilization == 10 ** 31) reverts with U. The whole run is rolled back: the sponsor keeps 10 WETH and the attacker withdraws nothing."
+    }
+  ]
+}

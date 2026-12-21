@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract only the unstaking user's shares",
+  "summary": "`_unstake` reads `userShares[user][poolId]` and subtracts that from `rewardPoolShares[poolId][cycleId]`. One exit removes that user's 1000 shares and leaves the other user's 1000, so a later claim no longer divides by a zero total.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md",
+    "note": "Shieldify H-03 says to reduce the current cycle's total shares only by the shares being unstaked. The report marks the finding Fixed, but the repository link is empty and Fixes Review Commit Hash is N/A, so there is no shipped diff to copy. AuditVault's sample assigns `_userShares[user][poolId]`; this reduced vault's field is `userShares`. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55142-unstake-causes-all-users-to-lose-rewards.sol",
+      "patched": "patch/src/test/55142-unstake-causes-all-users-to-lose-rewards.sol"
+    }
+  ],
+  "test": "test/55142-unstake-causes-all-users-to-lose-rewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pool shares should be zeroed",
+    "label": "Reverts with pool shares should be zeroed: the cycle total falls by the unstaker's 1000 and stays at 1000, so the run's check that it is 0 fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 117,
+    "title": "Fix: shares are this user's amount",
+    "text": "shares is userShares[user][poolId], 1000, not the cycle total of 2000. The next line subtracts 1000 from rewardPoolShares and leaves 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Both parties stake 1000 into cycle 1",
+      "text": "User and attacker each stake 1000. rewardPoolShares[1][1] becomes 2000."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "2000 reward units are injected",
+      "text": "injectRewards(1, 2000) records the units the cycle will split by pool shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Attacker unstakes",
+      "text": "attacker.unstake calls StakingVault._unstake for the attacker's 1000 shares."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 117,
+      "title": "Fix: shares are this user's amount",
+      "text": "shares is userShares[user][poolId] (1000), not rewardPoolShares[poolId][cycleId] (2000)."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 118,
+      "title": "Cycle total falls by 1000",
+      "text": "rewardPoolShares[poolId][cycleId] -= shares leaves 1000, the user's remaining shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The run required a zero total",
+      "text": "totalShares(1, 1) is 1000, so require(sharesAfterUnstake == 0) reverts with pool shares should be zeroed and the stake is rolled back."
+    }
+  ]
+}

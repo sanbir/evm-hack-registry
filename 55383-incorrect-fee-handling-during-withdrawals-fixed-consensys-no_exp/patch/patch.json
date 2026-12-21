@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the withdrawal fee on the converted backing amount",
+  "summary": "`withdraw` converts the full USDi amount into backing and then calls `getFee` on that backing amount. Withdrawing 100 USDi at 2 backing per USDi assigns the user 180 and the treasury 20, so the run's check for a 190 payout reverts and the extra 10 backing is not kept.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://diligence.security/audits/2025/04/usdi/",
+    "note": "Finding 5.1's resolution says commit 1ae396b8da0f15367703764e3071e8cdffd926a5 applies the fee after amount is converted to backingAmount. The deployed USDiCoin (implementation 0x500c3c03a906e3004f0a19a4f5d89f0621642784) does that: backingAmount = amount * currentCPI / startingCPI, then fee = getFee(backingAmount, false), then the user receives backingAmount - fee. This reduction has a constant RATE instead of CPI. The patch applies that order on the vulnerable branch and leaves the feeAfterConvert branch as it was. The production burn-before-transfer reorder and require(backingAmount > fee) are not part of the unit mismatch in this file."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55383-incorrect-fee-handling-during-withdrawals-fixed-consensys-no.sol",
+      "patched": "patch/src/test/55383-incorrect-fee-handling-during-withdrawals-fixed-consensys-no.sol"
+    }
+  ],
+  "test": "test/55383-incorrect-fee-handling-during-withdrawals-fixed-consensys-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overpaid",
+    "label": "Reverts with overpaid: the user is assigned 180 backing, not 190, so the run rolls back and the extra 10 is not kept"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 66,
+    "title": "Fix: the fee is 10% of the backing amount",
+    "text": "100 USDi is converted to 200 backing first. getFee(200) returns 20. The user is then assigned 180 and the treasury 20."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Withdraw 100 USDi",
+      "text": "run() calls withdraw on the coin that held 200 backing. The rate is still 2 backing per USDi."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The full amount is converted first",
+      "text": "backingAmount is 100 * 2 = 200. The fee is not taken from the USDi quantity."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Fix: the fee is 10% of 200 backing",
+      "text": "getFee(200 backing) returns 20. The minimum-fee clamp does not raise it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "The user is assigned 180 backing",
+      "text": "userOut is 200 - 20. The treasury leg is the 20 fee, not 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The treasury is paid 20 backing",
+      "text": "The coin transfers feePaid (20) to the treasury and 180 to the withdrawer. Both transfers are undone when the run reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The 190 payout never sticks",
+      "text": "run() requires userOut == 190. It got 180, so require reverts with overpaid. The coin still holds 200 backing, the withdrawer still holds 100 USDi, and the treasury holds 0."
+    }
+  ]
+}

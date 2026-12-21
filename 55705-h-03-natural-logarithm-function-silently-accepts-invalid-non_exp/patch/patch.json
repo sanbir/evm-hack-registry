@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert Ln.ln when the input is zero or negative",
+  "summary": "`Ln.ln` now reverts with `float128: ln undefined` when the packed input is `0` or the `MANTISSA_SIGN_MASK` bit is set. An out-of-the-money settlement that passes `delta = -2` no longer receives `ln(2)`, so the vault pays nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Forte-Service-Company-Ltd/float128/commit/6aaaca737fc92601e027342ec431a67819ce080d",
+    "note": "Code4rena H-03 recommended reverting on zero or a set sign bit. Forte shipped that check in float128 PR #37 / commit 6aaaca7: add `MANTISSA_SIGN_MASK` and, at the start of `ln`'s assembly block, `if or(iszero(input), and(input, MANTISSA_SIGN_MASK))` revert `float128: ln undefined`. Later main also rejects a zero mantissa and unnormalized floats; those extra checks are not required for this finding and are omitted. The patched `Ln.sol` copy re-points its two relative imports so it compiles from `patch/src/src`; those lines change no logic. The Playground exploit copy only changes its `Ln` import so the vault is compiled against the patched library. `foundry.toml` still links `src/Ln.sol:Ln` at `0x6c6e`, so the overlay links the patched vault to that same address and installs the patched Ln runtime there via extraCodeOverrides."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/Ln.sol",
+      "patched": "patch/src/src/Ln.sol",
+      "exploitContractName": "Ln"
+    },
+    {
+      "kind": "synthetic",
+      "siteFile": "55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol"
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x0000000000000000000000000000000000006c6e": "patch/codeoverride/0x0000000000000000000000000000000000006c6e.hex"
+  },
+  "test": "test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "float128: ln undefined",
+    "label": "Reverts with float128: ln undefined: ln(-2) no longer returns ln(2), the OTM option pays 0, and the vault keeps its 10,000 collateral"
+  },
+  "fix": {
+    "contract": "0x0000000000000000000000000000000000006c6e",
+    "file": "patch/src/src/Ln.sol",
+    "line": 69,
+    "title": "Fix: ln(-2) reverts instead of returning ln(2)",
+    "text": "settle() still computes delta = 98 - 100 = -2 and calls Ln.ln. The patched library sees the sign bit and reverts with float128: ln undefined, so the vault never pays the 693.147... collateral."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol",
+      "line": 161,
+      "title": "Attacker still settles the out-of-the-money option",
+      "text": "run() still calls settle at expiry price 98 against strike 100. The option is worthless and must pay 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol",
+      "line": 102,
+      "title": "delta = settlePrice - strike is still negative",
+      "text": "settlePrice(98) - strike(100) = -2 as a Float128. The log argument is outside the domain x > 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol",
+      "line": 103,
+      "title": "Vault still asks Ln.ln for the payoff",
+      "text": "settle() still computes notional * ln(delta) and does not itself guard delta > 0. The call goes to the patched Ln at 0x6c6e."
+    },
+    {
+      "contract": "0x0000000000000000000000000000000000006c6e",
+      "file": "patch/src/src/Ln.sol",
+      "line": 69,
+      "title": "Fix: ln(-2) reverts",
+      "text": "The new check sees a set MANTISSA_SIGN_MASK and reverts with float128: ln undefined. The OTM settle unwinds, the attacker receives 0, and the vault keeps its 10,000 collateral."
+    }
+  ]
+}

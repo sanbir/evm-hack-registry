@@ -1,0 +1,14 @@
+--- a/test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol
++++ b/test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol
+@@ -202,6 +202,11 @@
+     }
+ 
+     function movePrice(uint160 nextPrice) external {
++        // FIX: afterSwap rejects a sqrt price outside the hook's full-range ticks
++        require(
++            nextPrice > TickMath.getSqrtPriceAtTick(MIN_TICK) && nextPrice < TickMath.getSqrtPriceAtTick(MAX_TICK),
++            "Outside tick range"
++        );
+         sqrtPriceX96 = nextPrice;
+     }
+ 

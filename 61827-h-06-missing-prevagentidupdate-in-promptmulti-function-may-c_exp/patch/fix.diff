@@ -1,0 +1,18 @@
+--- a/test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol
++++ b/test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol
+@@ -7,11 +7,11 @@
+     Token public token; AgentNft public agentNft; mapping(uint256=>uint256) public inferenceCount;
+     constructor(Token t,AgentNft a){token=t;agentNft=a;}
+     function promptMulti(address sender,uint256[] calldata agentIds,uint256[] calldata amounts) external {
+-        uint256 prevAgentId=0; address agentTba=address(0);
++        uint256 prevAgentId=type(uint256).max; address agentTba=address(0);
+         for(uint256 i;i<agentIds.length;i++) { uint256 agentId=agentIds[i];
+-            if(prevAgentId!=agentId) { agentTba=agentNft.tba(agentId); }
+-            token.transferFrom(sender,agentTba,amounts[i]); // @> VULN: prevAgentId is never updated, so ID 0 burns and recurring IDs use stale TBA
+-            // FIX: prevAgentId = agentId; after loading agentTba, and require agentTba != address(0).
++            if(prevAgentId!=agentId) { agentTba=agentNft.tba(agentId); require(agentTba!=address(0),"Invalid agent TBA"); prevAgentId=agentId; }
++            token.transferFrom(sender,agentTba,amounts[i]);
++            // FIX: prevAgentId starts at type(uint256).max, is updated after each TBA load, and a zero TBA is rejected.
+             inferenceCount[agentId]++;
+         }
+     }

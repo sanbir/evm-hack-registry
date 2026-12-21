@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide every bucket by the pre-slash receipt total",
+  "summary": "The second bucket's slash now divides by the stored `globalReceiptToken` (the pre-slash total of 1000), and that total is reduced once by the sum of the allocations. Bucket 1 loses 120 instead of 146.341463414634146342, so bucket 0's claim is the fair 420 and the extra 16.422881969587255612 is not paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/InfiniFi-Labs/infinifi-contracts/commit/b9af8df1cc3ac41ae53927c4010390f64a0b2c9f",
+    "note": "Spearbit recommended dividing by the state variable globalReceiptToken instead of the local the loop decrements. infiniFi marked that fixed in b9af8df and Spearbit verified it (Cantina portfolio d6c09146-05b0-4784-943e-17171b921edd). The commit repository is no longer public. The same rule is in the public LockingController: the pre-slash snapshot is not reduced inside the loop, allocations are summed in globalReceiptTokenDecrement, and globalReceiptToken is set to the snapshot minus that sum (InfiniFi-Labs/infinifi-protocol src/locking/LockingController.sol). This model applies that denominator and that single write-back. The _min cap and the reward-weight recompute in the full function are not in this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "patched": "patch/src/test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol"
+    }
+  ],
+  "test": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slash is not the unfair amount",
+    "label": "Reverts with slash is not the unfair amount: bucket 1 is slashed the fair 120, so the run's check for 146.341463414634146342 fails and the 16.422881969587255612 is not paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+    "line": 71,
+    "title": "Fix: the second bucket divides by the stored total",
+    "text": "allocation is mulDivUp(400, 300, globalReceiptToken). globalReceiptToken is still the pre-slash 1000, so the slash is ceil(400 * 300 / 1000) = 120, not the 146.341463414634146342 the shrinking local of 820 produced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 112,
+      "title": "Bucket 1 still starts at 400",
+      "text": "run() starts as before. Bucket 0 holds 600, bucket 1 holds 400, and the loss to apply is 300."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 113,
+      "title": "applyLosses is called for 300",
+      "text": "The controller distributes the same 300 loss. The denominator no longer shrinks between the two buckets."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 66,
+      "title": "Bucket 0 is still slashed 180",
+      "text": "The first allocation is ceil(600 * 300 / 1000) = 180. That 180 is recorded as a decrement. The pre-slash total stays 1000 for the next bucket."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 71,
+      "title": "Fix: bucket 1 divides by the stored 1000",
+      "text": "mulDivUp(400, 300, globalReceiptToken) uses 1000, not 820. The slash is 120. Bucket 1 is left at 280, which is its fair share, not 26.341463414634146342 short."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 75,
+      "occurrence": 2,
+      "title": "The receipt total becomes 700",
+      "text": "globalReceiptToken is the pre-slash 1000 minus 180 and 120. Assets fall by the real loss, to 700. The two sides match."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 116,
+      "title": "The redemption pays no surplus",
+      "text": "Bucket 0's claim on 700 assets is 420, the fair amount. The transfer above that fair claim is 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol",
+      "line": 119,
+      "title": "The unfair-slash check reverts",
+      "text": "The run requires the slash to be 120 plus 26.341463414634146342. It is 120, so require reverts with slash is not the unfair amount. The whole run is rolled back: both buckets stay at 600 and 400, and the caller is paid nothing."
+    }
+  ]
+}

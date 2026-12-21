@@ -1,0 +1,64 @@
+--- a/test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol
++++ b/test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol
+@@ -102,7 +102,7 @@
+     mapping(address => uint256) internal _balances;
+ 
+     function totalSupply() public view returns (uint256) {
+-        return _totalSupply;
++        return _totalSupply - _v1.totalRedeemShares;
+     }
+ 
+     function balanceOf(address account) public view returns (uint256) {
+@@ -128,6 +128,7 @@
+     struct V1Storage {
+         mapping(address => RedeemRequest) redeemRequests;
+         uint64 totalRedeemRequests;
++        uint256 totalRedeemShares;
+     }
+ 
+     V1Storage private _v1;
+@@ -155,13 +156,11 @@
+ 
+     // ── faithful doubles for the non-vulnerable helpers the branch calls ──
+ 
+-    /// @notice Escrow value = the underlying the vault currently holds. The fix
+-    ///         would additionally subtract `$.totalRedeemRequests`; the buggy
+-    ///         source (faithfully reproduced) does not, so this returns the raw
+-    ///         escrow that still counts assets already claimed by pending
+-    ///         redeem requests.
+-    function _totalEscrowValue(V1Storage storage) internal view returns (uint256) {
+-        return asset.balanceOf(address(this));
++    /// @notice Escrow value available to remaining shareholders: the underlying
++    ///         the vault holds, minus assets already locked by pending redeem
++    ///         requests (Blueberry commit da4e350).
++    function _totalEscrowValue(V1Storage storage $) internal view returns (uint256) {
++        return asset.balanceOf(address(this)) - $.totalRedeemRequests;
+     }
+ 
+     /// @notice Fee hook. The finding's worked example carries a negligible fee;
+@@ -199,7 +198,8 @@
+         uint256 assetsToRedeem = shares_.mulDivDown(tvl_, totalSupply());
+ 
+         request.assets += uint64(assetsToRedeem);
+-        $.totalRedeemRequests += uint64(assetsToRedeem); // @> VULN: request recorded but neither totalSupply() nor tvl() is reduced, so the share price stays stale/inflated for every other user
++        $.totalRedeemRequests += uint64(assetsToRedeem);
++        $.totalRedeemShares += shares_;
+     }
+ 
+     /// @notice Faithful finalize path — pays the recorded (price-locked) claim and
+@@ -212,11 +212,14 @@
+         uint256 claim = request.assets;
+         uint256 shares = request.shares;
+ 
++        // Release this claim from the pending totals first so the payout
++        // sees the assets that were reserved for it, then burn the shares.
++        $.totalRedeemRequests -= uint64(claim);
++        $.totalRedeemShares -= shares;
+         uint256 avail = _totalEscrowValue($);
+         paid = claim <= avail ? claim : avail;
+ 
+         _burn(user, shares);
+-        $.totalRedeemRequests -= uint64(claim);
+         delete $.redeemRequests[user];
+ 
+         if (paid > 0) asset.transfer(user, paid);

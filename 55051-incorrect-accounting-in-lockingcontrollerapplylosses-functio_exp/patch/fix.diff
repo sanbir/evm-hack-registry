@@ -1,0 +1,23 @@
+--- a/test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol
++++ b/test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol
+@@ -64,15 +64,15 @@
+         uint256 _globalReceiptToken = globalReceiptToken;
+         uint256 epochTotalReceiptToken = bucket0;
+         uint256 allocation = _mulDivUp(epochTotalReceiptToken, _amount, _globalReceiptToken);
+-        _globalReceiptToken -= allocation;
++        uint256 globalReceiptTokenDecrement = allocation;
+         bucket0 -= allocation;
+         epochTotalReceiptToken = bucket1;
+-        // @> VULN: the denominator is the shrinking local, so this bucket is slashed above its fair share.
+-        allocation = epochTotalReceiptToken.mulDivUp(_amount, _globalReceiptToken);
+-        _globalReceiptToken -= allocation;
++        // FIX: divide by the stored pre-slash total, not the local the first slash reduced.
++        allocation = epochTotalReceiptToken.mulDivUp(_amount, globalReceiptToken);
++        globalReceiptTokenDecrement += allocation;
+         b1Slash = allocation;
+         bucket1 -= allocation;
+-        globalReceiptToken = _globalReceiptToken;
++        globalReceiptToken = _globalReceiptToken - globalReceiptTokenDecrement;
+         assets -= _amount;
+     }
+ 

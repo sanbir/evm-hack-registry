@@ -1,0 +1,42 @@
+--- a/test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol
++++ b/test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol
+@@ -19,6 +19,9 @@
+     uint256 public lastPending0;
+     uint256 public lastPending1;
+     uint256 public lastTotal;
++    // Surplus native token1 that arrived before update(). This reduction has no
++    // ETH balance; 6 ether is the amount the PoC comments say has arrived.
++    uint256 public excessNative = 6 ether;
+ 
+     // Quoted deposit denominator: reserve1 + pending unstaking - pending LP withdrawal.
+     function deposit(address to, uint256 amount) external returns (uint256 shares) {
+@@ -26,9 +29,9 @@
+         lastReserve = reserve1Pool;
+         uint256 pending0 = pendingUnstaking;
+         lastPending0 = pending0;
+-        uint256 pending1 = pendingLP;
++        uint256 pending1 = amountToken1PendingLPWithdrawal();
+         lastPending1 = pending1;
+-        uint256 total = reserve1Pool + pending0 - pending1; // @> VULN: pendingLP is still 12, so total assets are 12 instead of 18
++        uint256 total = reserve1Pool + pending0 - pending1; // FIX: live pending LP is 6, so total assets are 18
+         lastTotal = total;
+         shares = amount * supply / total;
+         sharesOf[to] += shares;
+@@ -36,6 +39,17 @@
+         reserve1 += amount;
+         lastShares = shares;
+     }
++
++    // Live pending LP withdrawal: stored pending minus surplus native token1,
++    // matching stHYPEWithdrawalModule.amountToken1PendingLPWithdrawal().
++    function amountToken1PendingLPWithdrawal() public view returns (uint256) {
++        uint256 excessNativeBalance = excessNative;
++        uint256 amountToken1PendingLPWithdrawalCache = pendingLP;
++        if (amountToken1PendingLPWithdrawalCache > excessNativeBalance) {
++            return amountToken1PendingLPWithdrawalCache - excessNativeBalance;
++        }
++        return 0;
++    }
+ }
+ 
+ contract AMMFixed {

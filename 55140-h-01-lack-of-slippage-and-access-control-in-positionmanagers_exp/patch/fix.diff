@@ -1,0 +1,35 @@
+--- a/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol
++++ b/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol
+@@ -1,13 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Surge PositionManager — collectFees is public and _swapToVolt hardcodes
+-    amountOutMin = 0 (Shieldify, December 2024, H-01). SYNTHETIC, cheatcode-free.
+-    The blamed assignment is verbatim (@> VULN).
++/*  Surge PositionManager — collectFees is public and _swapToVolt sets
++    amountOutMin equal to amountIn (Shieldify, December 2024, H-01). SYNTHETIC, cheatcode-free.
++    A 1-wei fill is rejected.
+ 
+-    Anyone calls collectFees. The router fills the swap at 1 wei because the
+-    minimum is 0, and sends the 4 fee tokens to the caller. A minimum equal
+-    to the input reverts and the 4 stay in the manager. */
++    Anyone calls collectFees. amountOutMin equals amountIn, so the router
++    rejects a 1-wei fill. run() reverts with min, the mint rolls back, and
++    the manager and the caller both end at 0. */
+ 
+ contract FeeToken {
+     mapping(address => uint256) public balanceOf;
+@@ -82,9 +82,9 @@
+         if (amountIn == 0) return;
+         require(tokenIn != address(0), "Invalid token");
+         require(tokenIn != address(volt), "Invalid token");
+-        // There is no slippage control
+-        // @> VULN: amountOutMin is hardcoded to 0, and collectFees is callable by anyone.
+-        uint256 amountOutMin = 0;
++        // The floor is the fee-token amount put in.
++        // FIX: amountOutMin equals amountIn, so a 1-wei fill is rejected.
++        uint256 amountOutMin = amountIn;
+         fee.approve(address(router), amountIn);
+         router.swap(tokenIn, amountIn, amountOutMin, msg.sender, volt);
+     }

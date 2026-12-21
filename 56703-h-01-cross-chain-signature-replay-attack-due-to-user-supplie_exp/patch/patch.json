@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind Forwarder signatures to chain id and verifying contract",
+  "summary": "`_verifySig` now requires the caller-supplied `domainSeparator` to equal `getDomainSeparator()`, which hashes `block.chainid` and `address(this)`. A signature under a foreign domain label is rejected, so the same `DOMAIN_A` payload cannot be accepted by another Forwarder deployment.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-01-next-generation",
+    "note": "Code4rena H-01 recommends computing domainSeparator on-chain with block.chainid and chain-specific identifiers. Sponsors said a salt and block.chainid are both required because they intend the same Forwarder address on several chains. The contest repo and the protocol copy have no fix commit; sponsors held Forwarder deployment. The patch keeps execute()'s interface, computes an EIP-712 domain from chainid and address(this) (the per-deployment salt), and rejects any other separator. The deadline check is left out: it is also finding M-03 and would change ForwardRequest encoding, which this reduction does not model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
+      "patched": "patch/src/test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol"
+    }
+  ],
+  "test": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NGEUR Forwarder: invalid domain separator",
+    "label": "Reverts with invalid domain separator: DOMAIN_A is rejected, the user keeps 1000 EURF on both deployments"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
+    "line": 222,
+    "title": "Fix: the first Forwarder rejects DOMAIN_A",
+    "text": "run() still calls fwdA.execute with DOMAIN_A. The patched _verifySig requires that separator to equal getDomainSeparator() for this chain and this Forwarder. DOMAIN_A does not match, so execute reverts with invalid domain separator before any EURF moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
+      "line": 209,
+      "title": "Same attack: run() starts with the DOMAIN_A signatures",
+      "text": "setDualSig already installed the two signatures over DOMAIN_A. run() builds the same transfer calldata as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
+      "line": 222,
+      "title": "Fix: fwdA.execute reverts on DOMAIN_A",
+      "text": "The first Forwarder hashes block.chainid and its own address. DOMAIN_A is a foreign label, so the call reverts with invalid domain separator. The chain-B replay never runs, and the user still holds 1000 EURF on both deployments."
+    }
+  ]
+}

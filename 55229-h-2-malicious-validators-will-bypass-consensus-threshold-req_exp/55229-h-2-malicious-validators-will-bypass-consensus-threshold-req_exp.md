@@ -82,6 +82,50 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Reject a validator signer that is not strictly after the previous one.** `run()` still builds the two entries, then calls `_requireIncreasing` before those powers are added. Each signer must be strictly greater than the previous one, starting from zero. The three state variables stay in the same slots, and `run()` keeps its signature. `countOrdered` is the honest entry point, with signer ids separate from voting power.
+
+```diff
+         // @> votingPower += validatorProofs[i].votingPower; (no signer uniqueness)
+-        votingPower=proofs[0]+proofs[1]; uniquePower=oneValidator; accepted=votingPower>=threshold; emit Proof(votingPower,uniquePower); require(accepted&&uniquePower<threshold,"duplicate rejected"); }
++        _requireIncreasing(proofs[0], proofs[1]); votingPower=proofs[0]+proofs[1]; uniquePower=oneValidator; accepted=votingPower>=threshold; emit Proof(votingPower,uniquePower); require(accepted&&uniquePower<threshold,"duplicate rejected"); }
++    error InvalidValidatorOrder();
++    /// @dev Same adjacent check SEDA shipped: each signer must be strictly greater than the previous one.
++    function _requireIncreasing(uint256 signerA, uint256 signerB) internal pure {
++        uint256 previousSigner = 0;
++        if (signerA <= previousSigner) revert InvalidValidatorOrder();
++        previousSigner = signerA;
++        if (signerB <= previousSigner) revert InvalidValidatorOrder();
++    }
++    function countOrdered(uint256 signerA, uint256 powerA, uint256 signerB, uint256 powerB) external returns (uint256 counted) {
++        _requireIncreasing(signerA, signerB);
++        counted = powerA + powerB;
++        votingPower = counted;
++        uniquePower = counted;
++        accepted = counted >= 667;
++    }
+```
+
+**Why it stops the exploit.** `run()` still submits 400 and 400. The first entry is greater than zero and becomes the previous signer. The second entry is not greater, so the call reverts with `InvalidValidatorOrder` before `votingPower = proofs[0] + proofs[1]` runs. After the revert, `votingPower` is 0, `uniquePower` is 0, and `accepted` is false. On the original code the same call counts 800, stores unique power 400, and sets `accepted`.
+
+**Provenance.** This is the check SEDA shipped in [PR 95](https://github.com/sedaprotocol/seda-evm-contracts/pull/95) (fix commit `45ba68e`, merge `9dc4113`): `if (signer <= previousSigner) revert InvalidValidatorOrder()` before that validator's voting power is added. The audit sample used a memory mapping, which is not valid Solidity; the shipped check is the adjacent strict-order comparison, and this patch follows that. This reduction's `run()` has no separate signer field, so the duplicated entries are the signer ids. A tally under 667 leaves `accepted` false, which is how this model records the threshold. No caller list was added.
+
+**Verified with Foundry.** [Patched source](patch/src/test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol) and [patch test](test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req_patch.sol).
+
+```bash
+cd evm-hack-registry/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: counted power 800, unique power 400, `accepted` true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `InvalidValidatorOrder`, `votingPower` 0, `uniquePower` 0, `accepted` false |
+| `test_patched_strictlyIncreasingSignersReachConsensus` (functionality) | PASS: signers 1 and 2 with powers 400 and 400 count 800 and accept; 400 and 267 count 667 and accept; 400 and 266 count 666 and do not accept; a repeated signer, an unsorted pair, and signer 0 revert with the tallies left at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** shows the `signerB <= previousSigner` revert.
+
 ## How to reproduce
 
 ```bash

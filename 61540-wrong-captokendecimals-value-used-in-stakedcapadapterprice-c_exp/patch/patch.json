@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Load the decimal scaling factor in StakedCapAdapter.price",
+  "summary": "`price` now sets `capTokenDecimals` to `10 ** decimals()` instead of the raw decimal count. `convertToAssets` is sampled with 1e18 shares and the result is divided by 1e18, so the adapter reports 1000000 instead of 0 and the zero-price buy cannot proceed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/commit/c5e4518293362a6dc15002480c36418d0d39aee8",
+    "note": "Trail of Bits TOB-CAP-17 recommended using the scaling factor instead of the decimal count. CAP Labs shipped that change in PR #105 (commit c5e4518, 'fix issue 17'): `uint256 capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals();`. The patch applies that one-line change to this PoC's StakedCapAdapter, using ERC20Min in place of IERC20Metadata. Storage layout and the rest of the reduction are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol",
+      "patched": "patch/src/test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol"
+    }
+  ],
+  "test": "test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero price",
+    "label": "Reverts with zero price: the adapter reports 1000000, so the buy is rolled back and the vault keeps its 10 ether of underlying"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 74,
+    "title": "Fix: capTokenDecimals is 10 ** 18, not 18",
+    "text": "price() now loads 10 ** decimals() of the cap token. That is 1e18, the share amount convertToAssets expects, and the same scale the following division uses."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: the oracle reads the staked vault",
+      "text": "run() starts as before. The oracle calls the adapter, and the adapter calls back into the oracle for the underlying price of 1e8."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Fix: the scale 10 ** 18 is loaded",
+      "text": "capTokenDecimals is 10 ** 18, not the decimal count 18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "convertToAssets is sampled with one full share",
+      "text": "1e18 times 10 ether of assets divided by 1000 ether of shares is 0.01 ether."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "The reported price is 1000000",
+      "text": "1e8 times 0.01 ether divided by 1e18 is 1000000, the 8-decimal price of 0.01 underlying per share."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The zero-price require reverts",
+      "text": "paid is recorded, then the run requires wrongPrice to be 0. It got 1000000, so require(wrongPrice == 0) reverts with zero price and the whole run is rolled back: the vault keeps its 10 ether of underlying."
+    }
+  ]
+}

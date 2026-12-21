@@ -80,6 +80,69 @@ The founder loses 500 of the 1000 reward tokens. The treasury is overpaid by the
 
 Restrict `addValidator` to the role that is supposed to call it, and do not push an address that is already a validator.
 
+## Fix
+
+**Restrict addValidator to the minter and skip a duplicate insert.** `addValidator` now
+requires `msg.sender == minter`, and `_addValidator` returns without pushing when
+`isValidator` is already set. Storage layout, the constructor, and the external
+interface stay the same: `mint` still inserts the founder internally, and the
+minter can still call `addValidator`.
+
+```diff
+     function addValidator(uint256 virtualId, address validator) public {
++        require(msg.sender == minter, "minter");
+         if (isValidator[virtualId][validator]) return;
+         _addValidator(virtualId, validator);
+         _initValidatorScore(virtualId, validator);
+     }
+...
+     function _addValidator(uint256 virtualId, address validator) internal {
++        if (isValidator[virtualId][validator]) return;
+         isValidator[virtualId][validator] = true;
+-        // @> VULN: mint pushes again; addValidator has no role to stop the first insert
++        // FIX: mint's second insert is a no-op when the founder is already listed
+         _validators[virtualId].push(validator);
+     }
+```
+
+**Why it stops the exploit.** The attack's first harmful step is `Attacker.frontRun`,
+which calls `addValidator` for the founder on the upcoming virtual id. The caller is
+the Attacker contract, not the Exploit that holds `minter`, so `addValidator` reverts
+with `minter` before the founder is pushed. `run()` reverts with it: the list stays
+empty, the 1000 reward tokens are never pulled, and the founder is not shorted 500.
+If the minter itself lists an address first, `_addValidator` no longer appends that
+address a second time on `mint`, so the reward loop cannot count the same residual
+twice.
+
+**Provenance.** Code4rena H-01 recommends `onlyRole(VALIDATOR_ADMIN_ROLE)` on
+`addValidator` ([report](https://code4rena.com/reports/2025-04-virtuals-protocol)).
+Virtuals marked the finding informative, and the current `AgentNftV2.sol` still
+leaves `addValidator` public because `AgentVeToken.stake()` calls it. The sample
+modifier would lock out that intended caller. This reduction has no AccessControl
+and no veToken; the Exploit deploys `AgentNftV2` with `minter = address(this)`, so
+a constructor-set admin equal to `msg.sender` would still be the Exploit. The patch
+reuses the reduction's existing minter check, which the Attacker does not pass, and
+makes `_addValidator` idempotent. No caller denylist.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol](patch/src/test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable.sol);
+[test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable_patch.sol](test/61822-h-01-lack-of-access-control-in-agentnftv2addvalidator-enable_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: list length 2, pool 1000, treasury 1000, founder 0, shortfall 500 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `minter`; after an honest mint the founder and treasury each receive 500 |
+| `test_patched_mintDistributeAndAddValidatorStillWork` (functionality) | PASS: outsider `addValidator` reverts, mint lists the founder once, a repeat insert is a no-op, and a 1000 distribution pays 500 / 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `AgentNftV2`. "Go to the fix" stops on the `minter` check in
+`addValidator`.
+
 ## How to reproduce
 
 ```bash

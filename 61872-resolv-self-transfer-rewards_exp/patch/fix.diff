@@ -1,0 +1,11 @@
+--- a/test/61872-resolv-self-transfer-rewards.sol
++++ b/test/61872-resolv-self-transfer-rewards.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 61872: Resolv self-transfer reward theft. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    mapping(address => uint256) public rewards; function transfer(address to, uint256 amount) external { rewards[msg.sender] += amount; rewards[to] += amount; }
++    mapping(address => uint256) public rewards; function transfer(address to, uint256 amount) external { if (msg.sender != to) { rewards[msg.sender] += amount; rewards[to] += amount; } }
+ }
+ 
+ contract Exploit {

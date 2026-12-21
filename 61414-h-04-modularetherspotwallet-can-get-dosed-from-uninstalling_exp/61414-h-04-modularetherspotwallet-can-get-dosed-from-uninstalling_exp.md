@@ -98,3 +98,41 @@ In `onInstall`, reject module type hook when `validatorInitialized[wallet]` is a
 
 - `severity/high`
 - `vuln/dos/frozen-funds` · `vuln/logic/missing-check` · `vuln/logic/incorrect-state-transition`
+
+## Fix
+
+**Allow only the multiplexer to install the module as a hook.** `onInstall` for module type hook now reverts with `CredibleAccountModule_InvalidCaller` unless `msg.sender` is the multiplexer. Storage layout and the rest of the module interface are unchanged. This is the fix Etherspot shipped ([commit a233fcf](https://github.com/etherspot/etherspot-modular-accounts/commit/a233fcf226b3095a61fbb5244a8472e3f704f5f5)).
+
+```diff
+     error InconsistentModule();
++    error CredibleAccountModule_InvalidCaller();
+ 
+     constructor(address multiplexer_) {
+         multiplexer = multiplexer_;
+         ...
+         } else if (moduleType == 2) {
++            // Etherspot shipped: only the multiplexer may install this module as a hook.
++            if (msg.sender != multiplexer) revert CredibleAccountModule_InvalidCaller();
+             hookInitialized[wallet] = true;
+-            // @> VULN: hook install does not care that this wallet is already a validator
+             activeHook[wallet] = address(this);
+```
+
+**Why it stops the exploit.** After the multiplexer is cleared, `run()` still calls `onInstall(wallet, 2)`. That caller is the exploit, not the multiplexer, so the new check reverts with `CredibleAccountModule_InvalidCaller` and the whole `run()` rolls back. `hookInitialized` stays false, the wallet is never both hook and validator, and the original stuck state (1000 GLUE left in the wallet, `execute` returning false) does not occur. The patched Playground run reverts with profit 0. On a fresh setup the validator can still be uninstalled while the multiplexer is the hook, and `execute` pays the 1000 GLUE.
+
+**Provenance.** Shieldify recommended rejecting a hook install when the module is already a validator; the PoC's `CredibleAccountModuleFixed` control implements that recommendation. Etherspot instead required the HookMultiPlexer as `msg.sender` on hook install (`CredibleAccountModule_InvalidCaller`) in commit a233fcf. The patch applies that shipped caller check. The same commit's `postCheck` caller check and unrelated CAM/RLV edits address other findings and are left out. The TL;DR above describes the PoC control (`AlreadyValidator`); the verified patch follows the protocol's shipped check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol](patch/src/test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol); [test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling_patch.sol](test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_execute_reverts_and_N_stays` (control, original code) | PASS: `execute` returns false and 1000 GLUE stays in the wallet |
+| `test_control_uninstalls_and_execute_pays` (control, original code) | PASS: the PoC's `CredibleAccountModuleFixed` rejects the hook install, the validator uninstalls, and `execute` pays 1000 GLUE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CredibleAccountModule_InvalidCaller`; the wallet is not funded and the hook is not installed |
+| `test_patched_uninstallAndExecuteStillWork` (functionality) | PASS: a non-multiplexer hook install reverts; the validator uninstalls; `execute` pays 1000 GLUE; the multiplexer can still install the hook |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `msg.sender` / multiplexer check that now reverts.

@@ -1,0 +1,47 @@
+--- a/src/Ln.sol
++++ b/src/Ln.sol
+@@ -1,8 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-import {packedFloat} from "./Types.sol";
+-import {Float128} from "./Float128.sol";
++import {packedFloat} from "../../../src/Types.sol";
++import {Float128} from "../../../src/Float128.sol";
+ 
+ /**
+  * @title Natural Logarithm Floating-Point Library
+@@ -15,6 +15,7 @@
+ 
+     // These constants are used in an inline assembly block and must direct number constants
+     uint constant MANTISSA_MASK = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;
++    uint constant MANTISSA_SIGN_MASK = 0x1000000000000000000000000000000000000000000000000000000000000;
+     uint constant MANTISSA_L_FLAG_MASK = 0x2000000000000000000000000000000000000000000000000000000000000;
+     uint constant EXPONENT_MASK = 0xfffc000000000000000000000000000000000000000000000000000000000000;
+     uint constant ZERO_OFFSET = 8192;
+@@ -65,6 +66,14 @@
+         int exponent;
+         bool inputL;
+         assembly {
++            if or(iszero(input), and(input, MANTISSA_SIGN_MASK)) {
++                let ptr := mload(0x40) // Get free memory pointer
++                mstore(ptr, 0x08c379a000000000000000000000000000000000000000000000000000000000) // Selector for method Error(string)
++                mstore(add(ptr, 0x04), 0x20) // String offset
++                mstore(add(ptr, 0x24), 22) // Revert reason length
++                mstore(add(ptr, 0x44), "float128: ln undefined")
++                revert(ptr, 0x64) // Revert data length is 4 bytes for selector and 3 slots of 0x20 bytes
++            }
+             inputL := gt(and(input, MANTISSA_L_FLAG_MASK), 0)
+             mantissa := and(input, MANTISSA_MASK)
+             exponent := sub(shr(EXPONENT_BIT, and(input, EXPONENT_MASK)), ZERO_OFFSET)
+--- a/test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol
++++ b/test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non.sol
+@@ -9,7 +9,7 @@
+ // foundry.toml; its runtime is injected into anvil_state.json at that address.
+ import {packedFloat} from "../src/Types.sol";
+ import {Float128} from "../src/Float128.sol";
+-import {Ln} from "../src/Ln.sol";
++import {Ln} from "../patch/src/src/Ln.sol";
+ 
+ /// @notice Minimal real ERC20 — the settlement asset boundary. Full transfer accounting so the
+ /// harm is a genuine token balance delta, not a mock.

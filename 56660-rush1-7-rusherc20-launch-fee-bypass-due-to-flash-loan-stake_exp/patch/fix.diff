@@ -1,0 +1,26 @@
+--- a/test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol
++++ b/test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol
+@@ -58,6 +58,7 @@
+     uint256 public lastAssets;
+     uint256 public lastWithdrawn;
+     bool public pricesFromBalance;
++    mapping(address => uint256) public lastDepositBlock;
+ 
+     constructor(WETH _weth, bool _pricesFromBalance) {
+         weth = _weth;
+@@ -79,6 +80,7 @@
+         totalShares += minted;
+         sharesOf[msg.sender] += minted;
+         accounted += amt;
++        lastDepositBlock[msg.sender] = block.number;
+         lastAssets = weth.balanceOf(address(this));
+     }
+ 
+@@ -88,6 +90,7 @@
+     }
+ 
+     function withdraw(uint256 shareAmt) external returns (uint256 assets) {
++        require(block.number > lastDepositBlock[msg.sender], "same block");
+         uint256 supply = totalShares;
+         assets = shareAmt * totalAssets() / supply;
+         totalShares -= shareAmt;

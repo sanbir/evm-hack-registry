@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the protocol fee only on the base-asset report",
+  "summary": "`calculateFee` now accrues the time-based protocol fee only when `asset` is the vault's base asset, as Mellow did in PR #6. Non-base reports in the same `submitReports` batch mint no fee shares, so a year of 10% on 1000e18 shares mints 100e18 once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/pull/6/files",
+    "note": "Sherlock issue #167 recommended updating the timestamp even for non-base assets. Mellow instead moved the protocol-fee accrual inside `if (asset == $.baseAsset[vault])` in FeeManager.calculateFee (PR #6, merge 28261ee). The patch applies that shipped calculateFee change to this PoC's reduced FeeManager; updateState is left as in the original."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "patched": "patch/src/test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol"
+    }
+  ],
+  "test": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Fee recipient shares mismatch",
+    "label": "Reverts with Fee recipient shares mismatch: the three-report batch mints 100e18 fee shares once, not >300e18"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+    "line": 55,
+    "title": "Fix: protocol fee accrues only for the base asset",
+    "text": "calculateFee now returns 0 unless asset is the vault's base asset. The first two reports in the batch are non-base, so they mint no fee shares even though timestamps[vault] is still a year old."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "line": 187,
+      "title": "Set last fee timestamp to one year ago",
+      "text": "10% protocol fee on 1000e18 shares. A fair single accrual is 100e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "line": 208,
+      "title": "submitReports non-base, non-base, base",
+      "text": "Three reports in one batch; the base asset is last, as in the original run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "line": 55,
+      "occurrence": 1,
+      "title": "Fix: the first non-base report mints no fee",
+      "text": "calculateFee sees asset 0xA2, which is not the base asset, so it skips the year-long protocol fee. timestamps[vault] is still stale, but that no longer matters for non-base reports."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "line": 55,
+      "occurrence": 3,
+      "title": "The base-asset report accrues the year once",
+      "text": "The third report is the base asset, so calculateFee mints the single 100e18 protocol fee. updateState then writes the current timestamp."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol",
+      "line": 216,
+      "title": "The exploit's >300e18 check reverts",
+      "text": "feeShares is 100e18, not more than 300e18, so require(feeShares > 300 ether) reverts with Fee recipient shares mismatch and the run is rolled back."
+    }
+  ]
+}

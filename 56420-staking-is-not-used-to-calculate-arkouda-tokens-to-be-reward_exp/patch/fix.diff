@@ -1,0 +1,10 @@
+--- a/test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol
++++ b/test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol
+@@ -46,6 +46,7 @@
+ 
+     function claimReward(uint256 tokenId) external {
+         require(ownerOf[tokenId] == msg.sender, "holder");
++        require(staked[tokenId], "not staked");
+         require(rewardGenerationStartTime != 0, "not started");
+         require(block.timestamp >= rewardGenerationStartTime, "before start");
+         uint256 daysHeld = (block.timestamp - acquiredAt[tokenId]) / 1 days;

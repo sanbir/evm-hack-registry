@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call activateBoost with the user and the validator pubkey",
+  "summary": "`IWrongBoost.activateBoost` and the call in `_tryToBoost` now use `activateBoost(address user, bytes pubkey)`. The queued boost pays 7 to the user, so the run's check that the one-argument call reverted fails and the mint is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov H-05 says to follow BGT and call activateBoost(address user, bytes pubkey). The report's fixes-review commit ce3f41d9d96211fdcd6fb4a68510fa8195c90637 is in the private roots-fi/roots-core repository (the commit URL 404s), so the shipped diff is not available and the patch follows the recommendation. This synthetic's BGT transfers its 7 to the user argument and ignores the pubkey bytes; the stored validator address is passed as that pubkey, the same recipient pokeFixed already pays. Passing address(this) would leave the caller at 0, which the control treats as the failure. The interface is still named IWrongBoost so the exploit constructor is unchanged. Storage layout and Staker's external functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol",
+      "patched": "patch/src/test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol"
+    }
+  ],
+  "test": "test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "boost should revert",
+    "label": "Reverts with boost should revert: the two-arg call pays the 7 to the user, so the check that the boost reverted fails and the mint is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 68,
+    "title": "Fix: activateBoost is called with the user and the pubkey",
+    "text": "rewardCache.activateBoost(user, abi.encodePacked(validator)) matches BGT's activateBoost(address, bytes). BGT transfers 7 to the user. The one-argument selector is no longer used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same run: 7 reward tokens are minted to the vault",
+      "text": "run() starts as before. The vault is credited 7, the amount the boost should pay."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The queued boost is 7 and the block delta is 8192",
+      "text": "setBoost stores both integers in this transaction. The threshold in the code is 8191."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "blockDelta is stored above the threshold",
+      "text": "queued is 7 and blockDelta is 8192, so the boost call is reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "poke tries to activate the boost",
+      "text": "The same poke(user) call as in the vulnerable run. The user is the caller of run()."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "Fix: the two-argument activateBoost pays the user",
+      "text": "The call is activateBoost(user, abi.encodePacked(validator)). The one-argument selector is not used. BGT's transfer of 7 runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 44,
+      "title": "BGT transfers 7 to the user",
+      "text": "activateBoost transfers PAY, 7, from the vault to the user passed into poke. The vault balance becomes 0 and the call returns true."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The caller holds 7, so the run reverts",
+      "text": "paid is the caller's balance, now 7, and the vault balance read just before is 0. require(boosted == false) then reverts with boost should revert. The mint is rolled back, so the vault is not left holding 7."
+    }
+  ]
+}

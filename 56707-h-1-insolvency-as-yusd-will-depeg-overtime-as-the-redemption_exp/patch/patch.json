@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size redemption collateral off the YUSD that will be burned",
+  "summary": "`approveRedeemRequest` now computes the insurance fee first and quotes collateral from `burnAmount`. A 100 YUSD order with the stored 1000 bps fee pays 90 collateral and leaves 10 in the pool against the 10 fee YUSD.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-04-aegis-op-grant-judging/issues/1",
+    "note": "Sherlock H-1 recommends computing the redeem fee first and passing burnAmount into the collateral quote. Duplicate reports (#78, #127, #293, #451, #477) ask for the same change. The judging issue is labeled Sponsor Confirmed and Won't Fix; no protocol fix commit was found. This reduction has no oracle, so the patch quotes burnAmount through the same 1:1 quoteCollateral path. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "patched": "patch/src/test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol"
+    }
+  ],
+  "test": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "received 100",
+    "label": "Reverts with received 100: the patched approval pays 90 collateral, so the run's check that the redeemer got 100 fails and the pool keeps its 100 collateral"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+    "line": 77,
+    "title": "Fix: collateral is quoted from the 90 YUSD that will be burned",
+    "text": "The fee split now runs first: burnAmount is 90 and fee is 10. quoteCollateral is then called with 90, so the 1:1 rate pays 90 collateral and 10 stays in the pool against the fee YUSD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "line": 104,
+      "title": "Same run: approve the 100 YUSD redemption",
+      "text": "run() starts as before. The order escrowed 100 YUSD against 100 collateral, and the stored fee rate is 1000 bps."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "line": 76,
+      "title": "The 10 percent fee is taken first",
+      "text": "burnAmount is 90 and fee is 10. Collateral has not been quoted yet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "line": 77,
+      "title": "Fix: the quote uses burnAmount 90",
+      "text": "quoteCollateral(90) returns 90. The full order amount is no longer the collateral figure."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "line": 82,
+      "title": "90 collateral is transferred to the redeemer",
+      "text": "The pool keeps 10 collateral. Fair for 90 burned YUSD is 90."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol",
+      "line": 106,
+      "title": "The run's check for 100 collateral reverts",
+      "text": "require(received == 100) fails with received 100. The whole run is rolled back: the redeemer holds 0 collateral and the pool still holds 100."
+    }
+  ]
+}

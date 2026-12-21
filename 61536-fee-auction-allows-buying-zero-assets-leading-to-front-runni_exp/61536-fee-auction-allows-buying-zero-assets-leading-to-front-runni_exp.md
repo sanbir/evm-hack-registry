@@ -83,6 +83,35 @@ The searcher holds the entire 1000 token basket. The victim's payment balance go
 
 Revert in `_transferOutAssets` when the sum of balances that would be transferred is zero, and do it before `transferFrom` of the payment token. Longer term, bind a buy to a specific auction id so a front-run cannot retarget it.
 
+## Fix
+
+**Revert a buy when the auction transfers no assets.** `_transferOutAssets` now requires that the summed balances are greater than zero. A buy of an empty basket reverts with `zero assets` before payment is pulled. Storage layout and the `buy(address[],address)` interface are unchanged.
+
+```diff
+             total += bal;
+         }
++        require(total > 0, "zero assets"); // FIX: revert before payment if the basket is empty
+     }
+```
+
+**Why it stops the exploit.** The first buy still transfers the 1000 token basket and doubles `startPrice` to 200. The second buy then finds every listed balance at 0, so `total` is 0 and the new check reverts. Payment is not pulled. Because both buys sit in one `run()`, the revert unwinds the whole call: the auction still holds 1000, the victim still holds 200, and `zeroAssetPaid` stays 0.
+
+**Provenance.** Trail of Bits TOB-CAP-13 recommends reverting when the sum of asset balances is zero, before payment is accepted ([report](https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf)). CAP later shipped caller-supplied `_maxPrice` and `_minAmounts` in [PR #92](https://github.com/cap-labs-dev/cap-contracts/pull/92). Those change the `buy` interface and only protect a caller who sets the bounds. This PoC's `buy(assets, receiver)` has neither parameter, so the patch applies the report's short-term check. The sample `require(bal > 0)` on each asset in the vulnerable-code section is stricter than the recommendation, because a basket may list a token whose balance is already zero; the patch checks the sum, matching `buyFixed`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol](patch/src/test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol); [test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni_patch.sol](test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_victim_pays_double_and_receives_nothing` (control, original code) | PASS: searcher takes 1000, victim pays 200 and receives 0, treasury holds 300 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `zero assets`; auction still holds 1000, victim still holds 200, treasury holds 0 |
+| `test_patched_honestBuyTakesTheBasket` (functionality) | PASS: honest buy receives 1000 for 100 and doubles the next price; a later empty buy reverts and does not take a second payment |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed auction. "Go to the fix" stops on the `require(total > 0)` that now reverts the empty buy.
+
 ## How to reproduce
 
 ```bash

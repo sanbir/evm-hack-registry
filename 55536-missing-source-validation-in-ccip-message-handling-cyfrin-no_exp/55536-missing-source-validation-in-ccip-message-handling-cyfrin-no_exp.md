@@ -79,5 +79,79 @@ _shared/run-poc/run_poc.sh 55536-missing-source-validation-in-ccip-message-handl
 
 ## Fix
 
-Validate the source before acting: `require(allowedPeers[sourceChainSelector][sender])`
-(fix commit `a03341d`).
+**Accept CCIP messages only from an allowed source-chain peer.** `_ccipReceive` now
+decodes `any2EvmMessage.sender` and requires
+`allowedPeers[any2EvmMessage.sourceChainSelector][sender]` before it marks the
+message processed or unlocks tokens. The constructor still takes the router and
+the yToken. `allowedPeers` and `owner` are appended storage; `setAllowedPeers` is
+limited to the deployer because this reduction has no administrator role. This is
+the check YieldFi shipped on `BridgeCCIP`
+([verified Base deployment](https://basescan.org/address/0xb3138a82c715cab9ea8247631b653f6e48385c30#code)):
+the receive path reverts with `!allowed` unless the source chain and sender are a
+registered peer.
+
+```diff
+     mapping(bytes32 => bool) public processedMessages;
++    mapping(uint64 => mapping(address => bool)) public allowedPeers;
++    address public owner;
+ 
+     constructor(address _router, address _localYToken) CCIPReceiver(_router) {
+         localYToken = _localYToken;
++        owner = msg.sender;
+     }
+ 
++    function setAllowedPeers(uint64 peerChainId, address peer, bool allowed) external {
++        require(msg.sender == owner, "!owner");
++        allowedPeers[peerChainId][peer] = allowed;
++    }
++
+     function _ccipReceive(Client.Any2EVMMessage memory any2EvmMessage) internal override {
+         bytes memory message = abi.decode(any2EvmMessage.data, (bytes));
+         BridgeSendPayload memory payload = Codec.decodeBridgeSendPayload(message);
+         bytes32 _hash = keccak256(abi.encode(message, any2EvmMessage.messageId));
+         require(!processedMessages[_hash], "processed");
++        address sender = abi.decode(any2EvmMessage.sender, (address));
++        require(allowedPeers[any2EvmMessage.sourceChainSelector][sender], "!allowed");
+         processedMessages[_hash] = true;
+         require(payload.amount > 0, "!amount");
+-        // @audit-issue NO validation of any2EvmMessage.sourceChainSelector / sender
+         // audited "..." action: unlock (L1) / mint (L2) to payload.to
+         IBridgeToken(localYToken).transfer(payload.to, payload.amount);
+     }
+```
+
+**Why it stops the exploit.** `run()` still forges a payload paying the attacker
+1,000 yUSD and still asks the router double to deliver it from chain `424242` and
+sender `0xbaD0…baD0`. `_ccipReceive` now looks up that pair in `allowedPeers`.
+Neither value was registered, so the require reverts with `!allowed` before the
+unlock. The attacker stays at 0 yUSD and the bridge keeps the 1,000 yUSD pool. A
+message from a registered peer still unlocks `payload.amount` to `payload.to`.
+
+**Provenance.** Cyfrin recommended checking `allowedPeers` at the start of
+`_ccipReceive` and reverting with `"allowed"`. YieldFi instead kept the decode
+and processed-hash require first, then checks the decoded sender and reverts with
+`"!allowed"` (the finding cites commit `a03341d`; `YieldFiLabs/contracts` is no
+longer available). The same check is in the verified `BridgeCCIP` deployed on
+Base at `0xb3138a82c715cab9ea8247631b653f6e48385c30`. The live contract gates
+`setAllowedPeers` with `onlyAdmin`; this reduction has no administrator, so the
+setter is limited to the constructor deployer.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol](patch/src/test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol);
+[test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no_patch.sol](test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no_patch.sol)
+runs the same `Exploit` against it. The control is the PoC's own
+[test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no_exp.sol](test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no_exp.sol).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_untrustedSourceCanDrainBridge` (control, original code) | PASS: attacker receives 1,000 yUSD and the bridge pool goes to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `!allowed`; attacker stays at 0 and the bridge keeps 1,000 yUSD |
+| `test_patched_trustedPeerUnlocksPool` (functionality) | PASS: a registered peer unlocks 250 yUSD to the recipient; a different sender on that chain still reverts with `!allowed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed bridge. "Go to the fix" stops on the
+`allowedPeers` require that reverts with `!allowed`.

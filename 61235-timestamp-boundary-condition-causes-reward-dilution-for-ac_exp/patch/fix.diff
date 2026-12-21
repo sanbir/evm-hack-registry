@@ -1,0 +1,11 @@
+--- a/test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol
++++ b/test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol
+@@ -60,7 +60,7 @@
+ 
+     // VERBATIM vulnerable boundary check from the finding
+     function _wasActiveAt(uint48 enabledTime, uint48 disabledTime, uint48 timestamp) private pure returns (bool) {
+-        return enabledTime != 0 && enabledTime <= timestamp && (disabledTime == 0 || disabledTime >= timestamp); // @> `>=` counts an operator disabled exactly at `timestamp` as still active
++        return enabledTime != 0 && enabledTime <= timestamp && (disabledTime == 0 || disabledTime > timestamp); // FIX: disabled at `timestamp` is not active
+     }
+ 
+     function getOperatorStake(address operator, uint48, uint96) public view returns (uint256 stake) {

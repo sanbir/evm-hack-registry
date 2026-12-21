@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the NFT to be staked before claimReward mints Arkouda",
+  "summary": "`claimReward` now requires `staked[tokenId]`. An owner who never called `stakeCBWC` cannot mint the 100 ARK that 10 days held would otherwise pay. A staked NFT still mints that amount.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xaB84Ad4586EaE34B1849d790B51eF4Cd0CA58e65#code",
+    "note": "Zokyo recommended adding a staking contract and reimplementing Arkouda minting (report https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-02-27-CWBC.md). The verified Arkouda at 0xaB84Ad4586EaE34B1849d790B51eF4Cd0CA58e65 is the staking design that shipped: claimRewards uses isTokenOwner, which requires tokenOwner[id] == msg.sender (CALLER_IS_NOT_STAKER), and lastUpdate is written only in stakeCBWC. This reduction records the stake as staked[tokenId] and leaves ownerOf with the holder, so the same gate is require(staked[tokenId], \"not staked\"). Accrual stays daysHeld * BASE_REWARD, matching the PoC's staked path. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "patched": "patch/src/test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol"
+    }
+  ],
+  "test": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not staked",
+    "label": "Reverts with not staked: token 1 was never staked, so claimReward mints nothing and the holder receives 0 ARK"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+    "line": 49,
+    "title": "Fix: claimReward requires staked[tokenId]",
+    "text": "Token 1 was minted and never staked. claimReward still sees the holder, then require(staked[tokenId], \"not staked\") fails. The 10 days * 10 ARK mint does not run, and the holder is paid 0 ARK."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "line": 119,
+      "title": "Same run: token 1 is minted and left unstaked",
+      "text": "run() deploys Arkouda and mints token 1 to the exploit. stakeCBWC is not called for this id."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "line": 36,
+      "title": "mintNft records the unstaked owner",
+      "text": "ownerOf[1] is the exploit. staked[1] stays false. The holding clock is still timestamp 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "line": 122,
+      "title": "The unstaked holder calls claimReward",
+      "text": "After 10 days the exploit claims token 1, the same call that minted 100 ARK on the vulnerable code."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "line": 48,
+      "title": "The holder check still passes",
+      "text": "ownerOf[1] matches the caller. Rewards have already started, so this is not the pre-start path."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol",
+      "line": 49,
+      "title": "Fix: the unstaked claim reverts",
+      "text": "require(staked[1]) fails with not staked. No ARK is minted, run() reverts, and the holder balance stays 0."
+    }
+  ]
+}

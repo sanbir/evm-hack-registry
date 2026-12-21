@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require validateUserOp callers to be the installed wallet",
+  "summary": "`validateUserOp` now reverts `CredibleAccountModule_ModuleNotInstalled` unless `validatorInitialized[msg.sender]` is true, and reverts `CredibleAccountModule_InvalidCaller` unless `msg.sender == wallet`. An outsider can no longer move the wallet's GLUE, including after a self-install.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify recommended requiring that msg.sender installed the module (finding H-02). Etherspot shipped that check in commit bbbbf946 ('First round of audit fixes'): validateUserOp reverts CredibleAccountModule_ModuleNotInstalled when moduleInitialized[msg.sender].validatorInitialized is false. The same commit also reverts CredibleAccountModule_InvalidCaller unless msg.sender == userOp.sender, and current master still has both checks. This reduction has no PackedUserOperation; the wallet argument is the account whose GLUE moves, so the shipped caller binding is msg.sender == wallet. The patch applies both shipped checks. The PoC already carried CredibleAccountModuleFixed for the control test; that contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "patched": "patch/src/test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol"
+    }
+  ],
+  "test": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CredibleAccountModule_ModuleNotInstalled",
+    "label": "Reverts with CredibleAccountModule_ModuleNotInstalled: the outsider moves 0 GLUE and the wallet keeps 1000 GLUE"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+    "line": 78,
+    "title": "Fix: validateUserOp reverts because the caller never installed the module",
+    "text": "The outsider's userOp reaches the new installation check. validatorInitialized[msg.sender] is false, so validateUserOp reverts CredibleAccountModule_ModuleNotInstalled before transferFrom. The wallet keeps its 1000 GLUE. A later check also requires msg.sender == wallet, so a self-installed outsider still cannot move that balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 134,
+      "title": "Same attack: the wallet is funded with 1000 GLUE",
+      "text": "run() starts exactly as before. The wallet that will install the module is minted N = 1000 GLUE."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 27,
+      "title": "The wallet is credited 1000 GLUE",
+      "text": "That balance is what the outsider userOp will try to move."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 52,
+      "title": "The wallet installs the module",
+      "text": "onInstall runs with msg.sender equal to the wallet, which is the only caller that should later validate userOps."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 67,
+      "title": "validatorInitialized is set for the wallet only",
+      "text": "The wallet is marked installed. The outsider who will call validateUserOp is not."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 139,
+      "title": "An outsider submits the userOp",
+      "text": "The caller did not install the module. The signature is 65 bytes and names the bound key. Amount is 1000 GLUE."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol",
+      "line": 78,
+      "title": "Fix: the uninstalled caller is rejected",
+      "text": "validateUserOp reads validatorInitialized[msg.sender], finds it false, and reverts CredibleAccountModule_ModuleNotInstalled. transferFrom never runs, so the wallet still holds 1000 GLUE."
+    }
+  ]
+}

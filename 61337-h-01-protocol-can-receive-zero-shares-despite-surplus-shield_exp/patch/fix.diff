@@ -1,0 +1,52 @@
+--- a/test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol
++++ b/test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol
+@@ -1,14 +1,14 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity 0.8.27;
+ 
+-/*  GlueX V2 — protocol receives zero shares despite surplus (Shieldify H-01)
++/*  GlueX V2 — patched settle for Shieldify H-01.
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+-    Root cause: GluexRouter.swap subtracts partnerShare (partner surplus plus
+-    partner slippage) from surplus alone, and protocolSlippageShare has no
+-    minimum. A 50% partner surplus share and a 25% partner slippage share
+-    consume a 100-token surplus, and a zero protocol slippage share leaves
+-    the treasury transfer at 0. Vulnerable math preserved from GluexRouter.swap
+-    at the audited commit 9c754a3985. */
++    settle now requires protocolSlippageShare >= 3000 bps and reverts
++    ProtocolSlippageShareTooLow when the share is below that floor.
++    protocolSurplus is surplus - partnerSurplus, so partner slippage is
++    no longer subtracted from surplus. A 0 protocol slippage share no
++    longer pays the partner the surplus and leaves the treasury at 0.
++    Exploit and the other contracts match the original reduction. */
+ 
+ contract OutToken {
+     string public symbol = "OUT";
+@@ -36,7 +36,10 @@
+     uint256 public lastProtocolShare;
+     uint256 public lastPartnerShare;
+     uint256 public lastSurplus;
++    uint256 public constant _MIN_PROTOCOL_SLIPPAGE_SHARE_LIMIT = 3000; // 30% (3000 bps)
+ 
++    error ProtocolSlippageShareTooLow();
++
+     constructor(OutToken token_, address treasury_, address partner_) {
+         token = token_;
+         treasury = treasury_;
+@@ -50,13 +53,13 @@
+         uint256 partnerSlippageShare,
+         uint256 protocolSlippageShare
+     ) external returns (uint256 protocolShare) {
++        if (protocolSlippageShare < _MIN_PROTOCOL_SLIPPAGE_SHARE_LIMIT) revert ProtocolSlippageShareTooLow();
+         lastSurplus = surplus;
+         uint256 partnerSurplus = (surplus * partnerSurplusShare) / 10000;
+         uint256 partnerSlippage = (slippage * partnerSlippageShare) / 10000;
+         uint256 partnerShare = partnerSurplus + partnerSlippage;
+-        uint256 protocolSurplus = surplus - partnerShare;
+-        uint256 protocolSlippage = (slippage * protocolSlippageShare) / 10000; // @> VULN: protocolSlippageShare has no minimum, so this term is 0
+-        // FIX: require(protocolSlippageShare >= MIN_SHARE) before the line above
++        uint256 protocolSurplus = surplus - partnerSurplus;
++        uint256 protocolSlippage = (slippage * protocolSlippageShare) / 10000;
+         protocolShare = protocolSurplus + protocolSlippage;
+         lastPartnerShare = partnerShare;
+         lastProtocolShare = protocolShare;

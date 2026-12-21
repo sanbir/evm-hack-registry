@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the 18-decimal call value to the custom gas token's decimals",
+  "summary": "The funder debit, the inbox credit, and `pulled` now use `ceil(requiredL1CallValue / SCALE)` instead of the raw 18-decimal fee. For this 6-decimal token `SCALE` is `1e12`, so a `2e16` call value withdraws `20000` units. `requiredL1CallValue` stays the 18-decimal sum the Inbox still expects.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/across-protocol/contracts/pull/589",
+    "note": "OpenZeppelin recommended scaling getL1CallValue by the custom token's decimals before the funder withdraw and the createRetryableTicket tokenTotalFeeAmount. Across shipped that in PR #589 (merge bf55da02): getL1CallValue returns _from18ToNativeDecimals(...), which ceil-divides when native decimals are below 18. This PoC hardcodes a 6-decimal token and SCALE = 1e12, so the patch applies that ceil conversion at the three places that treat the call value as a token amount. requiredL1CallValue is left at 18 decimals because the model records and asserts that sum separately. GasScaled is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "patched": "patch/src/test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol"
+    }
+  ],
+  "test": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pulled",
+    "label": "Reverts with pulled: the funder is charged 20000 units, so the PoC's check that 2e16 left the funder fails and the 1e12 overcharge is rolled back"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+    "line": 48,
+    "title": "Fix: the funder is charged the scaled 20000 units",
+    "text": "requiredL1CallValue is still 2e16 at 18 decimals. The withdraw now divides by SCALE with ceil, so the funder loses 20000 units (0.02 of a 6-decimal token) instead of 2e16."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 42,
+      "title": "Same run: relayMessage asks for 2000000 gas",
+      "text": "RELAY_MESSAGE_L2_GAS_LIMIT is 2000000. This is still the l2GasLimit that feeds the 18-decimal fee."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 43,
+      "title": "The submission cost is still 0.01 at 18 decimals",
+      "text": "L2_MAX_SUBMISSION_COST is 1e16. The Inbox still wants this term at 18-decimal scale."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 44,
+      "title": "The gas term is still 5 gwei times 2000000",
+      "text": "L2_GAS_PRICE is 5e9. Times 2000000 is 1e16, also an 18-decimal fee."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 46,
+      "title": "A 6-decimal token still owes 20000 units",
+      "text": "2e16 / 1e12 is 20000. At 6 decimals that is 0.02 token. The patched withdraw now uses this amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 48,
+      "title": "Fix: the funder is charged 20000, not 2e16",
+      "text": "The 18-decimal call value is ceil-divided by SCALE before the debit. The funder loses 20000 units."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 49,
+      "title": "The inbox receives the same 20000 units",
+      "text": "The inbox credit uses the scaled amount. 20000 units is 0.02 token at 6 decimals, not 20000000000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol",
+      "line": 56,
+      "title": "The unscaled-pull check reverts",
+      "text": "run() still requires pulled == 2e16. pulled is 20000, so the call reverts with pulled and the withdraw is rolled back. The funder keeps 2e16."
+    }
+  ]
+}

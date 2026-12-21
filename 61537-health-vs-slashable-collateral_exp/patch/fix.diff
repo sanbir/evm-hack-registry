@@ -1,0 +1,11 @@
+--- a/test/61537-health-vs-slashable-collateral.sol
++++ b/test/61537-health-vs-slashable-collateral.sol
+@@ -17,7 +17,7 @@
+     }
+ 
+     function coverage() external view returns (uint256) {
+-        return currentCollateral;
++        return currentCollateral < slashableCollateral ? currentCollateral : slashableCollateral;
+     }
+ 
+     function slashTimestamp(address) public pure returns (uint48) {

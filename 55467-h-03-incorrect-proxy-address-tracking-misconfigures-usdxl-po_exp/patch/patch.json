@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the aToken proxy from _getUsdxlATokenProxy",
+  "summary": "`_getUsdxlATokenProxy` now stores `usdxlATokenProxy` instead of the implementation. `supply` then transfers the 1000 underlying to the proxy, writes the treasury there, and mints the 1000 aTokens there. The implementation stays at 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/lastdotnet/usdxl-core/commit/22460a4bb6d6881cabd4f90e773f9c257461a761",
+    "note": "Pashov H-03 recommended storing usdxlATokenProxy from pool reserve data and returning that field. HypurrFi's H-03 resolution (usdxl-core commit 22460a4) instead made the getter read `_getPoolInstance().getReserveData(address(usdxlToken)).aTokenAddress`. A later commit (2aba180) also pointed `updateUsdxlTreasury` at that getter. This reduction has no pool; it already holds the proxy in `usdxlATokenProxy`, and `supply` already writes treasury and mint through the getter. The patch applies the shipped intent: the getter returns the proxy, not the implementation. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "patched": "patch/src/test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol"
+    }
+  ],
+  "test": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not hit the implementation",
+    "label": "Reverts with did not hit the implementation: the getter returns the proxy, so the 1000 is not left on the implementation"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+    "line": 52,
+    "title": "Fix: the getter stores the aToken proxy",
+    "text": "_getUsdxlATokenProxy stores address(usdxlATokenProxy). The later supply uses that address, so the 1000 underlying and the 1000 aTokens go to the proxy. The implementation is no longer the tracked address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 78,
+      "title": "Same run: utils is funded with 1000 underlying",
+      "text": "run() starts as before. The 1000 is what a reserve supply should deliver to the aToken proxy."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 79,
+      "title": "The run reads the tracked aToken address",
+      "text": "The exploit still calls _getUsdxlATokenProxy, the getter later configuration uses."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 52,
+      "title": "Fix: trackedProxy is the aToken proxy",
+      "text": "The getter stores address(usdxlATokenProxy). The implementation is a different contract and is not stored."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 80,
+      "title": "Supply 1000 through the stored address",
+      "text": "supply still transfers underlying and mints aTokens on whatever _getUsdxlATokenProxy returned. That address is now the proxy."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 58,
+      "title": "1000 underlying is transferred to the proxy",
+      "text": "The hit contract is the proxy. The implementation's underlying balance stays 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 60,
+      "title": "1000 aTokens are minted on the proxy",
+      "text": "mint(user, 1000) runs on the proxy. The implementation's aToken balance for the supplier stays 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol",
+      "line": 81,
+      "title": "The run reverts: the implementation was not hit",
+      "text": "require(hit == address(impl)) fails with did not hit the implementation. The whole run is rolled back, so the implementation never keeps the 1000."
+    }
+  ]
+}

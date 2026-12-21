@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add new debt to the post-interest totalActiveDebt",
+  "summary": "`openTrove` now adds `compositeDebt` to `totalActiveDebt` after `_accrueActiveInterests()`. The cap check sees 1100 + 500 = 1600, which is above `maxSystemDebt` (1599), so the open reverts and no debt tokens are transferred.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov H-02 says to take totalActiveDebt after _accrueActiveInterests, not from a cache taken before it. The PDF summary marks H-02 Resolved and the report cites fixes-review commit ce3f41d9d96211fdcd6fb4a68510fa8195c90637 on roots-fi/roots-core; that repository is not public, so this patch follows the written recommendation on the synthetic reduction. useFreshSupply and its constructor argument stay so the exploit's two deployments are unchanged; openTrove no longer reads the flag. This model has no _updateIntegrals call, so the pre-accrual cache is removed rather than kept for that call."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55112-h-02-stale-totalactivedebt-used-in-opentrove-causing-incorre.sol",
+      "patched": "patch/src/test/55112-h-02-stale-totalactivedebt-used-in-opentrove-causing-incorre.sol"
+    }
+  ],
+  "test": "test/55112-h-02-stale-totalactivedebt-used-in-opentrove-causing-incorre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Collateral debt limit reached",
+    "label": "Reverts with Collateral debt limit reached: total stays 1000, interest stays 100, and 0 debt tokens are borrowed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 42,
+    "occurrence": 2,
+    "title": "Fix: the new debt is added to the post-interest total",
+    "text": "The checked sum is 1100 + 500 = 1600. Via-IR reports this addition twice before the value is used; this entry is the one that adds the 500 composite debt to the accrued 1100. The cap check then rejects 1600 because maxSystemDebt is 1599, and the open rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same open for 500 composite debt",
+      "text": "run() calls openTrove(500). totalActiveDebt starts at 1000, pending interest is 100, and the cap is 1599."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "occurrence": 2,
+      "title": "Accrual adds the pending 100",
+      "text": "The inlined accrual adds pendingInterest (100) to totalActiveDebt (1000). The checked result is 1100, and pending interest is cleared."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 42,
+      "occurrence": 2,
+      "title": "Fix: 500 is added to 1100",
+      "text": "_newTotalDebt is the accrued total plus compositeDebt, 1100 + 500 = 1600. The stale path stored 1000 + 500 = 1500 and skipped the 100 of interest."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "title": "The cap rejects 1600",
+      "text": "1600 is above maxSystemDebt (1599), so the require reverts with Collateral debt limit reached. The accrual rolls back: totalActiveDebt stays 1000, the 100 interest stays pending, and no debt tokens move."
+    }
+  ]
+}

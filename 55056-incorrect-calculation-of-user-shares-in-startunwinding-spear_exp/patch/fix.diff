@@ -1,0 +1,12 @@
+--- a/test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol
++++ b/test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol
+@@ -66,8 +66,7 @@
+ 
+     function startUnwinding(uint256 _shares, address recipient) external {
+         uint256 totalShares = share.totalSupply();
+-        uint256 userShares = share.balanceOf(msg.sender); // @> VULN: gateway balance, not `_shares`
+-        uint256 userReceiptToken = (userShares * totalReceiptTokens) / totalShares;
++        uint256 userReceiptToken = (_shares * totalReceiptTokens) / totalShares; // FIX: credit `_shares`, not the gateway balance
+         require(share.transferFrom(msg.sender, address(this), _shares), "pull"); // S4 only `_shares` move
+         share.burn(address(this), _shares);
+         require(userReceiptToken > 0, "zero credit");

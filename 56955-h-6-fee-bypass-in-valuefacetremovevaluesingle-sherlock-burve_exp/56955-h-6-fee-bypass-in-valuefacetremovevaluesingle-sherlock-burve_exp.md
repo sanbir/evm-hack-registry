@@ -82,6 +82,37 @@ The withdrawer receives 1000 tokens. The protocol's earnings counter stays 0. Th
 
 Pass `realRemoved` as the first argument of `mulDiv`, then set `removedBalance = realRemoved - realTax`.
 
+## Fix
+
+**Compute realTax from realRemoved instead of the unassigned return.** `removeValueSingle` now prorates the fee with `FullMath.mulDiv(realRemoved, nominalTax, removedNominal)`. `realRemoved` is assigned on the previous line, so a 1000 removal with a nominal tax of 100 records 100 of earnings and pays the caller 900. Storage layout and the external interface are unchanged. This is the fix Burve shipped ([commit ca58c88](https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc)).
+
+```diff
+         uint256 realRemoved = removedNominal;
+-        // @> VULN: removedBalance is still 0 here, so realTax is always 0
+-        uint256 realTax = FullMath.mulDiv(removedBalance, nominalTax, removedNominal);
++        // FIX: prorate the fee from realRemoved, which is already assigned
++        uint256 realTax = FullMath.mulDiv(realRemoved, nominalTax, removedNominal);
+         realTaxCharged = realTax;
+```
+
+**Why it stops the exploit.** The run still asks for a 1000 single-token removal with `minReceive` 0. `realTax` is now 100, `removedBalance` is 900, and the facet transfers 900. The exploit then reads `chargedTax` as 100, so `require(chargedTax == 0, "fee skipped")` reverts. The removal is rolled back: the facet still holds 1000, the caller receives 0, and earnings stay 0. An honest call of the same function returns 900, leaves 100 in the facet, and credits 100 of earnings.
+
+**Provenance.** Sherlock issue 311 recommended replacing `removedBalance` with `realRemoved` in the `mulDiv`. Burve shipped that substitution in `ValueFacet.removeValueSingle` ([commit ca58c88](https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc)). The same commit also changes `Closure.removeValueSingle` accounting; this PoC's `Closure` returns a fixed 1000 and 100, so the patch applies only the `ValueFacet` line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol](patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol); [test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve_patch.sol](test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_single_removal_pays_1000_and_records_no_fee` (control, original code) | PASS: charged tax 0, caller received 1000, earnings 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee skipped`; facet still holds 1000, caller balance 0 |
+| `test_patched_singleRemovalKeepsFee` (functionality) | PASS: honest removal pays 900, earnings 100, facet keeps 100; `minReceive` 901 reverts with `slip` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed facet. "Go to the fix" stops on the store of `realTaxCharged`, where via-IR records the corrected `mulDiv`.
+
 ## How to reproduce
 
 ```bash

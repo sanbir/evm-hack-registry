@@ -81,3 +81,53 @@ All deposits/withdrawals priced off `computeNAV` mis-value token1 premium exposu
 - [AuditVault finding #62092](https://github.com/Auditware/AuditVault/blob/main/findings/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.md)
 - [Code4rena 2025-06-panoptic-hypovault](https://code4rena.com/reports/2025-06-panoptic-hypovault)
 - Reduced source: `PanopticVaultAccountant.sol` @ `code-423n4/2025-06-panoptic@8ef6d86`
+
+## Fix
+
+**Compute token1 premium exposure as short minus long.** `computeNAV` now sets
+`poolExposure1` to `shortPremium.leftSlot() - longPremium.leftSlot()`, the same
+order `poolExposure0` already uses on the right slot. Storage layout and the
+external interface are unchanged. This is the fix Panoptic shipped
+([hypovault commit f034e6f](https://github.com/panoptic-labs/hypovault/commit/f034e6f7ea14d8fd24f8547328bd2aaf7ad053bb)).
+
+```diff
+-            // token1 premium operands reversed (long - short instead of short - long)
+-            poolExposure1 = int256(uint256(longPremium.leftSlot()))
+-                - int256(uint256(shortPremium.leftSlot())); // @> VULN: reversed short/long for token1
+-            // FIX: int256(uint256(shortPremium.leftSlot())) - int256(uint256(longPremium.leftSlot()));
++            // token1 premium: short is an asset, long is a liability (same as poolExposure0)
++            poolExposure1 = int256(uint256(shortPremium.leftSlot()))
++                - int256(uint256(longPremium.leftSlot())); // FIX: short - long for token1
++            // was: long.left - short.left
+```
+
+**Why it stops the exploit.** The run configures short left 150e18 and long left
+50e18, seeds 1000e18 cash, then reads NAV. With the operands swapped, token1
+contributes +100e18 instead of −100e18, so `computeNAV` returns 1250e18. The
+run's `require(buggyNav == 1050e18, "buggy nav")` reverts, the later 1050e18
+deposit and redeem never execute, and the 100e18 extraction does not happen.
+
+**Provenance.** Code4rena H-01 recommended calculating `poolExposure1` the same
+way as `poolExposure0`. Panoptic applied that swap in
+[f034e6f7ea](https://github.com/panoptic-labs/hypovault/commit/f034e6f7ea14d8fd24f8547328bd2aaf7ad053bb)
+("fix: inverted premium sign…", merged as PR #2). The patch applies only that
+premium-sign change to this PoC's reduced `computeNAV`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol](patch/src/test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol);
+[test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a_patch.sol](test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: buggy NAV 1050e18, correct NAV 1250e18, attacker profit 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `buggy nav`; vault cash 0 after rollback, profit 0; `computeNAV` returns 1250e18 |
+| `test_patched_depositRedeemAtFairNav` (functionality) | PASS: deposit 1250e18 mints 1000e18 fair shares; redeem returns 1250e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed accountant. "Go to the fix" stops on the `poolExposure1` line that
+now subtracts long premium from short premium.

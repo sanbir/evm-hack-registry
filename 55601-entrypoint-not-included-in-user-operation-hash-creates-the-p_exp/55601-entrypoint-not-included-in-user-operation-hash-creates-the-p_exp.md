@@ -92,6 +92,60 @@ Alice authorized a single 1 DGUSD payment. The replay on the second EntryPoint m
 
 Include the EntryPoint in `PACKED_USER_OP_TYPEHASH` and in `getPackedUserOperationHash` on both `DeleGatorCore` and `EIP7702DeleGatorCore`. MetaMask did this in [1f91637](https://github.com/MetaMask/delegation-framework/commit/1f91637e7f61d03e012b7c9d7fc5ee4dc86ce3f3). With that field present, the second execution reverts.
 
+## Fix
+
+**Include the EntryPoint in the packed userOp hash.** `PACKED_USER_OP_TYPEHASH` gains `,address entryPoint`, and `getPackedUserOperationHash` encodes that address after the packed fields. `validateUserOp` still recovers Alice and pays Bob; it now checks a digest bound to the calling EntryPoint. Storage layout is unchanged. The hash getters take the EntryPoint as an argument because this reduction has no stored `entryPoint` immutable.
+
+This is the fix MetaMask shipped ([1f91637](https://github.com/MetaMask/delegation-framework/commit/1f91637e7f61d03e012b7c9d7fc5ee4dc86ce3f3)).
+
+```diff
+     bytes32 public constant PACKED_USER_OP_TYPEHASH = keccak256(
+-        "PackedUserOperation(address sender,uint256 nonce,bytes initCode,bytes callData,bytes32 accountGasLimits,uint256 preVerificationGas,bytes32 gasFees,bytes paymasterAndData)"
++        "PackedUserOperation(address sender,uint256 nonce,bytes initCode,bytes callData,bytes32 accountGasLimits,uint256 preVerificationGas,bytes32 gasFees,bytes paymasterAndData,address entryPoint)"
+     );
+...
+-    function getPackedUserOperationHash(PackedUserOperation calldata _userOp) public pure returns (bytes32) {
+-        // @> VULN: userOp hash omits the EntryPoint, so one signature replays on any EntryPoint
++    function getPackedUserOperationHash(PackedUserOperation calldata _userOp, address entryPoint) public pure returns (bytes32) {
+         return keccak256(
+             abi.encode(
+                 PACKED_USER_OP_TYPEHASH,
+                 _userOp.sender,
+                 _userOp.nonce,
+                 keccak256(_userOp.initCode),
+                 keccak256(_userOp.callData),
+                 _userOp.accountGasLimits,
+                 _userOp.preVerificationGas,
+                 _userOp.gasFees,
+-                keccak256(_userOp.paymasterAndData)
++                keccak256(_userOp.paymasterAndData),
++                entryPoint
+             )
+         );
+     }
+...
+-        bytes32 digest = this.getPackedUserOperationTypedDataHash(_userOp);
++        bytes32 digest = this.getPackedUserOperationTypedDataHash(_userOp, msg.sender);
+```
+
+**Why it stops the exploit.** The Playground signature was made over the digest that omitted the EntryPoint. On the patched account, `validateUserOp` hashes with EntryPoint A, `ecrecover` does not return Alice, and the first `handleOps` reverts `sig`. Bob is paid 0 and the account keeps 2 DGUSD. EntryPoint B is never reached. A signature made for EntryPoint A still pays Bob 1 DGUSD once; the same bytes revert `sig` on EntryPoint B.
+
+**Provenance.** Cyfrin recommended including the EntryPoint in `getPackedUserOperationHash` on both cores. MetaMask shipped that in `1f91637`: the typehash gained `,address entryPoint`, the production hash became `view`, and the stored immutable `entryPoint` was appended to the encode. This patch applies that typehash and encoded field. The reduction has no stored EntryPoint and one account is shared by two EntryPoints, so the hash takes the executing EntryPoint as an argument and `validateUserOp` passes `msg.sender`. The getters stay `pure` because the EntryPoint is a parameter.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol](patch/src/test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol); [test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p_patch.sol](test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_entrypoint_replays_signature_and_pays_again` (control, original code) | PASS: paidOnA 1 DGUSD, replayed 1 DGUSD, Bob 2 DGUSD, account 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `sig`; Bob 0, account keeps 2 DGUSD |
+| `test_patched_signedUserOpPaysOnceOnItsEntryPoint` (honest userOp) | PASS: EntryPoint A pays Bob 1 DGUSD; the same signature reverts `sig` on EntryPoint B |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed account. "Go to the fix" stops on `validateUserOp` hashing with the calling EntryPoint, which then reverts `sig`.
+
 ## How to reproduce
 
 ```bash

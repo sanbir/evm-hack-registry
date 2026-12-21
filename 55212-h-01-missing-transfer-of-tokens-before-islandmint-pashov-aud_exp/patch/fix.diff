@@ -1,0 +1,11 @@
+--- a/test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol
++++ b/test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol
+@@ -105,7 +105,7 @@
+     }
+ 
+     function mint(address recipient, uint128 liq) external {
+-        // @> VULN: island.mint is called with no token transfer, so shares are minted against an empty balance
++        island.underlying().transferFrom(msg.sender, address(island), uint256(liq));
+         island.mint(recipient, liq);
+     }
+ }

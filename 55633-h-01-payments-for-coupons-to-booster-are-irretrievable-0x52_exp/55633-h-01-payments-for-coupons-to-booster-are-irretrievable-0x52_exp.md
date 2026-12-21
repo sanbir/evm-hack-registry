@@ -79,3 +79,50 @@ verify that:
 - [Buffer v2.5 `Booster.sol` @ `84b6060`](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/blob/84b6060b4447b2550de595202e8820c7f515988b/contracts/core/Booster.sol#L80-L100)
 - [0x52 report — 2023-07-26 Buffer v2.5](https://github.com/solodit/solodit_content/blob/main/reports/0x52/2023-07-26-Buffer-v2.5.md)
 - [Fix PR #8 (fees to admin)](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/8)
+
+## Fix
+
+**Send coupon payments to admin instead of the Booster.** `buy()` now transfers `couponPrice` to `admin`, which the constructor sets to the deployer. The `buy` signature and the rest of the Booster surface are unchanged; the constructor now records `address admin`. This is the fix Buffer shipped ([PR #8](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/8), commit [`ab87868`](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/commit/ab8786829d8d7f371973647c9684474bddd09361)).
+
+```diff
+     bytes32 public constant OPTION_ISSUER_ROLE =
+         keccak256("OPTION_ISSUER_ROLE");
++    address admin;
+ 
+     mapping(address => mapping(address => UserBoostTrades))
+         public userBoostTrades;
+     mapping(uint8 => uint8) public nftTierDiscounts;
+ 
+     constructor(address _nft) {
+         nftContract = ITraderNFT(_nft);
++        admin = msg.sender;
+         _setupRole(DEFAULT_ADMIN_ROLE, msg.sender);
+     }
+...
+         uint256 price = couponPrice - discount;
+         require(token.balanceOf(user) >= price, "Not enough balance");
+ 
+-        token.safeTransferFrom(user, address(this), couponPrice);
++        token.safeTransferFrom(user, admin, couponPrice);
+         userBoostTrades[tokenAddress][user]
+             .totalBoostTrades += MAX_TRADES_PER_BOOST;
+```
+
+**Why it stops the exploit.** The recorded buy still runs, but `safeTransferFrom` credits `admin` rather than the Booster. In this PoC the Exploit deployed the Booster, so `admin` is the Exploit and the Booster's PAY balance stays 0. `require(trappedInBooster == COUPON_PRICE)` then reverts with `payment did not land in booster`. An honest buyer still receives the boost credit; the 5,000 PAY sits with admin and can be moved.
+
+**Provenance.** 0x52 recommended transferring fees to a configurable address such as admin. Buffer implemented that in PR #8 by sending the coupon payment to `admin` rather than the Booster. The patch applies that shipped change to the inlined `Booster`. Later protocol code also transfers `price` rather than `couponPrice` (finding M-01); that is a separate issue and is left unchanged here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol](patch/src/test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol); [test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52_patch.sol](test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_CouponPaymentIsPermanentlyTrapped` (control, original code) | PASS: buyer pays 5,000 PAY; Booster holds 5,000 PAY; 0 retrieval functions |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `payment did not land in booster`; Booster holds 0 PAY |
+| `test_patched_buySendsPaymentToAdmin` (honest buy) | PASS: user pays 5,000 PAY, admin receives 5,000 PAY, Booster holds 0, boost credited, admin can move the fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Booster. "Go to the fix" stops on the `safeTransferFrom` that now sends the coupon payment to `admin`.

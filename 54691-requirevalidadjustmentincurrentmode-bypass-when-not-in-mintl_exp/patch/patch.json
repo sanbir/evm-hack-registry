@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the mintList early return so adjustment checks always run",
+  "summary": "`_requireValidAdjustmentInCurrentMode` no longer returns when `BorrowerOperations` is off `thUSD.mintList`. `withdrawColl` still requires the new ICR to be at least MCR, so the dust withdrawal reverts instead of leaving an undercollateralized trove.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Threshold-USD/dev/commit/e05abc29676bc3ce86469a91a49ec62e9a8255e6",
+    "note": "Threshold removed the deprecated-mode special case in BorrowerOperations (commit e05abc2, 21 Jun 2023) so the normal-mode and recovery-mode checks always run. Cantina's short-term recommendation was the same: do not return early. The report quotes a bare return; the commit deleted a later form of that branch that still called _requireICRisAboveMCR before returning, which skipped recovery-mode and TCR checks. This reduction copies the report's bare return and has no TCR, so the patch deletes that return and leaves the reduction's existing MCR, NICR, and recovery-mode requires in place for both states."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54691-requirevalidadjustmentincurrentmode-bypass-when-not-in-mintl.sol",
+      "patched": "patch/src/test/54691-requirevalidadjustmentincurrentmode-bypass-when-not-in-mintl.sol"
+    }
+  ],
+  "test": "test/54691-requirevalidadjustmentincurrentmode-bypass-when-not-in-mintl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ICR < MCR",
+    "label": "Reverts with ICR < MCR: Alice receives 0 COLL, the 300 COLL stays in BorrowerOperations, and no THUSD debt is booked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 154,
+    "title": "Fix: the dust withdrawal fails the ICR check",
+    "text": "The mintList early return is gone, so this require runs after BorrowerOperations was removed from the mint list. One wei of collateral against 100 ether of debt has ICR 0, below MCR (1.1e18). The call reverts ICR < MCR and rolls the whole run back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Alice opens a healthy 300% ICR trove",
+      "text": "run() starts as before. 300 COLL is posted against 100 THUSD of debt, and minting still succeeds because BorrowerOperations is on the mint list."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "BorrowerOperations is removed from the mint list",
+      "text": "The system is deprecated. On the original code the adjustment guard would return here and skip the ICR check. That branch is gone."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The attack sizes a withdrawal that leaves 1 wei",
+      "text": "withdrawAmt is 300 ether minus 1 wei, the same amount that used to push the trove's ICR to 0 while leaving the 100 THUSD debt in place."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "Alice calls withdrawColl for that amount",
+      "text": "The call enters BorrowerOperations. Collateral and debt are not updated yet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 154,
+      "title": "Fix: ICR 0 is below MCR, so the withdrawal reverts",
+      "text": "newICR is 0, MCR is 1.1e18, and the require reverts with ICR < MCR. Alice's COLL balance stays 0, the 300 COLL stays in BorrowerOperations, and no trove debt is left behind."
+    }
+  ]
+}

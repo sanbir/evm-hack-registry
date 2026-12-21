@@ -111,3 +111,45 @@ Cap utilization at `1e18` inside `calculateFee`. For the sponsored charge, pass 
 
 - `severity/high` · `sector/defi`
 - `vuln/defi/fee-calculation` · `vuln/logic/utilization` · `vuln/arithmetic/ratio`
+
+## Fix
+
+**Cap utilization at 100% in calculateFee.** `calculateFee` now stores `min(raw utilization, 1e18)` before the fee curve runs. Storage layout and the `calculateFee` interface are unchanged. This is the fix Rush Trading shipped ([commit 2ba660b](https://github.com/rush-trading/contracts/commit/2ba660b19dc5f4828f904d983a38d893d4a300e7)).
+
+```diff
+     function calculateFee(Params calldata params) external returns (uint256 totalFee, uint256 reserveFee) {
+         uint256 feeRate = BASE_FEE_RATE;
+-        lastUtilization = _mulDiv(params.outstandingLiquidity + params.newLiquidity, 1e18, params.totalLiquidity); // @> VULN: snapshot total is the divisor, and the ratio is not capped at 1e18
++        lastUtilization = _min(_mulDiv(params.outstandingLiquidity + params.newLiquidity, 1e18, params.totalLiquidity), 1e18); // FIX: utilization cannot exceed 100%
+         uint256 utilizationRatio = lastUtilization;
+
+         if (utilizationRatio > OPTIMAL_UTILIZATION_RATIO) {
+@@
+     function _mulDiv(uint256 x, uint256 y, uint256 d) internal pure returns (uint256) {
+         return (x * y) / d;
++    }
++
++    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
++        return a < b ? a : b;
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack still seeds 1 wei, deposits 1 ether without snapshotting, and charges a 0.00001 ether, 1 second sponsored launch. The raw ratio is still `1e31`, but `_min` stores `1e18`. Slope 2 then prices 100% utilization: the sponsor would pay **558092 wei**, and the LP share of that fee is **502282 wei**. The run still requires `utilization == 10 ** 31`, so it reverts with `U`. The whole call is rolled back: the sponsor keeps 10 WETH and the attacker withdraws nothing. A fresh snapshot still bills **317097 wei**.
+
+**Provenance.** Hexens recommended `max(actualTotalLiquidity, snapshotTotalLiquidity)` on the sponsored path in `RushRouterAlpha` and `min(actualTotalLiquidity, snapshotTotalLiquidity)` on `LiquidityDeployer`. Rush Trading instead capped the ratio inside `FeeCalculator` (`Math.min(Math.mulDiv(...), 1e18)`). The patch follows that shipped cap. This synthetic has no `Math` library, so it uses a local `_min` helper.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol](patch/src/test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol); [test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and_patch.sol](test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_snapshot_inflates_sponsor_fee` (control, original code) | PASS: utilization `1e31`, sponsor pays 5945585996749963533 wei, LP profit 5351027397074967174 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `U`; sponsor not charged, pool still holds the 1 wei seed |
+| `test_patched_freshSnapshotStillChargesSmallFee` (honest launch) | PASS: fresh snapshot bills 317097 wei, LP share 285387 wei |
+| `test_patched_staleSnapshotChargesCappedFee` (stale snapshot, patched calculator) | PASS: utilization `1e18`, sponsor pays 558092 wei, LP share 502282 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed calculator. "Go to the fix" stops on the `_min` that stores utilization as `1e18`.

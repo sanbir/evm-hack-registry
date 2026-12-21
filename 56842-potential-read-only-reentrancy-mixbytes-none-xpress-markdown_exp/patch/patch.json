@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrease the trader balance before the withdraw transfer",
+  "summary": "`LOB.withdraw` now subtracts `balances[msg.sender]` before `token.transfer`. A callback that reads `getTraderBalance` during the transfer sees the post-withdraw credit, so a lender that prices loans off that view pays nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md",
+    "note": "MixBytes recommended updating the trader balance before transferring the external tokens. The report marks finding 3 Fixed in longgammalabs/hanji-contracts commit 70b15ec4d9e7578248141604503843716a67d875; the client wrote that Check-Effects-Interactions was used. That contracts repository is no longer public, so the patch applies the same CEI reorder to this PoC's LOB.withdraw. Storage layout and the external interface are unchanged. LOBFixed in the same file is left as the original control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "patched": "patch/src/test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol"
+    }
+  ],
+  "test": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The callback sees getTraderBalance 0, the lender keeps its 1000 BOOK, and the attacker EOA receives nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+    "line": 76,
+    "title": "Fix: the transfer runs after the balance write",
+    "text": "withdraw already subtracted balances[msg.sender]. token.transfer still notifies the trader, but getTraderBalance now returns 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 178,
+      "title": "Same attack: the book shows 1000 before the withdraw",
+      "text": "The trader deposited 1000 BOOK. The lender holds another 1000 BOOK and still prices loans off getTraderBalance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 73,
+      "title": "withdraw still checks the booked credit",
+      "text": "The require that balances[msg.sender] covers the 1000 still runs, then the booked credit is decreased."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 76,
+      "title": "Fix: the transfer notifies after the write",
+      "text": "token.transfer still calls onTokensReceived. The stored credit is already 0, so the callback cannot see the old 1000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 135,
+      "title": "The callback reads a zero balance",
+      "text": "getTraderBalance returns 0, so the stale 1000 the lender used to trust is gone."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 136,
+      "title": "The lender is not asked to pay",
+      "text": "stale is 0, so the callback skips borrow. The lender keeps its 1000 BOOK."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 180,
+      "title": "The recorded view was 0",
+      "text": "staleSeen is 0. The trader still received the honest 1000 withdraw."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56842-potential-read-only-reentrancy-mixbytes-none-xpress-markdown.sol",
+      "line": 183,
+      "title": "The attacker EOA receives nothing",
+      "text": "attackerGot is 0. The extra 1000 never left the lender."
+    }
+  ]
+}

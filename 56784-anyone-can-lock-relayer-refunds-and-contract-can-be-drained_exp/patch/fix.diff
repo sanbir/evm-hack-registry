@@ -1,0 +1,13 @@
+--- a/test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol
++++ b/test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol
+@@ -53,8 +53,8 @@
+     function claimRelayerRefund(address l2TokenAddress, address refundAddress) external {
+         uint256 refundAmount = relayerRefund[l2TokenAddress][msg.sender];
+         require(refundAmount > 0, "no refund");
+-        relayerRefund[l2TokenAddress][refundAddress] = 0;
+-        // @> VULN: zeroes refundAddress, not msg.sender, so the caller's credit survives
++        relayerRefund[l2TokenAddress][msg.sender] = 0;
++        // FIX: zeroes msg.sender, the same key the refund was read from
+         IMini(l2TokenAddress).transfer(refundAddress, refundAmount);
+     }
+ }

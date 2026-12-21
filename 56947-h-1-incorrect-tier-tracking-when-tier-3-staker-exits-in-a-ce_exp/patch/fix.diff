@@ -1,0 +1,13 @@
+--- a/test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol
++++ b/test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol
+@@ -313,8 +313,8 @@
+             }
+             // Handle case where Tier 2 count stays the same
+             else if (isRemoval) {
+-                _findAndRecordTierChange(new_t1 + new_t2, n); // @> VULN: after T3 exit writes rank 6, not demoting rank 7 (last T2)
+-                // FIX: _findAndRecordTierChange(old_t1 + old_t2, n); // demote the true old T2 boundary
++                _findAndRecordTierChange(old_t1 + old_t2, n); // FIX: demote the last T2 at the old boundary
++                // protocol fix: Layer-Edge/edgen-staking#7 records old_t1+old_t2 on this branch
+             } else if (!isRemoval) {
+                 _findAndRecordTierChange(old_t1 + old_t2, n);
+             }

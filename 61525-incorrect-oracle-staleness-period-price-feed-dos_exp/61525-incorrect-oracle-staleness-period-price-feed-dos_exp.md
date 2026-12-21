@@ -70,6 +70,39 @@ flowchart TD
 
 Store a staleness/heartbeat value per feed and validate the Chainlink round's `updatedAt` against that value. Add configuration tests covering hourly and daily feeds, and define safe behavior when a feed is missing.
 
+## Fix
+
+**Check each feed against its own heartbeat.** `getPrice` compares the report age to `feeds[asset].heartbeat` instead of the single global `staleness`. Storage layout, `initialize`, `setFeed` and the `getPrice` interface stay the same. This is the per-asset staleness CAP Labs shipped ([PR #93](https://github.com/cap-labs-dev/cap-contracts/pull/93)): the live oracle stores `staleness[asset]`; this reduction already records each feed's heartbeat, so that value is the asset's period.
+
+```diff
+     function getPrice(address asset, uint256 nowTs) external view returns (uint256) {
+         Feed memory f = feeds[asset];
+-        // @> VULN: all assets share one staleness period, ignoring feed heartbeat.
+-        require(nowTs - f.updatedAt <= staleness, "stale price");
++        // FIX: validate freshness against this feed's heartbeat (per-asset staleness).
++        require(nowTs - f.updatedAt <= f.heartbeat, "stale price");
+         return f.price;
+     }
+```
+
+**Why it stops the exploit.** `run()` still configures a daily feed (`heartbeat = 86400`, `updatedAt = 95000`) and reads it at `now = 100000`. Age 5000 is inside 86400, so `getPrice` returns `1000e8` instead of reverting with `stale price`. `staleFeedDos` is then false, and `require(staleFeedDos && heartbeatWouldAccept)` reverts with `oracle did not demonstrate false staleness`. A daily report older than 86400, or an hourly feed older than 3600, still reverts with `stale price`.
+
+**Provenance.** Trail of Bits TOB-CAP-2 asked for asset-specific staleness. CAP Labs resolved it in [PR #93](https://github.com/cap-labs-dev/cap-contracts/pull/93) (commit `b5d0e3f`): `staleness` became `mapping(address => uint256)`, `setStaleness` takes an asset, and `_isStale` reads `staleness[_asset]`. This PoC never calls a per-asset setter, so the patch uses the heartbeat `setFeed` already stores. The shipped stale test is `age > staleness`; this model keeps its original `age <= period` check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol](patch/src/test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol); [test/61525-incorrect-oracle-staleness-period-price-feed-dos_patch.sol](test/61525-incorrect-oracle-staleness-period-price-feed-dos_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_global_staleness_rejects_valid_slow_feed` (control, original code) | PASS: `getPrice` reverts with `stale price` at age 5000; heartbeat 86400 would accept |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `oracle did not demonstrate false staleness`; replayed `getPrice` returns `1000e8` |
+| `test_patched_mixedHeartbeatsStillPriceAndRejectStale` (functionality) | PASS: daily feed priced at age 5000 and at 86400; daily age 86401 and hourly age 5000 still revert `stale price` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed oracle. "Go to the fix" stops on the `getPrice` call that now returns the daily feed's price.
+
 ## How to reproduce
 
 ```bash

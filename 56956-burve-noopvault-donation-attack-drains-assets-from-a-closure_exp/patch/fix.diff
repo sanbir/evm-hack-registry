@@ -1,0 +1,13 @@
+--- a/test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol
++++ b/test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol
+@@ -162,6 +162,10 @@
+         string memory name,
+         string memory symbol
+     ) ERC20(name, symbol) ERC4626(asset) {}
++
++    function _decimalsOffset() internal view override returns (uint8) {
++        return 2;
++    }
+ }
+ 
+ /// @dev Stands in for a legitimate depositor (in Burve, the Closure depositing

@@ -72,5 +72,57 @@ _shared/run-poc/run_poc.sh 55538-incorrect-owner-passed-to-managerredeem-in-ytok
 
 ## Fix
 
-Pass `owner` (not `msg.sender`) to `manager.redeem` in both `YToken._withdraw`
-and `YTokenL2._withdraw` (fix commit `adbb6fb`).
+**Pass `owner`, not `msg.sender`, to `Manager.redeem`.** `_withdraw` already spends the
+ERC-4626 `owner`'s allowance when `caller != owner`; the Manager call now names that same
+`owner`. Storage layout and the external interface are unchanged. This is the change YieldFi
+shipped after the Cyfrin review (finding records commit `adbb6fb`; the live YToken
+implementation `0x5bf44d32260aee6b807c490e92ef0481d15ab493` calls
+`manager.redeem(owner, …)`).
+
+```diff
+         // Instead of burning shares here, just redirect to Manager
+         // @audit-issue `msg.sender` passed as owner (should be `owner`)
+-        IManager(manager).redeem(msg.sender, address(this), asset(), shares, receiver, address(0), "");
++        IManager(manager).redeem(owner, address(this), asset(), shares, receiver, address(0), "");
+```
+
+**Why it stops the exploit.** u1 redeems 50 shares on victim's behalf. The vulnerable call
+told the Manager the redeemer was u1, so u1's own 50 shares were burned and victim's 100
+stayed. With `owner` passed through, the Manager burns victim's 50 shares and u1 still holds
+50. The Playground run then hits `require(u1SharesAfter == U1_SHARES - REDEEM)` and reverts
+with `expected u1 shares wrongly burned to 0`; the whole `run()` is rolled back, so victim
+still holds 100 and u1 still holds 50. A caller with no shares can also complete a delegated
+redeem instead of reverting `!balance`.
+
+**Provenance.** Cyfrin's recommended mitigation is to pass `owner` to `manager.redeem` in
+`YToken._withdraw` and `YTokenL2._withdraw`. The AuditVault finding records YieldFi's fix as
+commit `adbb6fb` and Cyfrin's verification that `owner` is now passed; the audited
+`YieldFiLabs/contracts` repository and that commit URL are gone. The live Ethereum YToken
+implementation
+[0x5bf44d32260aee6b807c490e92ef0481d15ab493](https://sourcify.dev/#/lookup/1/0x5bf44d32260aee6b807c490e92ef0481d15ab493)
+uses `IManager(manager).redeem(owner, address(this), asset(), shares, receiver, address(0), "")`.
+The patch applies that one-argument change to this PoC's synthetic `YToken._withdraw`.
+`YTokenL2` is not part of this PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol](patch/src/test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol);
+[test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal_patch.sol](test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal_patch.sol)
+runs the same `Exploit` against it. The original PoC
+[test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal_exp.sol](test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal_exp.sol)
+is the control on the unpatched `src/yieldfi/YToken.sol`.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_wrongUsersTokensBurned` (control, original code) | PASS: u1's 50 shares burned to 0, victim still holds 100, victim's allowance spent |
+| `test_thirdPartyWithdrawalReverts` (control, original code) | PASS: caller with 0 shares, delegated redeem reverts `!balance` |
+| `test_control_fixedBurnsCorrectOwner` (control, `YTokenFixed`) | PASS: victim 100 → 50, u1 still holds 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expected u1 shares wrongly burned to 0`; victim 100 and u1 50 unchanged |
+| `test_patched_delegatedRedeemBurnsOwnerShares` (functionality) | PASS: delegated redeem burns victim 100 → 50 and leaves u1 at 50; a 0-share caller can redeem; owner self-redeem burns the rest |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed YToken. "Go to the fix" stops on the `manager.redeem` call that
+now passes `owner`.

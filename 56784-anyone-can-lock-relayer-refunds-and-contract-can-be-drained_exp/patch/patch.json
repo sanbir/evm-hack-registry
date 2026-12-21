@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the caller's refund slot, not the payout address",
+  "summary": "`claimRelayerRefund` now stores 0 at `relayerRefund[l2TokenAddress][msg.sender]`, the same key it read. A claim can no longer wipe another relayer's credit, and a second claim by the same caller reverts with `no refund` instead of paying the same 100 RUSD again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/across-protocol/contracts/pull/826",
+    "note": "OpenZeppelin recommended using the msg.sender key instead of refundAddress. Across shipped that change in PR 826 (commit f32fdfb): relayerRefund[l2TokenAddress.toAddress()][refundAddress.toAddress()] = 0 became relayerRefund[l2TokenAddress.toAddress()][msg.sender] = 0. The patch applies the same one-line key change to this PoC's SpokePool. SpokePoolFixed, already used by the control test, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "patched": "patch/src/test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol"
+    }
+  ],
+  "test": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no refund",
+    "label": "Reverts with no refund on the second claim: the caller's 100 RUSD credit was cleared, so the drain cannot continue and profit is 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+    "line": 55,
+    "occurrence": 2,
+    "title": "Fix: the second claim reverts because the caller's credit is gone",
+    "text": "The first claim stored 0 at msg.sender. The second claim reads refundAmount 0, so require(refundAmount > 0, \"no refund\") fails and run() reverts. via-IR attributes the corrected store to the following transfer line, so this locator is the require that stops the repeat."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 104,
+      "title": "Same setup: victim is owed 900 RUSD",
+      "text": "run() starts as before. The pool holds 1000 RUSD. The exploit relayer is credited 100. The victim relayer is credited 900."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 58,
+      "title": "Fix: the first claim pays out and clears the caller",
+      "text": "claimRelayerRefund now writes 0 to relayerRefund[token][msg.sender] before the transfer. The caller passed the victim as refundAddress, so 100 RUSD is sent to the victim, and the slot that is cleared is the exploit's own credit. via-IR attributes that store to this transfer line."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 106,
+      "title": "Victim credit is still 900",
+      "text": "refundOf(victim) is still 900. The 100 RUSD payout of this call is the exploit's own credit, redirected, not a deletion of the victim's claim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 107,
+      "title": "Attacker credit is now 0",
+      "text": "refundOf(exploit) is 0. The later claims cannot pull the same 100 RUSD again."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 108,
+      "title": "The second claim starts",
+      "text": "The exploit calls claimRelayerRefund again, this time with refundAddress = attacker EOA, expecting another 100 RUSD."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56784-anyone-can-lock-relayer-refunds-and-contract-can-be-drained.sol",
+      "line": 55,
+      "occurrence": 2,
+      "title": "The second claim reverts",
+      "text": "refundAmount is 0, so require(refundAmount > 0, \"no refund\") fails. run() reverts. The victim's 900 credit is still recorded and the pool still holds the remaining RUSD."
+    }
+  ]
+}

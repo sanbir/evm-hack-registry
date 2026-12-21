@@ -51,6 +51,38 @@ returned = value; // @> VULN: the masked inner value is not written back to the 
 
 Callers of the helper see bytes that sit past the memory bound. Here the returned word keeps `0xFF` that the mask had cleared.
 
+## Fix
+
+**Assign the masked word to the return variable.** After the mask is computed, `load` writes it back to `value` when the shift is non-zero. Storage layout and the external interface are unchanged. This is the fix Matter Labs shipped ([era-contracts commit 9c5d76b](https://github.com/matter-labs/era-contracts/commit/9c5d76b02c13cafb8d075d36f4ac3d7e754c71c8)): the Yul helper assigns the shift-and-mask to the return variable instead of a shadowing `let value`.
+
+```diff
+             uint256 inner = (value >> shift) << shift;
+             masked = inner;
+         }
++        if (shift > 0) value = masked; // FIX: assign the mask to the return variable
+         returned = value; // @> VULN: the masked inner value is not written back to the return variable
+         leaked = returned - masked;
+         seen = word;
+```
+
+**Why it stops the exploit.** The run calls `load(0xFFFFFFFF, 8)`. The mask still computes `0xFFFFFF00`, and that word is now written to `value`, so `load` returns `0xFFFFFF00`. The run's check that it got the unmasked word (`require(out == WORD, "full word returned")`) reverts, the whole run is rolled back, and the sink holds 0 LEAKED. A call with shift 0 still returns the original word.
+
+**Provenance.** OpenZeppelin's recommendation was to assign the adjusted value directly to the return variable, without a shadowing `let`. Matter Labs shipped that change in [PR 1384](https://github.com/matter-labs/era-contracts/pull/1384). This PoC keeps the inner local as the model of that shadowing; the added assignment is the same write-back to the return variable.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol](patch/src/test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol); [test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot_patch.sol](test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_returns_the_unmasked_word` (control, original code) | PASS: return `0xFFFFFFFF`, mask `0xFFFFFF00`, sink credited `0xFF` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `full word returned`; loader and marker deploys rolled back; a fresh `load(0xFFFFFFFF, 8)` returns `0xFFFFFF00` |
+| `test_patched_loadMasksPaddedWord` (functionality) | PASS: shift 8 returns `0xFFFFFF00` with leaked 0; shift 0 returns `0xFFFFFFFF` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed loader. "Go to the fix" stops on the assignment that writes the masked word to `value`.
+
 ## How to reproduce
 
 ```bash

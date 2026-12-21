@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the pending slope when cancelling on fromEpoch",
+  "summary": "On the epoch the slope was booked, cancelUnwinding subtracts rewardWeightDecrease from rewardWeightDecreases[currentEpoch] instead of from the global point. The point's decrease stays 200, so the next roll (200 - 150) does not underflow and settle pays the 800.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/InfiniFi-Labs/infinifi-protocol/blob/a18ac868e08c2b7af110c325ad64ebb466e31878/src/locking/UnwindingModule.sol#L215-L223",
+    "note": "Spearbit recommended require(currentEpoch > position.fromEpoch) and recorded the fix as infinifi-contracts commit a765744; that repository is no longer public. The launched UnwindingModule, present from the first public commit a18ac868 and still on master, keeps the >= check and instead removes rewardWeightDecreases[currentEpoch] when currentEpoch == fromEpoch. The patch is that branch, with the protocol's comments, applied to this reduction. Master's later rewardShares decrement is unrelated and is not included."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol",
+      "patched": "patch/src/test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol"
+    }
+  ],
+  "test": "test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "settle did not revert",
+    "label": "Reverts with settle did not revert: the slope stays consistent, settle pays the 800, and the exploit's own check fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 96,
+    "title": "Fix: the unrolled slope is dropped from the pending decrease",
+    "text": "currentEpoch is 2, equal to fromEpoch, so the global point has not absorbed this slope. cancelUnwinding subtracts 100 from rewardWeightDecreases[2] and leaves totalRewardWeightDecrease at 200. The later roll is 200 - 150, which does not underflow, and settle transfers the 800."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: the slope is stored at the next epoch",
+      "text": "run() starts as before. fromEpoch is currentEpoch + 1, and the decrease of 100 is recorded for that future epoch."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "800 receipt tokens are minted to the module",
+      "text": "mint credits the module with the 800 a settlement would pay. Nobody has been paid yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The epoch advances to fromEpoch",
+      "text": "advanceEpoch moves from 1 to 2. fromEpoch is now the current epoch."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Cancel runs on the epoch the slope was scheduled for",
+      "text": "currentEpoch == fromEpoch, so the check that unwinding has started still passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 96,
+      "title": "Fix: the pending decrease is cleared, not the global slope",
+      "text": "rewardWeightDecreases[2] loses 100. totalRewardWeightDecrease stays 200, because epoch 2 has not been rolled into the point."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "settle transfers the 800",
+      "text": "The roll of epoch 2 is 200 - 150, so it does not underflow. settle pays the 800 to the caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The epoch check passes, then the run reverts",
+      "text": "currentEpoch() is 3, so this require passes. The next require, that settle reverted, fails because the 800 was paid. The whole run rolls back and the module is left holding nothing."
+    }
+  ]
+}

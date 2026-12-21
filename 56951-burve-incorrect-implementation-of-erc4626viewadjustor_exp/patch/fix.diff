@@ -1,0 +1,28 @@
+--- a/test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol
++++ b/test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol
+@@ -109,8 +109,8 @@
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+-// VULNERABLE contract — `toNominal`/`toReal` are reproduced VERBATIM from the
+-// audited `E4626ViewAdjustor` (the uint256 overloads shown in the finding).
++// PATCHED contract — `toNominal`/`toReal` swapped back to the protocol fix
++// (commit c14995d): real->nominal uses convertToAssets, nominal->real convertToShares.
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract E4626ViewAdjustor {
+     error AssetMismatch(address incorrectAsset, address correctAsset);
+@@ -132,12 +132,12 @@
+ 
+     function toNominal(address token, uint256 real, bool) external view returns (uint256 nominal) {
+         IERC4626 vault = getVault(token);
+-        return vault.convertToShares(real); // reversed: real->nominal should use convertToAssets
++        return vault.convertToAssets(real);
+     }
+ 
+     function toReal(address token, uint256 nominal, bool) external view returns (uint256 real) {
+         IERC4626 vault = getVault(token);
+-        return vault.convertToAssets(nominal); // @> VULN: nominal->real must use convertToShares; convertToAssets inflates the required token amount ~1.1x -> user overpays
++        return vault.convertToShares(nominal);
+     }
+ }
+ 

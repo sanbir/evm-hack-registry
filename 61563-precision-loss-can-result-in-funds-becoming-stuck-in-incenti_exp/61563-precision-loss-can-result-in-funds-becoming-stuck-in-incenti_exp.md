@@ -101,3 +101,34 @@ On the final claim, pay the token balance that `rate * duration` did not cover, 
 
 - `severity/high`
 - `vuln/arithmetic/precision-loss` · `vuln/logic/reward-calculation` · `vuln/loss-of-funds/locked-funds`
+
+## Fix
+
+**Reject reward deposits whose remainder exceeds 1% of the amount.** `depositRewards` still computes `rate = amount / duration`, then requires `(amount % duration) * 100 <= amount`. Storage layout, the claim path, and the rest of the reduced interface stay as they were. This is the fix Paladin shipped ([Valkyrie commit 74060d7](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/74060d7a58161588c9f9a6791d70ef2745a155b3)): Cyfrin verified that deposits may leave at most 1% of the amount as dust.
+
+```diff
+         uint256 rate = amount / duration;
+-        // @> VULN: amount / duration drops the remainder, and nothing ever pays it
+-        // FIX: on the final claim, also transfer amount - rate * duration
++        // FIX: reject deposits whose remainder exceeds 1% of the amount
++        require((amount % duration) * 100 <= amount, "dust");
+         ratePerSec = rate;
+```
+
+**Why it stops the exploit.** The run deposits 11,235,955 WBTC base units for 6,048,000 seconds. The rate is still 1, so the remainder is 5,187,955, about 46% of the deposit. That fails the 1% check, `depositRewards` reverts `dust`, and `run()` rolls back. The logic holds 0, `ratePerSec` stays 0, and the later claim never runs. An even deposit of 12,096,000 over the same window still stores rate 2 and pays the full amount after 10 weeks.
+
+**Provenance.** Cyfrin recommended reverting whenever `amount % duration != 0`. Paladin declined a zero-dust revert, because a fee or a front-run deposit could make honest calls fail, and instead capped accepted dust at 1% of the deposit in commit `74060d7`. Cyfrin verified that cap and noted that 1% of a high-value 8-decimal token can still be a large dollar amount. The Valkyrie repository is not public, so this patch applies the verified 1% check to the reduction rather than a verbatim diff. `LogicFixed` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol](patch/src/test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol); [test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti_patch.sol](test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_remainder_stuck_after_full_claim` (control, original code) | PASS: claim pays 6,048,000 of 11,235,955; 5,187,955 stay in the logic |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `dust`; logic holds 0, `ratePerSec` stays 0 |
+| `test_patched_evenDepositStillPaysInFull` (functionality) | PASS: an even 12,096,000 deposit pays in full; a 1% remainder is accepted; the report's 11,235,955 deposit reverts `dust` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed logic. "Go to the fix" stops on the `dust` check in `depositRewards`.

@@ -72,6 +72,51 @@ The reward reserve overpays the proposer by 9900 tokens. 10000 leaves the reserv
 
 Only the admin, or the contract that already checked the proposal, may mint. Do not take core and dataset id from the proposer.
 
+## Fix
+
+**Stop mint from storing a proposer-chosen core and dataset.** `mint` still checks the proposer and still records `isModel` and `ownerOf`. It no longer writes `coreId` or `datasetId` from the caller. The constructor still stores the admin argument, and that admin assigns those two fields with `setCoreAndDataset`. Storage layout is unchanged. `Exploit.run()` is unchanged.
+
+```diff
+         require(msg.sender == dao.proposalProposer(proposalId), "Only proposal proposer can mint Contribution NFT");
+         require(parentId != proposalId, "Cannot be parent of itself");
+-        coreOf[proposalId] = coreId;
+-        // @> VULN: proposer stores an arbitrary core and datasetId
++        // coreId and datasetId are assigned by the admin, not the proposer.
+         isModel[proposalId] = isModel_;
+-        datasetId[proposalId] = datasetId_;
+         ownerOf[proposalId] = to;
+         return proposalId;
+     }
++
++    function setCoreAndDataset(uint256 proposalId, uint8 coreId, uint256 datasetId_) external {
++        require(msg.sender == admin, "Only admin can set core");
++        coreOf[proposalId] = coreId;
++        datasetId[proposalId] = datasetId_;
++    }
+```
+
+**Why it stops the exploit.** `run()` still proposes a side id and calls `mint` with core 1, then mints again with core 9 and `datasetId` equal to the side NFT. Those writes no longer happen, so `coreOf` and `datasetId` stay 0. `mintService` records impact 0, `Minter.mint` pays 0, and `excess = paid - 100 ether` reverts with Panic 0x11. The constructor-supplied admin can still mint, assign core 1, and receive 100e18, leaving 19900e18 of a 20000e18 reserve. `ControlExploit`'s `AdminActor` does the same on the patched copy.
+
+**Provenance.** Code4rena H-04 recommends `require(_msgSender() == _admin, "Only admin can mint tokens")` on `ContributionNft.mint` ([report](https://code4rena.com/reports/2025-04-virtuals-protocol)). Virtuals marked the finding informative; the contest repository and later `protocol-contracts` still gate `mint` only on the proposal proposer, so there is no shipped protocol fix to adopt. Always requiring the constructor admin would not stop this Exploit, because it deploys `ContributionNft` with `admin = address(this)` and then calls `mint` itself. The patch follows the write-up remediation instead: do not take core and dataset id from the proposer. No caller denylist.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol](patch/src/test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol);
+[test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo_patch.sol](test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: proposer received 10000e18, excess 9900e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with Panic 0x11; proposer balance 0, reserve 0 |
+| `test_patched_adminMintPaysHonestCore` (functionality) | PASS: a proposer cannot assign core 9; the constructor admin assigns core 1 and is paid 100e18, reserve keeps 19900e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `ContributionNft`. "Go to the fix" stops on the second `mint`, which records `isModel` and leaves `coreOf` and `datasetId` unset.
+
 ## How to reproduce
 
 ```bash

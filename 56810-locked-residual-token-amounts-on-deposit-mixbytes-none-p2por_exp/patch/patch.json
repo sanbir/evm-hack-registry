@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward the deposit residual to the treasury",
+  "summary": "`_deposit` now sends `amount - amountToDepositAfterFee` to the treasury, matching the fix P2P.org shipped. The leftover fee no longer sits on the proxy with no withdraw path.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/p2p-org/p2p-lending-proxy/commit/b7b2a4ff5b321afa7d9edaddf62953411eab8ff0",
+    "note": "MixBytes recommended forwarding the residual to the treasury. P2P.org shipped that in commit b7b2a4f: after computing amountToDepositAfterFee, `_deposit` transfers `actualAmount - amountToDepositAfterFee` to `i_p2pTreasury`. This reduction has no treasury field and Exploit still deploys `P2pYieldProxy(token, underlying, bps)`, so the patched copy adds a constant treasury at the same 0xBEEF address the PoC's P2pYieldProxyFixed control already uses. The commit also added emergency withdraw helpers for a separate finding; those are omitted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "patched": "patch/src/test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol"
+    }
+  ],
+  "test": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The 2000 YLD residual is sent to the treasury during deposit; after withdrawAll the proxy holds 0 YLD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+    "line": 77,
+    "title": "Fix: the residual is transferred to the treasury",
+    "text": "After computing amountToDepositAfterFee, _deposit transfers amount - amountToDepositAfterFee to the treasury. The 2000 YLD fee leaves the proxy instead of remaining as an untracked balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 143,
+      "title": "Client bps still forwards 8000 of 10000",
+      "text": "s_clientBasisPointsOfDeposit is 8000. The deposit still pulls 10000 YLD and still accounts only the 8000 that go to the underlying."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 77,
+      "title": "Fix: the 2000 residual goes to the treasury",
+      "text": "residual is 2000. The proxy transfers that amount to the treasury before approving the underlying, so the fee is no longer left on the proxy."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 145,
+      "title": "The proxy holds 0 YLD after deposit",
+      "text": "Right after deposit the proxy's YLD balance is 0. The underlying holds the 8000 and the treasury holds the 2000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 146,
+      "title": "Accounting still stores 8000",
+      "text": "deposits[user] is 8000, the amount that was forwarded. The fee is not part of the user's withdrawable balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 147,
+      "title": "Withdraw returns the accounted 8000",
+      "text": "withdrawAll pulls 8000 from the underlying and sends it to the user, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56810-locked-residual-token-amounts-on-deposit-mixbytes-none-p2por.sol",
+      "line": 148,
+      "title": "Nothing is left locked on the proxy",
+      "text": "After the full withdraw the proxy balance is 0. The 2000 residual is on the treasury, not stuck in the proxy."
+    }
+  ]
+}

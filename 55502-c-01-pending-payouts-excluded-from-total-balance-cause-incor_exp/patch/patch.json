@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract pending payouts from the token balance used as total assets",
+  "summary": "`totalAssets` now returns `token.balanceOf(address(this)) - pendingTotal`. After a failed 200 payout the pool still holds 1100, but 200 of that is owed to the winner, so the 1000 shares are priced at 900 and the withdrawal leaves 200 in the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md",
+    "note": "Pashov C-01 recommends introducing a total pending-payout tracker and subtracting pending payouts from every balance used for share calculations. The report marks C-01 Resolved and lists fixes-review commit 6e7bb0621911f07939ec0aeacacd6ac9b76190b4 of play-turbo/coinflip-contracts, but that repository is not public (GitHub 404), so the shipped diff could not be checked. This reduced Staking already tracks pendingTotal; the patch subtracts it in totalAssets, the only balance used for share pricing here. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "patched": "patch/src/test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol"
+    }
+  ],
+  "test": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrew 1100",
+    "label": "Reverts with withdrew 1100: the staker is paid 900, 200 stays in the pool for the winner"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+    "line": 57,
+    "title": "Fix: total assets subtract the pending payout",
+    "text": "cachedAssets is token.balanceOf(this) minus pendingTotal. The pool holds 1100 and pendingTotal is 200, so total assets are 900."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 85,
+      "title": "Same attack: try to pay the winner 200",
+      "text": "run() starts as before. The staking contract attempts the 200 payout and the token refuses the winner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 46,
+      "title": "The payout transfer returns false",
+      "text": "The 200 stays in the contract. The token balance is still 1100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 49,
+      "title": "pendingTotal becomes 200",
+      "text": "The contract now owes the winner 200. totalAssets subtracts this amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 86,
+      "title": "Staker withdraws every share",
+      "text": "1000 shares against a pool that holds 1100, of which 200 is the winner's pending payout."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 57,
+      "title": "Fix: total assets exclude the pending payout",
+      "text": "cachedAssets is 1100 - 200 = 900. The 200 owed to the winner is no longer counted as staker equity."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 64,
+      "title": "Shares are priced off 900",
+      "text": "out = 900 * 1000 / 1000. The staker is paid 900 and 200 remains in the pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol",
+      "line": 89,
+      "title": "The 1100 withdrawal check fails",
+      "text": "The run requires out == 1100. The withdrawal paid 900, so it reverts with withdrew 1100 and the inflated payout is rolled back."
+    }
+  ]
+}

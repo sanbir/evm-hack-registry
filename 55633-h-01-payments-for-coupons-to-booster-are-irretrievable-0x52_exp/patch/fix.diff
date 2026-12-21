@@ -1,0 +1,27 @@
+--- a/test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol
++++ b/test/55633-h-01-payments-for-coupons-to-booster-are-irretrievable-0x52.sol
+@@ -1898,6 +1898,7 @@
+     uint256 public boostPercentage;
+     bytes32 public constant OPTION_ISSUER_ROLE =
+         keccak256("OPTION_ISSUER_ROLE");
++    address admin;
+ 
+     mapping(address => mapping(address => UserBoostTrades))
+         public userBoostTrades;
+@@ -1905,6 +1906,7 @@
+ 
+     constructor(address _nft) {
+         nftContract = ITraderNFT(_nft);
++        admin = msg.sender;
+         _setupRole(DEFAULT_ADMIN_ROLE, msg.sender);
+     }
+ 
+@@ -1970,7 +1972,7 @@
+         uint256 price = couponPrice - discount;
+         require(token.balanceOf(user) >= price, "Not enough balance");
+ 
+-        token.safeTransferFrom(user, address(this), couponPrice);
++        token.safeTransferFrom(user, admin, couponPrice);
+         userBoostTrades[tokenAddress][user]
+             .totalBoostTrades += MAX_TRADES_PER_BOOST;
+ 

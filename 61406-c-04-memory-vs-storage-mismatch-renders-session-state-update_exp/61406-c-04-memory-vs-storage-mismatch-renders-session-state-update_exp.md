@@ -63,6 +63,35 @@ A session that validation was supposed to retire can still move its locked balan
 
 Declare `sd` as `SessionData storage` before assigning `sd.live = false`.
 
+## Fix
+
+**Load SessionData as storage so validateUserOp clears live.** `validateUserOp` now binds `sd` as `SessionData storage`, so `sd.live = false` writes the session slot. Storage layout and the external interface stay the same. This is the fix Etherspot shipped ([commit 7d701fce](https://github.com/etherspot/etherspot-modular-accounts/commit/7d701fce82f031897f3f302d909181b398b5beee)).
+
+```diff
+-        SessionData memory sd = sessionData[sessionKeySigner][msg.sender];
++        SessionData storage sd = sessionData[sessionKeySigner][msg.sender];
+         // @> VULN: live is cleared on the memory copy; storage stays true
+         sd.live = false;
+```
+
+**Why it stops the exploit.** The wallet still calls `validateUserOp`. With `sd` in storage, `sd.live = false` clears the session. The following `sessionData` read returns `live == false`, so `run()` reverts with `storage live was cleared`. `pull` never runs, the session key receives 0, and the module keeps the 1000.
+
+**Provenance.** Shieldify recommended changing `SessionData memory` to `SessionData storage`. Etherspot shipped that one-line change in commit 7d701fce. A later first-round audit commit (`bbbbf946`) stopped writing `live` during `validateUserOp`; this PoC's `validateUserOp` is supposed to retire the session, so the patch applies the first shipped memory-to-storage fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol](patch/src/test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol); [test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update_patch.sol](test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: after validation `live` stays true and the session key pulls 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `storage live was cleared`; the module keeps 1000 and the session key holds 0 |
+| `test_patched_enablePullAndValidateStillWork` (honest flow) | PASS: a live session can still pull 1000; after `validateUserOp`, `live` is false and `pull` reverts `session dead` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the storage write that clears `live`.
+
 ## How to reproduce
 
 ```bash

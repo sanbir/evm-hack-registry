@@ -1,0 +1,90 @@
+--- a/test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol
++++ b/test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol
+@@ -5,14 +5,14 @@
+  * AuditVault 56297 — Rainmaker TimeLockPool (Zokyo, 2021-12).
+  *
+  * deposit() records a Deposit in depositsOf[receiver] and mints share tokens.
+- * ERC20 transfer moves the shares and does not rewrite depositsOf.
+- * After maturity:
+- *   - the original depositor still has the Deposit but no shares, so withdraw's
+- *     share burn reverts and the deposit tokens stay in the pool;
+- *   - the share recipient has an empty depositsOf array, so withdraw reverts
+- *     "Deposit does not exist".
+- * If the recipient is a contract with no share-transfer function, the deposit
+- * cannot be moved back. Both the tokens and the shares are stuck.
++ * transfer() moves matching Deposit entries with the shares.
++ * After maturity the recipient holds both the Deposit and the shares, so
++ * withdraw can burn the shares and return the tokens.
++ * The original bug moved shares only: the depositor kept the Deposit with no
++ * shares, and the recipient had an empty depositsOf array, so both withdraws
++ * failed. If the recipient cannot transfer shares back, the original bug left
++ * both the tokens and the shares stuck.
++ * The patched transfer is what lets a later withdraw succeed.
+  *
+  * Duration 0 makes the deposit mature in this same block (end == timestamp),
+  * so the failure is the missing deposit migration, not a time skip.
+@@ -97,17 +97,62 @@
+         totalShares += mintAmount;
+     }
+ 
+-    /// Share transfer. depositsOf is NOT rewritten for either side.
++    /// Share transfer. Matching Deposit entries move with the shares.
+     function transfer(address to, uint256 amount) external returns (bool) {
+         require(shareBalance[msg.sender] >= amount, "shares");
+-        // @> VULN:
+         shareBalance[msg.sender] -= amount;
+         shareBalance[to] += amount;
++        // FIX: move a Deposit subset whose shareAmounts sum to `amount`.
++        // A self-transfer leaves depositsOf unchanged.
++        if (to != msg.sender && amount != 0) {
++            _moveMatchingDeposits(to, amount);
++        }
+         transfers += 1;
+         depositsLeftOnSender = depositsOf[msg.sender].length;
+         return true;
+     }
+ 
++    /// Move a subset of the sender's deposits whose shareAmounts sum to `amount`.
++    function _moveMatchingDeposits(address to, uint256 amount) internal {
++        uint256 n = depositsOf[msg.sender].length;
++        require(n > 0, "TimeLockPool.transfer: deposits");
++        bool[] memory take = new bool[](n);
++        uint256 total;
++        for (uint256 i; i < n; ++i) {
++            total += depositsOf[msg.sender][i].shareAmount;
++        }
++        if (total == amount) {
++            for (uint256 i; i < n; ++i) take[i] = true;
++        } else {
++            require(_fillSubset(0, amount, take), "TimeLockPool.transfer: deposit shares");
++        }
++        for (uint256 i; i < n; ++i) {
++            if (take[i]) depositsOf[to].push(depositsOf[msg.sender][i]);
++        }
++        uint256 kept;
++        for (uint256 i; i < n; ++i) {
++            if (!take[i]) {
++                if (kept != i) depositsOf[msg.sender][kept] = depositsOf[msg.sender][i];
++                ++kept;
++            }
++        }
++        while (depositsOf[msg.sender].length > kept) {
++            depositsOf[msg.sender].pop();
++        }
++    }
++
++    function _fillSubset(uint256 i, uint256 remaining, bool[] memory take) internal view returns (bool) {
++        if (remaining == 0) return true;
++        if (i >= take.length) return false;
++        uint256 shareAmount = depositsOf[msg.sender][i].shareAmount;
++        if (shareAmount <= remaining) {
++            take[i] = true;
++            if (_fillSubset(i + 1, remaining - shareAmount, take)) return true;
++            take[i] = false;
++        }
++        return _fillSubset(i + 1, remaining, take);
++    }
++
+     function withdraw(uint256 _depositId, address _receiver) external {
+         withdrawAttempts += 1;
+         require(_depositId < depositsOf[msg.sender].length, "TimeLockPool.withdraw: Deposit does not exist");

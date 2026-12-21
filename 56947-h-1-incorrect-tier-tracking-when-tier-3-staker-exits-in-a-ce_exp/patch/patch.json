@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Demote the old Tier-2 boundary when a removal leaves the Tier-2 count unchanged",
+  "summary": "On removal, when `new_t2 == old_t2`, `_checkBoundariesAndRecord` now records rank `old_t1 + old_t2` instead of `new_t1 + new_t2`. After a Tier-3 exit the last Tier-2 still sits at the old boundary, so that staker is demoted and live tiers stay consistent.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Layer-Edge/edgen-staking/commit/d1bf990cd48cd0cdb63435d1f609b0b80d904b6b",
+    "note": "Sherlock judging issue 83 listed no mitigation. LayerEdge shipped the fix in commit d1bf990 (PR 7): the isRemoval branch of the Tier-2 equal-count case now calls `_findAndRecordTierChange(old_t1 + old_t2, n)`. The same commit also swapped the add-path ranks (`new_t1 + new_t2`); this PoC already applies that add-path change so the 15-staker start state is consistent, so only the removal-branch line is patched here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "patched": "patch/src/test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol"
+    }
+  ],
+  "test": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "t2 bug not triggered",
+    "label": "Reverts with t2 bug not triggered: live tiers are 2/4/8, the extra Tier-2 is gone, and the 450 EDGEN overpay is not paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+    "line": 316,
+    "title": "Fix: the last Tier-2 at the old boundary is demoted",
+    "text": "After the Tier-3 exit, n is 14, old_t1+old_t2 is 7 and new_t1+new_t2 is 6. The removal branch now records rank 7, so the staker who was the last Tier-2 is rewritten as Tier-3. Live counts become 2/4/8."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "line": 415,
+      "title": "15 stakers join (tiers 3/4/8)",
+      "text": "Fifteen minimum-stake users enter the tree. Tier distribution is correctly 3 Tier-1, 4 Tier-2, 8 Tier-3."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "line": 425,
+      "title": "A Tier-3 staker fully unstakes",
+      "text": "User at rank 10 (Tier 3) unstakes their full balance and leaves the tree. Count drops to 14; expected tiers are 2/4/8."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "line": 316,
+      "title": "Fix: rank 7 is demoted",
+      "text": "new_t2 still equals old_t2, but the removal branch now records old_t1+old_t2 (rank 7). That staker is rewritten from Tier-2 to Tier-3."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "line": 433,
+      "title": "Tier-1 count is still 2",
+      "text": "countLiveTiers reports 2 Tier-1 stakers, matching getTierCountForStakerCount(14)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56947-h-1-incorrect-tier-tracking-when-tier-3-staker-exits-in-a-ce.sol",
+      "line": 434,
+      "title": "run() reverts: Tier-2 count is 4, not 5",
+      "text": "The PoC still requires the buggy live count of 5 Tier-2 stakers. After the fix there are 4, so require reverts with t2 bug not triggered and the 450 EDGEN overpay is never paid."
+    }
+  ]
+}

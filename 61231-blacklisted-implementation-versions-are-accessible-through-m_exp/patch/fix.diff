@@ -1,0 +1,14 @@
+--- a/test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol
++++ b/test/61231-blacklisted-implementation-versions-are-accessible-through-m.sol
+@@ -60,10 +60,7 @@
+     }
+ 
+     function migrate(Vault vault, uint64 version) external {
+-        if (checkMigrate) {
+-            require(!blacklisted[version], "blacklisted");
+-        }
+-        // @> VULN: migrate does not read blacklisted[version], so version 2 is installed.
++        require(!blacklisted[version], "blacklisted");
+         vault.setImpl(address(bad));
+     }
+ }

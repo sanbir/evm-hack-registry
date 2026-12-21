@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert installPlugin when the selector is already bound",
+  "summary": "installPlugin reverts with PRBProxyRegistry_PluginMethodCollision when methodList() names a selector that already has a plugin, the check PRBProxy shipped in pull request 121. The colliding plugin is never written into plugins, so the cancel hook cannot be redirected.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaulRBerg/prb-proxy/pull/121",
+    "note": "Cantina finding 54666 recommended reverting when a selector is already installed (sample error PRBProxy_SelectorCollision). The sponsor note says the change was applied in PR 121. That PR is PaulRBerg/prb-proxy#121 (merge 11b3d6d12aedf4a8a346c4cd0527a49b00e62e46), which adds this check in PRBProxyRegistry.installPlugin and reverts with PRBProxyRegistry_PluginMethodCollision(currentPlugin, newPlugin, method). The same diff was re-landed the next day as prb-proxy#129. This reduction keeps installPlugin on the proxy and stores plugins as mapping(bytes4 => address), so the check reads plugins[method] instead of _plugins[owner][method] and passes address(plugin). The error name and the three arguments match the shipped error. The later reverse mapping used by uninstall is not part of this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54666-plugins-can-be-maliciously-overridden-by-colliding-signature.sol",
+      "patched": "patch/src/test/54666-plugins-can-be-maliciously-overridden-by-colliding-signature.sol"
+    }
+  ],
+  "test": "test/54666-plugins-can-be-maliciously-overridden-by-colliding-signature_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PRBProxyRegistry_PluginMethodCollision",
+    "label": "Reverts with PRBProxyRegistry_PluginMethodCollision: the colliding plugin is not installed, and the attacker treasury's STREAM balance stays 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 67,
+    "title": "Fix: installPlugin reverts because onStreamCanceled is already bound",
+    "text": "plugins[onStreamCanceled] is already SablierPlugin, so the new check reverts with PRBProxyRegistry_PluginMethodCollision(currentPlugin, newPlugin, method). run() reverts with that error. The cancel is never called, and the attacker treasury's STREAM balance stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Alice installs the legitimate plugin",
+      "text": "run() starts as before. installPlugin binds onStreamCanceled to SablierPlugin. The new check passes because that selector is still free."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "The stream is created",
+      "text": "1000e18 STREAM moves from the exploit to the lockup. The proxy is the stream sender. No plugin runs yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The colliding plugin is submitted",
+      "text": "Alice installs MaliciousPlugin. Its methodList returns the same onStreamCanceled selector."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "Fix: the install reverts on the bound selector",
+      "text": "plugins[method] is already the legitimate plugin, so installPlugin reverts with PRBProxyRegistry_PluginMethodCollision. run() reverts with it. The cancel never runs, and the attacker treasury receives 0 STREAM."
+    }
+  ]
+}

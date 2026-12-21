@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Snapshot the opening reserves in _before, before the first swap",
+  "summary": "On a new block, `_before` now copies `snapA`/`snapB`, sets `ticksReady`, and stamps `blockNumber` before the swap runs. Later swaps in the block are capped at that opening quote even when the first swap moves the tick down.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OpenZeppelin/uniswap-hooks/blob/3e9fa228ec0f7fe05a95e09e25442466b459a712/src/general/AntiSandwichHook.sol",
+    "note": "OpenZeppelin first moved AntiSandwichHook checkpointing into _beforeSwap in commit 6c9329003c37277f6d9d0ee1b854a4397a71d59e, but that commit still used the one-sided tick < tickAfter loop. The RC2 hook at 3e9fa22 snapshots slot0, ticks, and liquidity in _beforeSwap before the swap, matching the RC1 audit recommendation. This patch applies that start-of-block snapshot to the PoC hook: copy opening reserves in _before, independent of tick direction. _after is left in place; it no longer initializes because the block is already stamped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "patched": "patch/src/test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol"
+    }
+  ],
+  "test": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "run() reverts on underflow: the capped back-run returns 222222222222222222221 wei of A against 400 A spent, and the pool stays at 1000/1000"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+    "line": 144,
+    "title": "Fix: opening reserves are snapshotted before the first swap",
+    "text": "_before copies snapA and snapB from the pool before any swap mutates it, then sets ticksReady. The later back-run is capped at that opening quote even though the first swap moved the tick down."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "line": 210,
+      "title": "First swap of the block sells 400 A",
+      "text": "The pool starts at 1000/1000. This swap is the first in the block and it sells A, so the tick falls instead of rising."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "line": 144,
+      "title": "Fix: _before snapshots the opening reserves",
+      "text": "blockNumber was 2, so this new block copies snapA and snapB and sets ticksReady before the 400 A swap runs."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "line": 211,
+      "title": "The victim still sells 100 A",
+      "text": "The victim swap runs against the moved pool. The start-of-block cap is a ceiling, so a worse fill is still allowed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "line": 213,
+      "title": "The searcher sells the B back",
+      "text": "The back-run asks for A against the post-victim reserves. Without a start-of-block cap this swap would return about 450 A."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61376-asymmetric-first-in-block-swap-initialization-leads-to-stale.sol",
+      "line": 135,
+      "title": "The back-run is capped at the opening quote",
+      "text": "ticksReady is true, so maxOut is snapA * amountIn / (snapB + amountIn). The swap returns 222222222222222222221 wei of A, less than the 400 A spent, and run() reverts on the underflow."
+    }
+  ]
+}

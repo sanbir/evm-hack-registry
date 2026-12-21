@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap createRange at five ranges per pool",
+  "summary": "`createRange` now requires `poolLpTokens.length < 5` before it pushes another LP token, as Paladin shipped in Valkyrie. The sixth call reverts with `max ranges`, so `afterSwap` never walks more ranges than the swap stipend can cover.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/commit/7af7783b2236598193ef0b4fa66032b91e3e4e40",
+    "note": "Cyfrin recommended making range creation permissioned and capping the maximum. Paladin kept createRange permissionless and enforced a maximum of five ranges per pool (commit 7af7783; Cyfrin verified). The patch applies that shipped cap to this reduction's MultiRangeHook. The PoC's existing MultiRangeHookFixed control contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "patched": "patch/src/test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol"
+    }
+  ],
+  "test": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "max ranges",
+    "label": "Reverts with max ranges: the sixth createRange fails, so the pool never reaches six ranges and the swap is never blocked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+    "line": 61,
+    "occurrence": 6,
+    "title": "Fix: the sixth createRange hits the cap and reverts",
+    "text": "createRange now requires poolLpTokens.length < 5. Five ranges are already registered, so the sixth call reverts with max ranges. run() reverts with it, the pool never holds six ranges, and afterSwap is never asked to walk an array that does not fit in the 770000 gas stipend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 168,
+      "title": "Same attack: mint 1000 IN to swap",
+      "text": "run() starts exactly as before. N = 1000 IN is minted to the swapper."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 172,
+      "title": "Fund the pool with 1000 OUT",
+      "text": "The pool still receives 1000 OUT of inventory. The failure is not an empty pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 174,
+      "title": "Create a range",
+      "text": "The loop still calls createRange. The first five calls succeed, as they do on the original hook."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 61,
+      "occurrence": 1,
+      "title": "The first range is under the cap",
+      "text": "poolLpTokens is empty, so length < 5 holds and the LP token is pushed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 174,
+      "occurrence": 43,
+      "title": "The sixth createRange is attempted",
+      "text": "Five ranges already exist. The original hook would push a sixth LP token here."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol",
+      "line": 61,
+      "occurrence": 6,
+      "title": "Fix: the sixth range is rejected",
+      "text": "require(poolLpTokens.length < 5) fails with max ranges. run() reverts, rangeCount never becomes 6, and the swap that could not fit in the stipend is never reached."
+    }
+  ]
+}

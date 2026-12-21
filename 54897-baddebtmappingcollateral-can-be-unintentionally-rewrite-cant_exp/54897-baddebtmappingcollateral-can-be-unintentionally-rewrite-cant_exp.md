@@ -77,6 +77,39 @@ The caller receives 910 collateral. The vault balance is 0 and the mapping is 0.
 
 Use `+=` when storing the shortfall, which is the change Term Structure shipped.
 
+## Fix
+
+**Add each shortfall to badDebtMapping[collateral].** `redeemFromMarket` adds `ftReserve - totalRedeem` into `badDebtMapping[collateral]` instead of assigning it. That is the only change: the storage layout and the external interface stay as they are.
+
+```diff
+     function redeemFromMarket(uint256 ftReserve, uint256 totalRedeem) external {
+         if (totalRedeem < ftReserve) {
+             address coll = address(collateral);
+-            badDebtMapping[coll] = ftReserve - totalRedeem; // @> VULN: replaces the previous shortfall instead of adding to it
++            badDebtMapping[coll] += ftReserve - totalRedeem; // FIX: add this shortfall; a later redeem must not replace it
+         }
+     }
+```
+
+**Why it stops the exploit.** The second redeem's shortfall is 10. With `+=` the mapping becomes 900 + 10 = 910, so `run()`'s check that the mapping equals 10 ether reverts with `overwritten`. `dealBadDebt` is not called. The mint and both writes roll back: `swept` is 0, and the attacker and the vault both hold 0 collateral. Called on its own, `dealBadDebt` for 10 of the recorded 910 pays 10 ether and leaves 900 ether of collateral against the remaining 900 of debt.
+
+**Provenance.** Cantina finding 3.1.4 recommends changing the assignment to `+=`. Term Structure addressed the competition findings in PR 4 and PR 5, and Cantina verified those fixes (7–14 March 2025). The PRs are not public. The published [`OrderManager._redeemFromMarket`](https://github.com/term-structure/termmax-contract/blob/88a88597948ca1aca216986ec73de5e37a57de7b/contracts/v1/vault/OrderManager.sol#L289) writes `_badDebtMapping[collateral] += ftReserve - totalRedeem`. This patch is that operator on the reduction. The later scaling of `_accretingPrincipal` and `_totalFt` belongs to a different finding and is not in this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol](patch/src/test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol); [test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant_patch.sol](test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_overwrite_lets_10_of_debt_sweep_910_collateral` (control, original code) | PASS: attacker receives 910 ether, vault balance 0, mapping 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `overwritten`; `swept` is 0; attacker and vault balances stay 0 |
+| `test_patched_shortfallsAccumulateAndPayTheirShare` (functionality) | PASS: recorded debt is 910; `dealBadDebt` of 10 pays 10 ether and leaves 900; the remaining 900 pays 900 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed vault. "Go to the fix" stops on the `+=` store that writes 910.
+
 ## How to reproduce
 
 ```bash

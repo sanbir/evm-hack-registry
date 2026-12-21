@@ -96,3 +96,42 @@ Before the assignment, revert if `sessionKeyToWallet[sessionKey]` is already set
 
 - `vuln/access-control/missing-owner-check`
 - `vuln/access-control/missing-auth`
+
+## Fix
+
+**Reject enableSessionKey when the session key is already mapped to a wallet.** `enableSessionKey` now reverts with `SessionKeyAlreadyExists` when `sessionKeyToWallet[sessionKey]` is already set, before any tokens are pulled or the caller is stored as the owner. Storage layout and the external interface stay the same; the only additions are the new error and that check. This is the uniqueness check Etherspot shipped ([commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+     error InvalidValidUntil();
++    error SessionKeyAlreadyExists(address sessionKey);
+     error NotOwner();
+...
+         if (validUntil == 0 || validUntil <= validAfter) revert InvalidValidUntil();
++        if (sessionKeyToWallet[sessionKey] != address(0)) revert SessionKeyAlreadyExists(sessionKey);
+         if (amount > 0) {
+             Token(token).transferFrom(msg.sender, address(this), amount);
+             _locks[sessionKey].push(LockedToken(token, amount, 0));
+         }
+-        // FIX: if (sessionKeyToWallet[sessionKey] != address(0)) revert();
+         // @> VULN: any caller becomes the owner, even when another wallet already registered this key
+         sessionKeyToWallet[sessionKey] = msg.sender;
+```
+
+**Why it stops the exploit.** The victim still enables the key and escrows 1,000, and `sessionKeyToWallet[sessionKey]` is stored as the victim. The attacker's later `enableSessionKey` of the same key then hits the new check and reverts with `SessionKeyAlreadyExists`. `sessionKeyToWallet` is not overwritten, `claim` from the attacker reverts `NotOwner`, the module still holds 1,000, and the victim can still claim that 1,000.
+
+**Provenance.** Shieldify recommended reverting when `sessionKeyToWallet[sessionKey]` is already set. Etherspot shipped that check with the named error `CredibleAccountModule_SessionKeyAlreadyExists`. The PoC uses the reduced error name `SessionKeyAlreadyExists`. The write-up Status line already names this check; the patch applies the protocol's shipped form. `CredibleAccountModuleFixed` is left as the original control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol](patch/src/test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol); [test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership_patch.sol](test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attacker_claims_victim_escrow` (control, original code) | PASS: attacker overwrites the owner and claims 1,000; victim balance 0, module balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SessionKeyAlreadyExists`; after the victim escrows 1,000, the attacker enable reverts, attacker `claim` reverts `NotOwner`, the module keeps 1,000, and the victim claims 1,000 |
+| `test_patched_ownerCanStillEnableAndClaim` (honest flow) | PASS: first enable escrows 1,000, the owner claims 1,000, and a different session key still enables |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the uniqueness check that now reverts the attacker's `enableSessionKey`.
+

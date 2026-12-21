@@ -1,0 +1,24 @@
+--- a/test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol
++++ b/test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol
+@@ -65,8 +65,8 @@
+         returns (uint256 newTotalEffectiveSupply)
+     {
+         if (user == address(0)) {
+-            // @> VULN: returns zero for the zero address, and checkpoint stores that as totalEffectiveSupply
+-            return 0;
++            // FIX: return the current total so checkpoint cannot zero totalEffectiveSupply
++            return total;
+         }
+         User storage userData = users[user];
+         uint256 oldEffectiveBalance = userData.effectiveBalance == 0 ? userStakedBalance : userData.effectiveBalance;
+@@ -76,8 +76,8 @@
+         userData.effectiveBalance = newEffectiveBalance;
+         staked[user] = newStakedBalance;
+         trueEffectiveSum = trueEffectiveSum - oldEffectiveBalance + newEffectiveBalance;
+-        // @> VULN: subtracts the old balance before adding the new one, so a zeroed supply underflows
+-        newTotalEffectiveSupply = total - oldEffectiveBalance + newEffectiveBalance;
++        // FIX: add the new balance first, then subtract the old one
++        newTotalEffectiveSupply = total + newEffectiveBalance - oldEffectiveBalance;
+         return newTotalEffectiveSupply;
+     }
+ 

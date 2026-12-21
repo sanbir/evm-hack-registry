@@ -71,3 +71,46 @@ Call `activateBoost(address user, bytes pubkey)` with the staker as the user and
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.md
 - Pashov report (Roots, 2025-02-09): https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md
 - Blamed call: Staker `_tryToBoost` `rewardCache.activateBoost(validator)` against BGT `activateBoost(address user, bytes pubkey)`.
+
+## Fix
+
+**Call activateBoost with the user and the validator pubkey.** `IWrongBoost.activateBoost` and the call in `_tryToBoost` now use `activateBoost(address user, bytes pubkey)`. The stored `validator` address is passed as the pubkey bytes. `Staker`'s storage layout and its external functions are unchanged.
+
+```diff
+ interface IWrongBoost {
+-    function activateBoost(address validator) external;
++    function activateBoost(address user, bytes calldata pubkey) external returns (bool);
+ }
+
+     function _tryToBoost(address user) internal {
+         if (queued > 0 && blockDelta > 8191) {
+-            // @> VULN: BGT.activateBoost takes (address user, bytes pubkey), not a single address.
+-            rewardCache.activateBoost(validator);
++            // FIX: BGT.activateBoost takes (address user, bytes pubkey).
++            rewardCache.activateBoost(user, abi.encodePacked(validator));
+         }
+-        user;
+     }
+```
+
+**Why it stops the exploit.** With `queued` at 7 and `blockDelta` at 8192, `poke` calls the two-argument selector. BGT transfers 7 to the user and the vault balance becomes 0. `run()` then fails `require(boosted == false, "boost should revert")` and the mint is rolled back: the vault holds 0 and the caller holds 0. Replaying `poke` on that state pays 7 and leaves the vault at 0.
+
+**Provenance.** Pashov H-05 recommends calling BGT's `activateBoost(address user, bytes pubkey)` ([Roots review, 2025-02-09](https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md)). The report's fixes-review commit `ce3f41d9d96211fdcd6fb4a68510fa8195c90637` is in the private `roots-fi/roots-core` repository; the commit URL returns 404, so this patch follows the recommendation. The Remediation section names the staker as the `user` argument. This synthetic's `BGT.activateBoost` transfers 7 to the `user` argument, and `pokeFixed` plus `test_control_two_arg_activateBoost_pays_7` are that payment to the caller. The patch passes `_tryToBoost`'s `user` and `abi.encodePacked(validator)` as the pubkey.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol](patch/src/test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol);
+[test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit_patch.sol](test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_boost_interface_leaves_7` (control, original code) | PASS: stuck 7e18, paid 0, boost reverted |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `boost should revert`; vault 0 and caller 0 after the revert; replaying `poke` pays 7e18 and the vault is 0 |
+| `test_patched_pokePaysOnlyWhenQueuedPastThreshold` (functionality) | PASS: no payment at `blockDelta` 8191 or `queued` 0; `poke` pays 7e18 once both are set; `pokeFixed` pays the same 7e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `activateBoost(user, abi.encodePacked(validator))`.

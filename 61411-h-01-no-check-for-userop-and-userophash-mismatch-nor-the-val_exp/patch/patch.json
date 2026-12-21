@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require validateUserOp's caller to be userOp.sender",
+  "summary": "`validateUserOp` now reverts with `CredibleAccountModule_InvalidCaller` unless `msg.sender` is `userOp.sender`. A direct call from anyone else can no longer claim the session, so the victim account can still release the 1000 locked tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify H-01 recommended requiring op.sender == msg.sender, and optionally reconstructing the EIP-4337 hash from userOp. Etherspot shipped the sender check in commit bbbbf94 as `if (msg.sender != userOp.sender) revert CredibleAccountModule_InvalidCaller();`. They did not add hash reconstruction in that commit or in the later fixes-review commit a233fcf. The patch applies that shipped sender check and error to this PoC's module. The same commit's ModuleNotInstalled check and signature-length tightening address other findings and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+      "patched": "patch/src/test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol"
+    }
+  ],
+  "test": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "validateUserOp should succeed for attacker",
+    "label": "Reverts: the direct validateUserOp call fails, the session stays unclaimed, and the victim can still release the 1000 locked tokens"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+    "line": 77,
+    "title": "Fix: a caller that is not userOp.sender reverts",
+    "text": "validateUserOp now requires msg.sender == userOp.sender. The exploit calls the module directly, so msg.sender is the exploit and userOp.sender is the victim account. The check reverts with CredibleAccountModule_InvalidCaller before the session is claimed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+      "line": 165,
+      "title": "Same attack: the victim enables a session key",
+      "text": "run() starts as before. The modular account installs the session key and locks 1000 token units."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+      "line": 188,
+      "title": "The attacker still calls validateUserOp directly",
+      "text": "The exploit sends the victim's PackedUserOperation and hash to the module. msg.sender is the exploit, not the account named in userOp.sender."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+      "line": 77,
+      "title": "Fix: the mismatched caller reverts",
+      "text": "msg.sender is the exploit and userOp.sender is the victim account, so validateUserOp reverts with CredibleAccountModule_InvalidCaller. The session is not claimed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol",
+      "line": 191,
+      "title": "run() reverts because the claim failed",
+      "text": "The low-level call returns ok = false, so require(ok) reverts with \"validateUserOp should succeed for attacker\". The session stays unclaimed."
+    }
+  ]
+}

@@ -85,6 +85,52 @@ The redeemer is paid 100 collateral for 90 YUSD burned. The insurance fund holds
 
 Compute the fee first and pass `burnAmount`, not the full order amount, into the collateral quote. The collateral that stays in the pool is then the backing for the fee tokens.
 
+## Fix
+
+**Size redemption collateral off the YUSD that will be burned.** `approveRedeemRequest` now
+computes the insurance fee first and quotes collateral from `burnAmount`. Storage layout and
+the external interface are unchanged.
+
+```diff
+-        collateralAmount = this.quoteCollateral(amount);
++        (burnAmount, fee) = _calculateInsuranceFundFeeFromAmount(amount, redeemFeeBP); // FIX: fee first, so collateral can be sized off the burn
++        collateralAmount = this.quoteCollateral(burnAmount); // FIX: quote the YUSD that will be burned, not the full order
+         paidCollateral = collateralAmount;
+-        (burnAmount, fee) = _calculateInsuranceFundFeeFromAmount(amount, redeemFeeBP);
+```
+
+**Why it stops the exploit.** The run quotes 100 YUSD, then burns 90 and pays 100 collateral,
+leaving the pool short 10. With the fix the fee split runs first (`burnAmount` 90, `fee` 10)
+and the quote is `quoteCollateral(90)`, so the redeemer is paid 90 and 10 collateral stays in
+the pool. The exploit then hits `require(received == 100, "received 100")` and reverts. After
+the rollback the pool still holds 100 collateral and 100 YUSD, and `shortfall` is 0. Calling
+the same approval on that state pays 90, burns 90, sends 10 YUSD to the insurance fund, and
+leaves 10 collateral behind the fee.
+
+**Provenance.** Sherlock H-1's mitigation is to compute the redeem fee first and pass
+`burnAmount` into the collateral quote
+([issue #1](https://github.com/sherlock-audit/2025-04-aegis-op-grant-judging/issues/1)).
+The judging issue is labeled Sponsor Confirmed and Won't Fix; no protocol fix commit was
+found. This reduction quotes with the same 1:1 `quoteCollateral` path, now on `burnAmount`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol](patch/src/test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol);
+[test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption_patch.sol](test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_100_when_fair_is_90` (control, original code) | PASS: redeemer received 100, pool short 10, 10 unbacked YUSD remain |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `received 100`; pool keeps 100 collateral; a direct approval then pays 90 and leaves 10 |
+| `test_patched_redeemPaysBurnAmountAndKeepsFeeBacking` (functionality) | PASS: 1000 bps approval pays 90 and leaves 10 collateral; a 0 bps approval still pays 100 and burns 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed minting. "Go to the fix" stops on the quote that now uses `burnAmount`.
+
 ## How to reproduce
 
 ```bash

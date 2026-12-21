@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deposit claimed backstop shares to `from`, not a third-party `to`",
+  "summary": "`execute_claim` now credits the minted LP shares to `from`, matching Blend commit 77373e3. `from` was already checkpointed by `update_emissions(from)`, so a fresh third-party address never receives shares with a missing emission index.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/blend-capital/blend-contracts-v2/commit/77373e35f8fd91408df9a3f79d1e4443c13e8f4a",
+    "note": "The auditor recommended calling update_emissions(to) before adding shares when from != to. Blend instead removed the `to` recipient (commit 77373e3, claim.rs: get_user_balance / set_user_balance now use `from`). The patch adopts only that deposit-to-from change. The `to` argument stays on the Solidity signature so the PoC's execute_claim(from, to) call still compiles; shares are written to `from`. The rest of the emissions rewrite in that commit is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+      "patched": "patch/src/test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol"
+    }
+  ],
+  "test": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "addrC shares",
+    "label": "Reverts with addrC shares: addressC never receives the 100e18 restaked shares, so the inflated claim never runs and userB's 100e18 remains claimable"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+    "line": 148,
+    "title": "Fix: claimed shares are credited to `from`",
+    "text": "execute_claim writes the 100e18 minted shares onto userA, who was already checkpointed. addressC still has 0 shares, so the run's require(userShares(addressC) == 100e18) reverts with addrC shares. The second claim from addressC never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+      "line": 215,
+      "title": "Same attack: userA claims and names addressC as `to`",
+      "text": "run() still calls execute_claim(userA, addressC) after the same setup: 200e18 inventory, userA and userB each owed 100e18."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+      "line": 129,
+      "title": "userA is checkpointed before the claim",
+      "text": "update_emissions(from) still runs first, so userA's index is current before any share credit."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+      "line": 148,
+      "title": "Fix: the 100e18 shares go to userA",
+      "text": "The minted shares are added to users[from], not users[to]. addressC is never given a share balance without emission data."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol",
+      "line": 217,
+      "title": "The run's addressC share check reverts",
+      "text": "require(userShares(addressC) == 100e18) fails with addrC shares. The whole run rolls back: no 200e18 inflated claim, and userB's inventory is not taken."
+    }
+  ]
+}

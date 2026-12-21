@@ -78,6 +78,33 @@ The buyer receives 10 ether of underlying without paying. A price of 1000000 wou
 
 Set `capTokenDecimals` to `10 ** decimals` before both `convertToAssets` and the division, which is the formula in the current `StakedCapAdapter`.
 
+## Fix
+
+**Load the decimal scaling factor in StakedCapAdapter.price.** `price` now sets `capTokenDecimals` to `10 ** decimals()` instead of the raw decimal count. `convertToAssets` is sampled with one full share and the result is divided by that same scale. Storage layout and the external interface are unchanged. This is the fix CAP Labs shipped ([commit c5e4518](https://github.com/cap-labs-dev/cap-contracts/commit/c5e4518293362a6dc15002480c36418d0d39aee8), PR #105).
+
+```diff
+-        uint256 capTokenDecimals = ERC20Min(capToken).decimals(); // @> VULN: 18, not 10**18
++        uint256 capTokenDecimals = 10 ** ERC20Min(capToken).decimals();
+```
+
+**Why it stops the exploit.** The attack needs `price` to return 0 so `buy` records a payment of 0 and transfers the vault's 10 ether of underlying. With the fix, `capTokenDecimals` is 1e18, `convertToAssets(1e18)` returns 0.01 ether, and `price` returns 1000000. The same `run()` still calls `buy` at that price, then `require(wrongPrice == 0, "zero price")` reverts, so the whole call is rolled back: the vault keeps its 10 ether of underlying and 1000 ether of shares, and the attacker receives nothing.
+
+**Provenance.** Trail of Bits TOB-CAP-17 recommended using the scaling factor instead of the decimal count. CAP Labs applied that in [PR #105](https://github.com/cap-labs-dev/cap-contracts/pull/105) (`uint256 capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals();`); the Trail of Bits fix review records TOB-CAP-17 as resolved there. The patch is that one-line change, with `ERC20Min` in place of `IERC20Metadata`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol](patch/src/test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol); [test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c_patch.sol](test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_price_redeems_underlying` (control, original code) | PASS: `price` returns 0, `buy` records paid 0, attacker receives 10 ether of underlying |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `zero price`; vault keeps 10 ether of underlying and 1000 ether of shares |
+| `test_patched_priceAndBuyStillWork` (adapter still prices and the vault still sells) | PASS: `price` and `priceFixed` return 1000000; `buy` at that price records paid 10 ether and transfers 10 ether of underlying |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed adapter. "Go to the fix" stops on the line that loads `10 ** decimals()` instead of `18`.
+
 ## How to reproduce
 
 ```bash

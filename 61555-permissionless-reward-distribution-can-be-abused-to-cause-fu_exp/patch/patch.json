@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allowlist the reward token before depositRewards accepts a notify",
+  "summary": "`depositRewards` now requires `allowedRewardToken[address(reward)]`. Only `REWARD_ADMIN` can add a token. A notifier can no longer point the pool at a freshly minted worthless token and set `ratePerSec` to `uint96` max, so the later `uint96` index downcast is never driven into overflow and the staker can still remove the 1 LP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/b95ae97a67eca4e1e33cafc636ae3d3d3c1af088",
+    "note": "Cyfrin recommended permissioned reward distribution so a worthless token cannot drive the uint96 index overflow. Paladin fixed the finding by implementing a reward token allowlist (commit b95ae97); Cyfrin verified that fix. The Valkyrie repository is not public, so the patch applies that shipped allowlist to this reduction: depositRewards checks allowedRewardToken[address(reward)], and only REWARD_ADMIN can call allowRewardToken. The Exploit deploys Logic, so the constructor does not treat msg.sender as admin. The PoC's LogicFixed caller check is left unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "patched": "patch/src/test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol"
+    }
+  ],
+  "test": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowlist",
+    "label": "Reverts with allowlist: the max-rate notify is rejected, run() rolls back, and the logic holds 0 LP"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+    "line": 107,
+    "title": "Fix: depositRewards rejects the unallowlisted reward token",
+    "text": "The notifier calls depositRewards with the malicious token minted in the constructor. allowedRewardToken[address(reward)] is false, so the require reverts with allowlist before ratePerSec is written. The revert unwinds run(), including the stake, so the logic never holds the 1 LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "line": 203,
+      "title": "Same attack: fund the staker with 1 LP",
+      "text": "run() starts as before. The staker is minted N = 1 LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "line": 204,
+      "title": "Staker deposits 1 LP",
+      "text": "The 1 LP moves into the incentive logic, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "line": 100,
+      "title": "The pool records the stake",
+      "text": "totalLiquidity and the staker's user liquidity both increase by 1 LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "line": 208,
+      "title": "Anyone tries to notify a max-rate reward",
+      "text": "The exploit mints type(uint96).max * 1 weeks of the malicious token and calls depositRewards for 1 week, the same call as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol",
+      "line": 107,
+      "title": "Fix: the unallowlisted token is rejected",
+      "text": "depositRewards requires allowedRewardToken[address(reward)]. The malicious token was never added, so the call reverts with allowlist. ratePerSec stays 0, the uint96 downcast is never reached, and run() rolls back: the logic holds 0 LP."
+    }
+  ]
+}

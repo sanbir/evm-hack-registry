@@ -1,0 +1,17 @@
+--- a/test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol
++++ b/test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol
+@@ -59,12 +59,12 @@
+     }
+ 
+     function toNominal(address token, uint256 real, bool) external view returns (uint256) {
+-        return getVault(token).convertToShares(real); // reversed: nominal value of real shares is convertToAssets
++        return getVault(token).convertToAssets(real); // FIX: nominal value of real shares is convertToAssets
+         // FIX: return getVault(token).convertToAssets(real);
+     }
+ 
+     function toReal(address token, uint256 nominal, bool) external view returns (uint256) {
+-        return getVault(token).convertToAssets(nominal); // @> VULN: toReal must be convertToShares; this charges 110 stETH for 100 nominal
++        return getVault(token).convertToShares(nominal); // FIX: toReal converts a nominal amount to vault shares
+         // FIX: return getVault(token).convertToShares(nominal);
+     }
+ }

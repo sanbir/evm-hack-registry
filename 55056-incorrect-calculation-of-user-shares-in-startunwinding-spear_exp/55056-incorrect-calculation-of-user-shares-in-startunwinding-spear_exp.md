@@ -78,6 +78,43 @@ Bob's iUSD balance is 2000e6. He locked 1000e6. The extra 1000e6 is Alice's back
 
 Compute `userReceiptToken` from `_shares`, which is the fix InfiniFi shipped in `d8b0616`.
 
+## Fix
+
+**Credit startUnwinding from the shares argument.** `userReceiptToken` is `(_shares * totalReceiptTokens) / totalShares`. The pull, the burn, the storage layout, and the external interface stay as they are. This is the change InfiniFi shipped in `d8b0616`, recorded in the [Spearbit report](https://github.com/spearbit/portfolio/blob/master/pdfs/InfiniFi-Spearbit-Security-Review-March-2025.pdf): the production controller uses `_shares.mulDivDown(data.totalReceiptTokens, totalShares)`.
+
+```diff
+     function startUnwinding(uint256 _shares, address recipient) external {
+         uint256 totalShares = share.totalSupply();
+-        uint256 userShares = share.balanceOf(msg.sender); // @> VULN: gateway balance, not `_shares`
+-        uint256 userReceiptToken = (userShares * totalReceiptTokens) / totalShares;
++        uint256 userReceiptToken = (_shares * totalReceiptTokens) / totalShares; // FIX: credit `_shares`, not the gateway balance
+         require(share.transferFrom(msg.sender, address(this), _shares), "pull"); // S4 only `_shares` move
+         share.burn(address(this), _shares);
+         require(userReceiptToken > 0, "zero credit");
+```
+
+**Why it stops the exploit.** Bob's `startUnwinding` passes `_shares` of 1000e6 while the gateway holds 2000e6. The credit is `1000e6 * 3000e6 / 3000e6` = 1000e6. `run()` still requires 2000e6, so it reverts with `bob credit` and rolls the mints back: Bob's iUSD balance is 0 and `totalReceiptTokens` stays 0.
+
+**Provenance.** Spearbit 5.1.8 asked for the `_shares` argument in place of the gateway balance. InfiniFi's response, which Spearbit marked verified, is commit `d8b06165280e84a9d69b628face8b4a7c2453c45`. This reduction has no `mulDiv` helper, so the patch keeps the model's round-down division and passes `_shares` into it. The public commit page currently returns 404.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol](patch/src/test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol);
+[test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear_patch.sol](test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55056-incorrect-calculation-of-user-shares-in-startunwinding-spear_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bob_is_credited_alice_shares_and_alice_cannot_unwind` (control, original code) | PASS: Bob receives 2000e6 iUSD, the bucket ends at 0, Alice keeps 1000e6 shares and 0 iUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob credit`; Bob's iUSD balance is 0 and `totalReceiptTokens` is 0 |
+| `test_patched_unwindCreditsOnlyTheSharesArgument` (functionality) | PASS: with Alice's 1000e6 still on the gateway, Bob, Carol, and Alice each receive 1000e6 iUSD and the bucket ends at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed controller. "Go to the fix" stops on the credit line that multiplies by `_shares`.
+
 ## How to reproduce
 
 ```bash

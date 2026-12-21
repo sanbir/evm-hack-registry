@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Load SessionData as storage so validateUserOp clears live",
+  "summary": "validateUserOp() now binds `sd` as `SessionData storage`, so `sd.live = false` writes the session slot. After validation the session is no longer live and `pull` cannot transfer the locked 1000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/7d701fce82f031897f3f302d909181b398b5beee",
+    "note": "Shieldify recommended changing SessionData memory to SessionData storage in validateUserOp. Etherspot shipped that one-line change in commit 7d701fce (the commit message names the memory write). A later first-round audit commit bbbbf946 stopped writing live during validateUserOp; this PoC's validateUserOp is supposed to retire the session, so the patch applies the first shipped memory-to-storage fix. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "patched": "patch/src/test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol"
+    }
+  ],
+  "test": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "storage live was cleared",
+    "label": "run() reverts with storage live was cleared: validation retired the session and the module keeps the 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+    "line": 54,
+    "occurrence": 2,
+    "title": "Fix: live is cleared in the session slot",
+    "text": "sd is a storage pointer, so the live write hits storage. via-IR records that SSTORE on this declaration line. The later read sees live == false, run() reverts with storage live was cleared, and pull never transfers the 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "line": 100,
+      "title": "Same attack: the wallet validates the user operation",
+      "text": "run() still calls wallet.touch, which calls validateUserOp for the session key. The session starts live with 1000 locked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "line": 49,
+      "title": "The patched path still runs because useStorage is false",
+      "text": "This module was deployed with useStorage false, so validateUserOp takes the branch that used to copy SessionData into memory."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "line": 54,
+      "occurrence": 1,
+      "title": "The session is bound as a storage pointer",
+      "text": "validateUserOp now binds SessionData storage sd to the mapping slot instead of copying it into memory."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "line": 54,
+      "occurrence": 2,
+      "title": "Fix: live is written to storage",
+      "text": "The assignment sd.live = false is recorded on this line under via-IR. SLOAD then SSTORE clears the live bit in the session slot."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol",
+      "line": 101,
+      "title": "Storage now says the session is retired",
+      "text": "The read after validation returns live == false. require(stillLive) then reverts with storage live was cleared, pull never runs, and the module keeps the 1000."
+    }
+  ]
+}

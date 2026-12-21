@@ -79,3 +79,64 @@ cd 55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **Bob supplies 100, Alice only requests a 100 stake, Bob finalizes his unstake to drain the inflated 200-token balance, and Alice redeems 0.** Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Track pending stakes and exclude them from liquidity.** `requestStake` now adds the incoming amount to `pendingStakes[token]`. `finalizeStake` subtracts that request from `pendingStakes` before pricing shares, and `finalizeUnstake` and `totalOwed` read `balanceOf(this) - pendingStakes[token]`. The new mapping is appended after the existing request mappings. Function signatures stay the same.
+
+```diff
+     mapping(address => StakeRequest) public stakeRequests;
+     mapping(address => UnstakeRequest) public unstakeRequests;
++    mapping(address => uint256) public pendingStakes;
+ 
+     function requestStake(address token, uint256 amount) external {
+-        // Record the stake request, but NOTE: the tokens are moved in below and are
+-        // never tracked as a *pending* balance excluded from liquidity.
++        // Record the stake request and track the incoming tokens as pending until finalize.
+         stakeRequests[msg.sender] = StakeRequest(amount, block.timestamp, true);
++        pendingStakes[token] += amount;
+ 
+         // Transfer the tokens from the user to this contract
+-        IERC20(token).safeTransferFrom(msg.sender, address(this), amount); // @> VULN: pending stake tokens enter the pool immediately with no pending-tracking, inflating balanceOf() used by all liquidity math
++        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+     }
+ 
+     function finalizeStake(address token) external {
+         ...
+-        uint256 totalBalance = IERC20(token).balanceOf(address(this));
++        pendingStakes[token] -= req.amount;
++        uint256 totalBalance = IERC20(token).balanceOf(address(this)) - pendingStakes[token];
+         ...
+     }
+ 
+     function finalizeUnstake(address token) external {
+         ...
+-        uint256 totalBalance = IERC20(token).balanceOf(address(this)); // includes still-pending stakes (root cause)
++        uint256 totalBalance = IERC20(token).balanceOf(address(this)) - pendingStakes[token];
+         ...
+     }
+ 
+     function totalOwed(address token) external view returns (uint256) {
+-        return IERC20(token).balanceOf(address(this));
++        return IERC20(token).balanceOf(address(this)) - pendingStakes[token];
+     }
+```
+
+**Why it stops the exploit.** After Bob queues a full unstake, Alice `requestStake(100e18)` still moves 100 tokens in, but `pendingStakes` is 100. Bob's `finalizeUnstake` then uses `totalBalance = 200e18 - 100e18 = 100e18` and pays 100e18. Alice finalizes against the remaining 100e18, mints 100e18 shares, and later redeems 100e18. `run()` requires `bobReceived == 200e18` and reverts with `bob did not drain the pending stake`. The revert rolls the run back: the pool holds 0, Bob holds 0, Alice holds 0, and recorded profit is 0.
+
+**Provenance.** This is the change Pashov C-02 recommends ([Coinflip security review, 2025-02-19](https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md)): track pending stakes, exclude them from available liquidity, and update the pending total when a stake is finalized. L-03 in the same report asks for the same subtraction in `totalOwed`. The report names fixes-review commit `6e7bb0621911f07939ec0aeacacd6ac9b76190b4`, but `play-turbo/coinflip-contracts` is not publicly reachable, so the shipped tree could not be checked. The patch applies the recommendation on this reduction.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol](patch/src/test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol). [test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_patch.sol](test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_patch.sol) runs the same `Exploit` against it. The original [test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_exp.sol](test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_exp.sol) is the control.
+
+```bash
+cd 55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pendingStakeDrainedByPriorUnstaker` (control, original code) | PASS: Bob deposited 100e18 and received 200e18; Alice redeemed 0; profit 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob did not drain the pending stake`; replay pays Bob 100e18 and Alice 100e18 |
+| `test_patched_stakeAndUnstakeStillWork` (functionality) | PASS: two honest stakers mint 1:1; a pending 100e18 is excluded from `totalOwed`; each unstake pays 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `finalizeUnstake`'s `totalBalance` read, where pending stake is subtracted and Bob is paid 100 rather than 200.

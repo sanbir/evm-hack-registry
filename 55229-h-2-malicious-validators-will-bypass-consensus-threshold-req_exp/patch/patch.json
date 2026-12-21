@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a validator signer that is not strictly after the previous one",
+  "summary": "Before voting power is added, each signer must be strictly greater than the previous one, the `InvalidValidatorOrder` check SEDA shipped. The second entry is not greater, so `run()` reverts and `accepted` stays false.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sedaprotocol/seda-evm-contracts/pull/95",
+    "note": "SEDA PR 95 (fix commit 45ba68e, merge 9dc4113) reverts InvalidValidatorOrder when a signer is not strictly greater than the previous one, then adds that validator's voting power. The audit sample used a memory mapping, which is not valid Solidity; the shipped check is the adjacent comparison. This reduction's run() only has the duplicated voting-power entries, so those entries are the signer ids passed to the same check. countOrdered is the honest path with separate signer ids and powers. No storage was added and run() keeps its signature."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+      "patched": "patch/src/test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol"
+    }
+  ],
+  "test": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidValidatorOrder",
+    "label": "Reverts with InvalidValidatorOrder(): counted power stays 0 and accepted stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+    "line": 14,
+    "title": "Fix: the second signer is not strictly greater, so the tally reverts",
+    "text": "The two entries are both 400. The first is stored as the previous signer. The second is not greater, so the check reverts InvalidValidatorOrder before the powers are added. votingPower stays 0 and accepted stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+      "line": 5,
+      "title": "Same attack: two copies of one validator",
+      "text": "run() still builds a two-entry list and sets both entries to 400, one validator's voting power repeated."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+      "line": 7,
+      "title": "The order check runs before the powers are added",
+      "text": "run() passes the two entries to the strict-order check. The sum on this line has not run yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+      "line": 12,
+      "title": "The first entry is above the zero start",
+      "text": "400 is greater than the zero previous signer, so the first entry is kept and becomes the previous signer."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55229-h-2-malicious-validators-will-bypass-consensus-threshold-req.sol",
+      "line": 14,
+      "title": "Fix: the repeated signer is rejected",
+      "text": "The second entry is also 400, which is not strictly greater than the previous signer. The check reverts InvalidValidatorOrder. Nothing is added: votingPower stays 0 and accepted stays false."
+    }
+  ]
+}

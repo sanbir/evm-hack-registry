@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Initialize the share denominator from the pre-deposit reserve",
+  "summary": "`cumulativeValue` now starts at `preBalance[idx]` instead of the post-deposit `tokenBalance`, and the first-deposit `num == denom` check is removed. The depositor's own tokens are no longer inside the share denominator, so a 10e18 deposit on the worked example mints 33333333333333333333 shares rather than 25e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/blob/e89ebff2c7daafc98e94c66e4273e4c366949c76/src/multi/facets/LiqFacet.sol",
+    "note": "Pashov C-02 recommended initializing cumulativeValue from preBalance[idx] and removing AssetLib.add's require(num == denom, \"NDE\"). The fixes-review tree e89ebff (against review tree f059776) ships both: LiqFacet.sol uses preBalance[idx], and Asset.sol drops the NDE require. The patch applies those two edits. An unrelated percentX256 rewrite in that same Asset.sol diff is not included. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol",
+      "patched": "patch/src/test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol"
+    }
+  ],
+  "test": "test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares not the buggy 25e18",
+    "label": "Reverts with shares not the buggy 25e18: the 10e18 deposit mints 33333333333333333333 shares, so the run's check for 25e18 fails and the withdrawal is rolled back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 264,
+    "title": "Fix: the denominator starts at the pre-deposit reserve",
+    "text": "cumulativeValue is initialized to preBalance[idx] (10e18 on this deposit), not the post-deposit tokenBalance (20e18). The two other 10e18 reserves bring the denominator to 30e18, and the share mint uses that total."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 450,
+      "title": "Same deposit: 10e18 of token0",
+      "text": "run() still adds 10e18 of token0 to the closure that already holds 10e18 of each token and 100e18 shares."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 245,
+      "title": "Pre-deposit reserves are snapshotted",
+      "text": "addLiq records each reserve before the transfer. preBalance[idx] for token0 is 10e18, which is the value the denominator should start from."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 264,
+      "title": "Fix: the denominator starts at the pre-deposit reserve",
+      "text": "cumulativeValue is set to preBalance[idx], 10e18. The loop then adds the other two 10e18 reserves at the 1:1 price, so the denominator is 30e18 rather than 40e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 186,
+      "title": "Shares use the uninflated denominator",
+      "text": "AssetLib.add computes mulDiv(10e18, 100e18, 30e18) = 33333333333333333333 shares. The old path minted 25e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 466,
+      "title": "The run still requires 25e18 shares",
+      "text": "require(got == 25 ether) fails. The revert rolls back the deposit, the withdrawal, and the shortfall mint, so the sink receives nothing."
+    }
+  ]
+}

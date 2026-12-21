@@ -1,0 +1,15 @@
+--- a/test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol
++++ b/test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol
+@@ -74,9 +74,9 @@
+         int256 valueLong;
+         int256 valueShort;
+         if (oiLong > 0) {
+-            // @> VULN: negative rate is still applied in full to longs, then scaled onto shorts
+-            valueLong = accFundingRate;
+-            valueShort = accFundingRate * int256(oiLong) / int256(oiShort);
++            // FIX: negative rate is paid in full by shorts and scaled up for longs
++            valueLong = accFundingRate * int256(oiShort) / int256(oiLong);
++            valueShort = accFundingRate;
+         }
+         longCredit = uint256(-valueLong) * oiLong / 1e18;
+         shortRefund = usdc.balanceOf(address(this)) - longCredit;

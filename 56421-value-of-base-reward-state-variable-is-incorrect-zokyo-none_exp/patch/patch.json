@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set BASE_REWARD to 3 ARK per day",
+  "summary": "`Arkouda.BASE_REWARD` is 3 ether, matching the minimum tier of 3 ARK per day. `claimReward` still pays `daysHeld * BASE_REWARD`, so ten days of holding mint 30 ARK instead of 100. Layout and the rest of the interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-02-27-CWBC.md",
+    "note": "Zokyo recommended applying the correct value to BASE_REWARD: the requirements set the minimum tier at 3 ARK/day, while the constant was 10. The report records no later fix commit for this finding. The patch changes only that constant in this PoC's Arkouda; the existing ArkoudaFixed control contract is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "patched": "patch/src/test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol"
+    }
+  ],
+  "test": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minted",
+    "label": "Reverts with minted: 10 days mint 30 ARK, so the run's check for the overstated 100 ARK fails and the 70 ARK excess is never paid"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+    "line": 48,
+    "title": "Fix: days held are multiplied by 3 ARK",
+    "text": "claimReward still computes lastReward = daysHeld * BASE_REWARD. BASE_REWARD is now 3 ether, so 10 days mint 30 ARK, the specified amount."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 35,
+      "title": "The held NFT is minted",
+      "text": "mintNft records the holder and an acquisition time of 1. This block is 10 days later."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 41,
+      "title": "The holder calls claimReward",
+      "text": "ownerOf matches the caller."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 46,
+      "title": "The specified amount is 30 ARK",
+      "text": "specReward = 10 days * 3 ARK, the minimum tier the constant was supposed to match."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 48,
+      "title": "Fix: days are multiplied by BASE_REWARD of 3",
+      "text": "lastReward = 10 * 3 ARK = 30 ARK, the same figure specReward already stored."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 49,
+      "title": "30 ARK is minted",
+      "text": "balanceOf increases by the specified reward. There is no 70 ARK excess to transfer."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol",
+      "line": 100,
+      "title": "run() reverts: the over-mint never happened",
+      "text": "The run requires lastReward to be the overstated 100 ARK. It got 30 ARK, so require(minted == 100 ether) reverts with minted and the 70 ARK is not paid to the holder."
+    }
+  ]
+}

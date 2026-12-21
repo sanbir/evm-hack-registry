@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require a keeper on every open and close, even if private mode is toggled off",
+  "summary": "`_validateKeeper` now requires `isKeeper[msg.sender]`, as Buffer shipped in PR #4. A trader can no longer call `closeAnytime` after turning private keeper mode off, so the post-hoc winning-direction close never runs.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/4",
+    "note": "0x52 recommended committing hash(direction, salt) at open. Buffer instead mitigated H-03 in PR #4 (commit 80ebd95) by removing the private-keeper toggle and making `_validateKeeper` always `require(isKeeper[msg.sender])`. The patch applies that keeper check. `isInPrivateKeeperMode` and `setInPrivateKeeperMode` stay so storage layout and the PoC constructor are unchanged; the flag is no longer read. The patched BufferRouter re-points relative imports so it compiles from patch/src. The Playground exploit copy re-points its BufferRouter import so Exploit deploys the patched router."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/core/BufferRouter.sol",
+      "patched": "patch/src/src/core/BufferRouter.sol",
+      "exploitContractName": "BufferRouter"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep.sol",
+      "patched": "patch/src/test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep.sol"
+    }
+  ],
+  "test": "test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Keeper: forbidden",
+    "label": "Reverts with Keeper: forbidden: the trader cannot close, the attacker receives 0 USDC, and the LP pool keeps its funds"
+  },
+  "fix": {
+    "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+    "file": "patch/src/src/core/BufferRouter.sol",
+    "line": 350,
+    "title": "Fix: closeAnytime requires a keeper",
+    "text": "closeAnytime still starts with _validateKeeper. The check is now require(isKeeper[msg.sender]). The Exploit is the router admin and toggled private keeper mode off, but it was never added as a keeper, so the call reverts with Keeper: forbidden before any direction signature is read."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep.sol",
+      "line": 197,
+      "title": "Same attack: run() starts as before",
+      "text": "The Playground deploys Exploit and calls run(). The constructor still seeds the LP with 1,000 USDC and still toggles private keeper mode off."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep.sol",
+      "line": 207,
+      "title": "Honest control option is opened",
+      "text": "run() still seeds the honest call at strike 1000 with 100 USDC locked, the same as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55635-h-03-market-direction-signature-can-be-abused-if-privatekeep.sol",
+      "line": 210,
+      "title": "Honest close is submitted by the trader",
+      "text": "run() calls closeAnytime for the honest option. In the vulnerable run this succeeded because private keeper mode was off."
+    },
+    {
+      "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+      "file": "patch/src/src/core/BufferRouter.sol",
+      "line": 167,
+      "title": "closeAnytime still asks _validateKeeper",
+      "text": "The first line of closeAnytime is unchanged: it calls _validateKeeper before reading signatures or unlocking the option."
+    },
+    {
+      "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+      "file": "patch/src/src/core/BufferRouter.sol",
+      "line": 350,
+      "title": "Fix: the caller is not a keeper",
+      "text": "require(isKeeper[msg.sender]) fails. The revert unwinds run(), the attacker receives 0 USDC, and the locked LP funds stay in the pool."
+    }
+  ]
+}

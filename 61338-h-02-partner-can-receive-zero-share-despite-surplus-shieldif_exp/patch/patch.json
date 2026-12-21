@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a partner share below the minimum before paying surplus",
+  "summary": "`swap` now requires `partnerSurplusShare` and `partnerSlippageShare` to be at least `MIN_SHARE` (1 bp) before it computes the partner cut. A desc that sets either share to 0 reverts with `partner share too low`, so the 1000 GLX surplus is never left unpaid in the router.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/GlueX-V2-Security-Review.md",
+    "note": "Shieldify H-02 recommended `require(desc.partnerSurplusShare >= MIN_SHARE && desc.partnerSlippageShare >= MIN_SHARE, \"partner share too low\")`. GlueX acknowledged H-02; the V2 report lists Fixes Review Commit Hash N/A, and the later deployed GluexRouter still only caps partner shares. The report does not give a MIN_SHARE value. This patch uses 1 bp so a zero share reverts and any positive share still pays. The PoC's GluexRouterFixed lift-to-10000 is left unchanged as the original control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "patched": "patch/src/test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol"
+    }
+  ],
+  "test": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "partner share too low",
+    "label": "Reverts with partner share too low: the partner is not skipped, and the 1000 GLX surplus does not stay in the router"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+    "line": 80,
+    "occurrence": 1,
+    "title": "Fix: a zero partner share reverts before the product",
+    "text": "swap requires both partner shares to be at least MIN_SHARE (1). The desc sets both to 0, so the call reverts with partner share too low. The product on the next line never runs, lastPartnerShare stays 0, and the transferFrom of 1000 GLX is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 135,
+      "title": "Same attack: mint 1000 GLX for the swap",
+      "text": "run() starts as before. The caller funds itself with N = 1000 GLX. That whole amount will be delivered above a quoted output of 0, so it is all surplus."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 27,
+      "title": "The caller is credited 1000 GLX",
+      "text": "balanceOf the caller becomes 1000 GLX. Nothing has been paid to the partner."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 136,
+      "title": "Approve the router to pull the 1000 GLX",
+      "text": "swap will transferFrom the delivered amount into the router before it splits surplus."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 137,
+      "title": "Swap with both partner shares set to 0",
+      "text": "quoted output is 0 and delivered is 1000 GLX, so surplus is 1000. partnerSurplusShare and partnerSlippageShare are both 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 72,
+      "title": "The router pulls the 1000 GLX",
+      "text": "transferFrom moves the delivered amount into the router. That pull is rolled back when the new share check reverts."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 78,
+      "title": "The surplus branch is taken",
+      "text": "surplus is greater than 0, so the partner-share block runs. The first statement in that block is now the minimum-share check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol",
+      "line": 80,
+      "occurrence": 1,
+      "title": "Fix: a zero share reverts with partner share too low",
+      "text": "partnerSurplusShare is 0, which is below MIN_SHARE. The require fails, swap reverts, and the 1000 GLX never stays in the router."
+    }
+  ]
+}

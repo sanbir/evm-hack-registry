@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert unless the book receives the full credited amount",
+  "summary": "`receiveTokens` reverts unless the token balance increases by exactly `amount`. A 1000 pull that delivers 900 is rejected, so the attacker is not credited 1000 and the honest trader's 1000 stays in the book.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md#1-incorrect-handling-of-fee-on-transfer-tokens",
+    "note": "MixBytes marks the finding Fixed in longgammalabs/hanji-contracts commit 70b15ec4d9e7578248141604503843716a67d875. That repository returns 404, so the commit diff could not be copied. The report says the revised LOB adds _safeTransferFromWithBalanceCheck (spelled _safeTansferFromWithBalanceCheck in the summary) and reverts when the balance change is not the expected amount; fee-on-transfer tokens are unsupported. This patch adds that check on the nominal-credit path. The pre-existing measureDelta branch, which credits the balance delta, is left as the PoC wrote it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55171-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-h.sol",
+      "patched": "patch/src/test/55171-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-h.sol"
+    }
+  ],
+  "test": "test/55171-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-h_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee-on-transfer",
+    "label": "Reverts with fee-on-transfer: the 1000 pull delivered 900, so no credit is booked and the honest 1000 stays backed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 68,
+    "title": "Fix: revert unless the full amount arrived",
+    "text": "transferFrom of 1000 delivered 900. require(received == amount) reverts with fee-on-transfer, so the nominal 1000 credit is never booked and the pull is undone. The book still holds 1000 against the honest trader's 1000 credit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Snapshot the attacker balance",
+      "text": "run() starts as before. The attacker holds 1000. The book holds 1000 backing the honest trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Approve the 1000 pull",
+      "text": "The fee token will take 10 percent on transferFrom and pay that fee back to the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "receiveTokens of 1000",
+      "text": "The same call as the vulnerable run. The book is about to pull 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The pull delivers 900",
+      "text": "transferFrom of 1000 sends 900 to the book and 100 back to the attacker. The balance increase is 900."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "received is 900",
+      "text": "received is the balance delta, 900, not the requested 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Fix: the short delivery reverts",
+      "text": "require(received == amount) fails. The revert undoes the pull: the attacker keeps 1000, the book keeps 1000, and the honest credit stays fully backed."
+    }
+  ]
+}

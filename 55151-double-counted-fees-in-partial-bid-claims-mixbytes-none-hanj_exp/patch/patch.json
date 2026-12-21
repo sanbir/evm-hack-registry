@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the returned unfilled fee from reserves",
+  "summary": "`_claimOrder` still returns the fee on unfilled shares and still pays the fee recipient only the fee on filled shares. The reserve decrease now also subtracts that returned fee, so `lobReservesByTokenId` does not keep counting tokens that already left the book.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Hanji/Liquidity%20Vault/README.md#4-double-counted-fees-in-partial-bid-claims",
+    "note": "MixBytes marks finding 4 Fixed in https://github.com/longgammalabs/derivatives-engine/commit/2b64cbc74e87a4c5204bd436614071d5731cac41. That repository returns 404, so the shipped diff could not be copied and the patch follows the published recommendation: remove the unclaimed fee from lobReservesByTokenId when it is returned. The sample rebases passiveFee onto totalClaimedShares * price. In this model passiveFee is also the amount transferred to the fee recipient, so that sample would pay the recipient the unfilled fee instead of returning it. The patch subtracts unfilledFee, which is mulWadUp on the claimed notional minus mulWadUp on the filled notional, and leaves the transfers as they are. ProxyLOBFixed is the existing control and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol",
+      "patched": "patch/src/test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj.sol"
+    }
+  ],
+  "test": "test/55151-double-counted-fees-in-partial-bid-claims-mixbytes-none-hanj_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "phantom",
+    "label": "Reverts with phantom: the returned 60 is no longer in lobReservesByTokenId, so the run's check that 60 remains fails and the other LP's 60 is not withdrawn"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 74,
+    "title": "Fix: reserves drop by the returned fee as well",
+    "text": "The decrease is filled principal 400, filled fee 40, unfilled principal 600, and the returned fee 60. That is the whole 1,100 locked by the bid, so lobReservesByTokenId goes from 1,100 to 0. The other LP's 60 was never part of this reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Another LP already has 60 quote tokens in the book",
+      "text": "run() starts as before. Those 60 are minted straight into the book and are not part of this bid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The bid records principal plus the full fee",
+      "text": "1,000 shares at 1 quote token and a 10% fee lock 1,100. lobReservesByTokenId increases by 1,100, on top of the other LP's 60."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "400 shares fill and the rest of the bid is cancelled",
+      "text": "claimOrder is called with only_claim false. The unfilled 600 of principal and the 60 of fee are still transferred back."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "Fix: the returned 60 leaves reserves too",
+      "text": "Reserves fall by 400 + 40 + 600 + 60. The bid's 1,100 is gone from lobReservesByTokenId. Cash left in the book is the other LP's 60, and it is no longer counted as this order's reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "withdrawReserves sends 0",
+      "text": "lobReservesByTokenId is 0, so the withdrawal transfers nothing. The other LP's 60 stays in the book."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The run still expects a phantom 60",
+      "text": "stolen was set from phantom, which is now 0. require(stolen == 60 ether) reverts with phantom, and the whole run rolls back."
+    }
+  ]
+}

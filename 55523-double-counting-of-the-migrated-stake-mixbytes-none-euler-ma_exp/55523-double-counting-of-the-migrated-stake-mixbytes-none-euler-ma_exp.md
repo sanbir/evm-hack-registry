@@ -108,3 +108,55 @@ Expected result: `2 passed`.
 - [MixBytes report — Euler HookTargetStakeDelegator §1](https://github.com/mixbytes/audits_public/blob/master/Euler/HookTargetStakeDelegator/README.md#1-double-counting-of-the-migrated-stake)
 - [Audited source `HookTargetStakeDelegator.sol` @ `647866626f`](https://github.com/euler-xyz/evk-periphery/blob/647866626fbceec678e3e11cdd9d7e5be9e5f6e5/src/HookTarget/HookTargetStakeDelegator.sol#L283)
 - [Client fix — evk-periphery PR #270](https://github.com/euler-xyz/evk-periphery/pull/270/files)
+
+## Fix
+
+**Migrate first, then stake only the new amount.** `_delegateStake` calls `_migrateStake` and then `delegateStake`s only `amount`. `_migrateStake` no longer returns the migrated stake, so that amount cannot be added a second time. Storage layout and the external interface are unchanged. This is the fix Euler shipped ([commit 3f6a90f](https://github.com/euler-xyz/evk-periphery/commit/3f6a90f91724c252431b9c320a6c8bda30e4212d), [PR #270](https://github.com/euler-xyz/evk-periphery/pull/270)).
+
+```diff
+     function _delegateStake(address account, uint256 amount) internal {
+         address owner = evc.getAccountOwner(account);
+-        rewardVault.delegateStake(owner == address(0) ? account : owner, amount + _migrateStake(owner, account));
++        _migrateStake(owner, account);
++        rewardVault.delegateStake(owner == address(0) ? account : owner, amount);
+     }
+...
+-    /// @return The amount of stake that was migrated from the account to its owner
+-    function _migrateStake(address owner, address account) internal returns (uint256) {
+-        uint256 stake;
++    function _migrateStake(address owner, address account) internal {
+         if (owner != address(0) && owner != account) {
+-            stake = rewardVault.getDelegateStake(account, address(this));
++            uint256 stake = rewardVault.getDelegateStake(account, address(this));
+ 
+             if (stake > 0) {
+                 rewardVault.delegateWithdraw(account, stake);
+                 rewardVault.delegateStake(owner, stake);
+             }
+         }
+-
+-        return stake;
+     }
+```
+
+**Why it stops the exploit.** The migration path first moves ACCOUNT's 100e18 to OWNER, then used to stake `40e18 + 100e18` while the hook held only the newly minted 40e18, so `delegateStake` reverted with `ERC20InsufficientBalance` and the deposit could never complete. After the fix the outer call stakes only 40e18. OWNER is credited exactly 140e18, ACCOUNT's stake is 0, and `run()` — which still requires that the migration deposit reverted — reverts with `expected migration DoS from double count`.
+
+**Provenance.** MixBytes recommended splitting migration from the new delegation ([report](https://github.com/mixbytes/audits_public/blob/master/Euler/HookTargetStakeDelegator/README.md#1-double-counting-of-the-migrated-stake)). Euler shipped that split and also dropped the unused return value of `_migrateStake` in commit 3f6a90f. MixBytes later marked the finding fixed at commit 491a657, which only updates tests. The patch applies the shipped contract change to the inlined `HookTargetStakeDelegator` in the synthetic file.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol](patch/src/test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma.sol);
+[test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma_patch.sol](test/55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55523-double-counting-of-the-migrated-stake-mixbytes-none-euler-ma_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_DoubleCountMigratedStake_reverts_migration_deposit` (control, original code) | PASS: migration deposit reverts with `ERC20InsufficientBalance(hook, 40e18, 140e18)`; ACCOUNT still holds 100e18, OWNER holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected migration DoS from double count`; constructor state only, no leftover stake |
+| `test_patched_migrationDepositAndWithdrawStillWork` (functionality) | PASS: OWNER credited 140e18 after the migration deposit; a withdraw of 40e18 leaves OWNER with 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed hook. "Go to the fix" stops on the `delegateStake` that now stakes only the new 40e18.

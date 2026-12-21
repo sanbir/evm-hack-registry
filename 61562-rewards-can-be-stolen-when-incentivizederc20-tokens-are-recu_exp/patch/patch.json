@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Wrap IncentivizedERC20 so recycled LP cannot carry reward rights",
+  "summary": "Each `IncentivizedERC20` deploys a transferable `IncentivizedWrapper`. Underlying transfers succeed only when the wrapper is the sender or the recipient. After wrap, `claim` for the wrapper pays the wrapper, and `claimRewards` pays the wrapper-token holder. Recycling the raw LP into the pool manager reverts with `wrap`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.md",
+    "note": "Cyfrin recommended a wrapped version of IncentivizedERC20 so recursive liquidity does not park the reward-bearing token on a pool manager. Paladin acknowledged the finding and said users should wrap the token or use a receiver that claims and redirects rewards. The Valkyrie repository is not public. The patch adds that wrapper as a transferable ERC20 on this reduction, keeps the underlying LP on the wrapper, and pays claims to the wrapper-token holder. Underlying transfers must go through the wrapper; without that restriction the same unwrapped recycle still succeeds. IncentiveLogicFixed is left unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "patched": "patch/src/test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol"
+    }
+  ],
+  "test": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrap",
+    "label": "Reverts with wrap: the LP stays with the holder, the manager is credited 0 liquidity, and the 100e18 pot is unpaid to the caller"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+    "line": 70,
+    "title": "Fix: transferFrom rejects a recycle that skips the wrapper",
+    "text": "The pool manager calls transferFrom(holder, manager, 100e18). Neither address is the wrapper, so the require reverts with wrap before notifyTransfer. The holder keeps the LP and the liquidity credit, and the later claim for the manager never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "line": 199,
+      "title": "Same attack: deposit 100e18 of the reward token",
+      "text": "run() starts as before. The pot is a different token from the incentivized LP. The holder has not been paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "line": 87,
+      "title": "The incentive contract holds the pot",
+      "text": "depositRewards pulls 100e18 of RWD into the logic contract."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "line": 204,
+      "title": "Credit the holder with the LP liquidity",
+      "text": "The holder is the sole liquidity account, so a direct claim would pay them the pot."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "line": 207,
+      "title": "The manager tries to recycle the raw LP",
+      "text": "recycle still calls transferFrom(holder, manager, 100e18), the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
+      "line": 70,
+      "title": "Fix: the unwrapped recycle reverts",
+      "text": "transferFrom requires the wrapper as sender or recipient. The manager is neither, so the call reverts with wrap. notifyTransfer never credits the manager, claim is never reached, and the holder still holds the 100e18 liquidity."
+    }
+  ]
+}

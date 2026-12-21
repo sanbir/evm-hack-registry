@@ -78,6 +78,58 @@ if (prevAgentId != agentId) {
 }
 ```
 
+## Fix
+
+**Update the promptMulti cache key after each TBA load.** `promptMulti` now starts
+`prevAgentId` at `type(uint256).max`, writes `prevAgentId = agentId` after loading a TBA,
+and rejects a zero TBA. Storage layout and the external interface are unchanged.
+
+```diff
+-        uint256 prevAgentId=0; address agentTba=address(0);
++        uint256 prevAgentId=type(uint256).max; address agentTba=address(0);
+         for(uint256 i;i<agentIds.length;i++) { uint256 agentId=agentIds[i];
+-            if(prevAgentId!=agentId) { agentTba=agentNft.tba(agentId); }
+-            token.transferFrom(sender,agentTba,amounts[i]); // @> VULN: prevAgentId is never updated, so ID 0 burns and recurring IDs use stale TBA
+-            // FIX: prevAgentId = agentId; after loading agentTba, and require agentTba != address(0).
++            if(prevAgentId!=agentId) { agentTba=agentNft.tba(agentId); require(agentTba!=address(0),"Invalid agent TBA"); prevAgentId=agentId; }
++            token.transferFrom(sender,agentTba,amounts[i]);
++            // FIX: prevAgentId starts at type(uint256).max, is updated after each TBA load, and a zero TBA is rejected.
+```
+
+**Why it stops the exploit.** The batch `[0, 1, 0]` with amounts `[10, 20, 30]` used to skip
+the first load because `prevAgentId` started at 0, pay 10 units to `address(0)`, then send
+the last 30 to agent 1's stale TBA. With the fix the first ID 0 loads vault0, ID 1 loads
+vault1, and the last ID 0 reloads vault0. The run then checks `burned==10`, sees 0 at
+`address(0)`, and reverts with `first payment not burned`. The revert rolls the batch back:
+the payer still holds 60, and vault0, vault1 and `address(0)` stay at 0.
+
+**Provenance.** This is the Code4rena H-06 recommendation
+([report](https://code4rena.com/reports/2025-04-virtuals-protocol)): initialize `prevAgentId`
+to `type(uint256).max`, assign it after the TBA load, and require a non-zero TBA. Virtuals
+marked the finding informative; no shipped fix commit was found. The recommendation's
+unrelated `require(amounts[i] > 0)` is omitted. The Remediation sample above only assigns
+`prevAgentId` and keeps the zero initializer, which would still skip the first load when
+`agentId` is 0.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol](patch/src/test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c.sol);
+[test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c_patch.sol](test/61827-h-06-missing-prevagentidupdate-in-promptmulti-function-may-c_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_promptMultiBurnsAndMisdirectsPayments` (control, original code) | PASS: 10 units at `address(0)`, 50 units at agent 1's vault, agent 0 unpaid |
+| `test_patched_exploitBlocked` (same batch, patched code) | PASS: `run()` reverts with `first payment not burned`; payer keeps 60, nothing burned or misdirected |
+| `test_patched_promptMultiPaysEachAgent` (functionality) | PASS: IDs `[0, 1, 1, 0]` pay vault0 40 and vault1 50; `address(0)` stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same batch against the fixed `promptMulti`. "Go to the fix" stops on the first TBA load that
+now runs for agent ID 0.
+
 ## How to reproduce
 
 ```bash

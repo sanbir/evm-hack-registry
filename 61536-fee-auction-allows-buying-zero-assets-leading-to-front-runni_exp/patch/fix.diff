@@ -1,0 +1,10 @@
+--- a/test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol
++++ b/test/61536-fee-auction-allows-buying-zero-assets-leading-to-front-runni.sol
+@@ -80,6 +80,7 @@
+             // FIX: require(bal > 0) before accepting payment
+             total += bal;
+         }
++        require(total > 0, "zero assets"); // FIX: revert before payment if the basket is empty
+     }
+ 
+     function _noteEmpty(uint256 price) internal {

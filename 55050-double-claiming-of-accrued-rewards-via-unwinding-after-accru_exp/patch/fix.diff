@@ -1,0 +1,13 @@
+--- a/test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol
++++ b/test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol
+@@ -51,8 +51,8 @@
+         if (skipArrival) {
+             if (epoch <= p.fromEpoch) return 0;
+         }
+-        // @> VULN: fromEpoch - 1 includes the arrival epoch
+-        if (epoch < p.fromEpoch - 1) return 0;
++        // Ineligible through fromEpoch; counting starts the following epoch.
++        if (epoch <= p.fromEpoch) return 0;
+         return p.shares;
+     }
+ 

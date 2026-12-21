@@ -71,6 +71,74 @@ flowchart TD
 
 Do not advance the integral time, and do not vest, while `totalSupply` is 0. The next depositor then still receives the interval.
 
+## Fix
+
+**Skip the empty-supply checkpoint and leave the reward interval open.** `_checkpoint` now
+requires `totalSupply > 0` before `unsafe_div` and before writing `integralInv.t` or
+`rateIntegral.t`. `_vest` also returns without increasing `processed` while nobody is staked.
+Storage layout, the constructor flag, and the external functions are unchanged.
+
+```diff
+     function _vest() internal returns (uint256 d) {
+-        if (rewardFinish > rewardLast && processed < rewardTotal) {
++        if (totalSupply > 0 && rewardFinish > rewardLast && processed < rewardTotal) {
+             d = (rewardTotal - processed) * (block.timestamp - rewardLast) / (rewardFinish - rewardLast);
+             if (processed + d > rewardTotal) d = rewardTotal - processed;
+             processed += d;
+         }
+     }
+...
+             uint256 supply = totalSupply;
+-            if (!keepEmptyTime && supply == 0) {
++            if (supply == 0) {
+                 // fixed: do not consume the empty interval
+             } else {
+                 // @> VULN: unsafe_div by totalSupply 0 returns 0 and this interval is discarded
+                 uint256 invDelta = _unsafeDiv(1e36 * elapsed, supply);
+...
+             uint256 dt = block.timestamp - rateIntegral.t;
+             uint256 grown = integralInv.v - invAtToken;
+-            if (dt > 0 && (keepEmptyTime || totalSupply > 0)) {
++            if (dt > 0 && totalSupply > 0) {
+                 rateIntegral.v += (grown * dReward) / dt;
+                 rateIntegral.t = block.timestamp;
+                 invAtToken = integralInv.v;
+```
+
+**Why it stops the exploit.** `poke` still runs while `totalSupply` is 0, but vesting returns 0
+and the checkpoint takes the skip branch, so the one-second interval stays open and the 1000 is
+not marked processed. The later deposit and `claim` then vest and credit with supply `1 ether`.
+The staker is paid 1000 and the gauge holds 0. `run()` still asserts `claimedAmt == 0`, so it
+reverts with `nothing credited` and the whole call rolls back.
+
+**Provenance.** MixBytes recommends checking `totalSupply() > 0` before `unsafe_div`
+([finding 2](https://github.com/mixbytes/audits_public/blob/master/Yield%20Basis/DAO/README.md#2-loss-of-rewards-when-liquiditygaugetotalsupply0)).
+The report marks the finding Fixed in
+[yb-core 4378752](https://github.com/yield-basis/yb-core/commit/4378752a0bb17169648a8711598a18372a93de7f),
+but that commit does not change `LiquidityGauge._checkpoint`, and later `master` still advances
+the integral when supply is 0. Checking only the division is not enough: advancing `t` or
+vesting while supply is 0 still discards the interval. The patch applies the recommendation and
+keeps `t` and `processed` unchanged until someone is staked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol](patch/src/test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non.sol);
+[test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non_patch.sol](test/61923-loss-of-rewards-when-liquiditygaugetotalsupply0-mixbytes-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: claimed 0, 1000e18 stuck on the gauge |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `nothing credited`; replay of fund/poke/deposit/claim pays the staker 1000e18 and leaves 0 stuck |
+| `test_patched_stakerStillReceivesRewards` (functionality) | PASS: a share deposited before funding still claims 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gauge. "Go to the fix" stops on the `supply == 0` skip that leaves
+the interval open.
+
 ## How to reproduce
 
 ```bash

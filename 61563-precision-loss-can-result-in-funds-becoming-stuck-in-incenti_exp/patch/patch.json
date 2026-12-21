@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward deposits whose remainder exceeds 1% of the amount",
+  "summary": "`depositRewards` still sets `rate = amount / duration`, then requires `(amount % duration) * 100 <= amount`. The report's 11,235,955 WBTC over 10 weeks leaves a 5,187,955 remainder (about 46%), so the deposit reverts `dust` and nothing is pulled into the logic.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/74060d7a58161588c9f9a6791d70ef2745a155b3",
+    "note": "Cyfrin recommended reverting whenever amount % duration != 0. Paladin instead capped accepted dust at 1% of the deposit in commit 74060d7; Cyfrin verified that validation. The Valkyrie repository is not publicly reachable, so the 1% check is taken from those retest notes and applied to this PoC's Logic. LogicFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "patched": "patch/src/test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol"
+    }
+  ],
+  "test": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dust",
+    "maxProfitWei": "0",
+    "label": "Reverts with dust: the 11235955 deposit is rejected, so 5187955 units never sit in the logic"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+    "line": 81,
+    "title": "Fix: the deposit reverts because the remainder exceeds 1%",
+    "text": "11235955 / 6048000 is 1, so the remainder is 5187955. That is more than 1% of 11235955, so depositRewards reverts dust before any tokens are transferred. The run is rolled back and the logic holds 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "line": 120,
+      "title": "Same run: the sole staker joins",
+      "text": "run() starts as before. One liquidity position is recorded, so that staker would receive every unit the stream actually pays."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "line": 73,
+      "title": "Liquidity is stored",
+      "text": "totalLiquidity becomes 1 ether. Claims would pay the full streamed rate to this position."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "line": 123,
+      "title": "The report's WBTC amount is deposited for 10 weeks",
+      "text": "depositRewards is called with 11235955 base units and a 6048000 second duration, the figures from the finding."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "line": 78,
+      "title": "The liquidity check still passes",
+      "text": "totalLiquidity is 1 ether, so depositRewards continues. The rate is still amount / duration; the new check is what stops this deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol",
+      "line": 81,
+      "title": "Fix: remainder above 1% reverts the deposit",
+      "text": "5187955 * 100 is larger than 11235955, so the require fails with dust. No tokens are pulled in, the later claim never runs, and 5187955 units cannot sit in the logic."
+    }
+  ]
+}

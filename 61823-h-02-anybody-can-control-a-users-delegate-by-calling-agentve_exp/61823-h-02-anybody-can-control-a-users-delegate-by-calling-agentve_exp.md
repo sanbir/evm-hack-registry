@@ -157,6 +157,63 @@ if (sender == receiver) {
 }
 ```
 
+## Fix
+
+**Delegate only when the staker is the receiver.** `stake()` still pulls the
+caller's LP tokens and mints veToken to `receiver`, but it now calls
+`_delegate(receiver, delegatee)` only when `sender == receiver`. Storage layout
+and the external `stake(amount, receiver, delegatee)` interface are unchanged.
+This is the Code4rena H-02 recommendation
+([report](https://code4rena.com/reports/2025-04-virtuals-protocol)): either drop
+the automatic `_delegate`, or gate it on `sender == receiver`. The gate keeps
+honest self-stake auto-delegation.
+
+```diff
+         IERC20(assetToken).transferFrom(sender, address(this), amount); // real: SafeERC20.safeTransferFrom (reduced)
+         _mint(receiver, amount);
+-        // Recommended fix: only delegate on self-stake -> if (sender == receiver) { _delegate(receiver, delegatee); }
+-        _delegate(receiver, delegatee); // @audit-high Anybody can change delegate if they stake 1 wei LP // @> VULN
++        // FIX: only the staker may set their own delegate; a third-party stake cannot rewrite it.
++        if (sender == receiver) {
++            _delegate(receiver, delegatee);
++        }
+         // _balanceCheckpoints[receiver].push(clock(), SafeCast.toUint208(balanceOf(receiver))); // checkpoint (simplified out)
+```
+
+**Why it stops the exploit.** The attacker still calls `stake(1, whale, attacker)`.
+The caller's 1 wei balance check passes and 1 wei is minted to the whale, but
+`sender == receiver` is false, so `_delegate` is skipped. `delegates[whale]`
+stays the whale. `run()` then hits
+`require(ve.delegates(address(whale)) == address(attacker), "delegate not hijacked")`
+and reverts. After the revert the whale still holds `1e18` votes and the attacker
+holds `0`.
+
+**Provenance.** Code4rena finding H-02 recommended this gate (or removing the
+automatic `_delegate`). Virtuals marked the finding informative. The contest
+`AgentVeToken.sol` and the later `Virtual-Protocol/protocol-contracts`
+`AgentVeToken.stake()` still call `_delegate(receiver, delegatee)` with no
+`sender == receiver` check, so this patch follows the audit recommendation
+rather than a shipped protocol commit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol](patch/src/test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol);
+[test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve_patch.sol](test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker hijacks the whale; `getVotes(attacker) >= 1e18`, `getVotes(whale) == 0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `delegate not hijacked`; whale still holds `1e18` votes, attacker holds `0` |
+| `test_patched_selfStakeAndThirdPartyMintStillWork` (functionality) | PASS: self-stake still sets the holder's delegate; a 1-wei third-party stake mints to the holder without rewriting that delegate |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `if (sender == receiver)` check
+that skips `_delegate`.
+
 ## How to reproduce
 
 ```bash

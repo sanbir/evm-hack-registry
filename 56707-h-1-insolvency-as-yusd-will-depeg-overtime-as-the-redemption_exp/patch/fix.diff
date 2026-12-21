@@ -1,0 +1,14 @@
+--- a/test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol
++++ b/test/56707-h-1-insolvency-as-yusd-will-depeg-overtime-as-the-redemption.sol
+@@ -73,9 +73,9 @@
+         virtual
+         returns (uint256 collateralAmount, uint256 burnAmount, uint256 fee)
+     {
+-        collateralAmount = this.quoteCollateral(amount);
++        (burnAmount, fee) = _calculateInsuranceFundFeeFromAmount(amount, redeemFeeBP); // FIX: fee first, so collateral can be sized off the burn
++        collateralAmount = this.quoteCollateral(burnAmount); // FIX: quote the YUSD that will be burned, not the full order
+         paidCollateral = collateralAmount;
+-        (burnAmount, fee) = _calculateInsuranceFundFeeFromAmount(amount, redeemFeeBP);
+         if (fee > 0) {
+             yusd.transfer(insuranceFund, fee);
+         }

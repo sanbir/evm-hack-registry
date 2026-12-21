@@ -1,0 +1,41 @@
+--- a/test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol
++++ b/test/61924-infinitely-locked-votingescrow-positions-are-not-accounted-d.sol
+@@ -66,6 +66,7 @@
+ contract GaugeController {
+     struct VotedSlope {
+         uint256 slope;
++        uint256 bias; // FIX: stored so a later vote can subtract an infinite lock's constant bias
+         uint256 power;
+         uint256 end;
+     }
+@@ -87,19 +88,24 @@
+         require(userWeight <= 10_000, "Weight too large");
+ 
+         VotedSlope memory old = voteUserSlopes[msg.sender][gauge];
+-        uint256 oldDt = old.end > block.timestamp ? old.end - block.timestamp : 0;
+-        uint256 oldBias = old.slope * oldDt;
++        uint256 oldBias;
++        if (old.end == type(uint256).max) {
++            oldBias = old.bias;
++        } else {
++            uint256 oldDt = old.end > block.timestamp ? old.end - block.timestamp : 0;
++            oldBias = old.slope * oldDt;
++        }
+         uint256 newSlope = slope * userWeight / 10_000;
+-        uint256 newDt = lockEnd - block.timestamp;
+         uint256 newBias;
+-        if (countInfinite && slope == 0) {
++        // FIX: infinite lock end is max and slope is 0; bias is the locked amount
++        if (lockEnd == type(uint256).max) {
+             newBias = escrow.lockedAmount(msg.sender) * userWeight / 10_000;
+         } else {
+-            // @> VULN: infinite lock slope is 0, so this bias is 0
++            uint256 newDt = lockEnd - block.timestamp;
+             newBias = newSlope * newDt;
+         }
+         biasOf[gauge] = biasOf[gauge] + newBias - oldBias;
+-        voteUserSlopes[msg.sender][gauge] = VotedSlope(newSlope, userWeight, lockEnd);
++        voteUserSlopes[msg.sender][gauge] = VotedSlope(newSlope, newBias, userWeight, lockEnd);
+     }
+ }
+ 

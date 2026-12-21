@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse reserve share mints when the amount or vault balance is below MIN_TRIM",
+  "summary": "`DustReserve.deposit` now requires `amount >= MIN_TRIM` and `balance >= MIN_TRIM` before minting proportional shares, using Burve's `MIN_TRIM = 100`. A sticky vault balance of 1 can no longer mint `amount * shares / 1`, so the share counter never approaches `uint256` max and later deposits do not overflow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/pull/78",
+    "note": "Sherlock issue 452 records the protocol fix as itos-finance/Burve PR 78. That PR adds MIN_TRIM in VertexImpl.trimBalance (first 10, then 100 in commit 4401d87) and skips the trim when residualReal < MIN_TRIM, matching the finding's mitigation of a minimum balance difference before trim. This PoC has no trimBalance; DustReserve.deposit is the minting path, and the mock vault leaves the observed balance sticky after the first deposit, so an amount floor alone would still mint against balance 1. The patch keeps MIN_TRIM = 100 and applies it as a floor on both the deposit amount and the pre-deposit vault balance on the proportional path. The empty-reserve seed mint is unchanged. Burve skipped the trim; this model reverts the dust deposit because deposit is called directly. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+      "patched": "patch/src/test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol"
+    }
+  ],
+  "test": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MIN_TRIM",
+    "label": "Reverts with MIN_TRIM: the inflate deposit sees vault balance 1, shares stay 100, and the overflow DoS never starts"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+    "line": 106,
+    "title": "Fix: the dust-balance mint reverts",
+    "text": "After the seed, vault.balance() is 1. The inflate deposit asks for amount * shares / 1, but require(amount >= MIN_TRIM && balance >= MIN_TRIM) fails because balance is 1. The call reverts with MIN_TRIM, shares stay 100, and shares += minted never overflows."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+      "line": 134,
+      "title": "Same seed: 1 asset still mints 100 shares",
+      "text": "run() starts as before. The empty-reserve path is unchanged: deposit(1) mints 100 shares and the vault records observed balance 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+      "line": 139,
+      "title": "Observed balance is pinned at 1",
+      "text": "setObserved(1) keeps the vault's reported balance at 1, the same sticky-dust setup as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+      "line": 144,
+      "title": "The inflate deposit is attempted",
+      "text": "run() deposits (type(uint256).max / 2) / 100 again, expecting minted = amount * 100 / 1."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol",
+      "line": 106,
+      "title": "Fix: MIN_TRIM rejects the dust balance",
+      "text": "balance is 1, which is below MIN_TRIM 100, so deposit reverts with MIN_TRIM. Shares stay 100 and the later overflow deposits never run."
+    }
+  ]
+}

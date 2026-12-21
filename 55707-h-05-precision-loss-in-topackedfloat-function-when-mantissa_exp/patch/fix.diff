@@ -1,0 +1,15 @@
+--- a/test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol
++++ b/test/55707-h-05-precision-loss-in-topackedfloat-function-when-mantissa.sol
+@@ -63,9 +63,9 @@
+                 digitsMantissa = findNumberOfDigits(uint256(mantissa));
+                 assembly {
+                     mantissaMultiplier := sub(digitsMantissa, MAX_DIGITS_M)
+-                    // size chosen from exponent alone — digitsMantissa > MAX_DIGITS_M is ignored
+-                    let isResultL := slt(MAXIMUM_EXPONENT, add(exponent, mantissaMultiplier)) // @> VULN: isResultL ignores digitsMantissa; mid-range (39-71 digit) mantissas force-downcast to M
+-                    // FIX: isResultL := or(isResultL, gt(digitsMantissa, MAX_DIGITS_M))
++                    // FIX: Forte PR #42 forces L when the pre-adjust multiplier is non-negative (digits >= 38)
++                    let isResultL := or(iszero(and(TWO_COMPLEMENT_SIGN_MASK, mantissaMultiplier)), slt(MAXIMUM_EXPONENT, add(exponent, mantissaMultiplier)))
++                    // shipped form: or(iszero(negativeMultiplier), slt(...)); mul/div still uses the post-adjust multiplier
+                     if isResultL {
+                         mantissaMultiplier := sub(mantissaMultiplier, DIGIT_DIFF_L_M)
+                         float := or(float, MANTISSA_L_FLAG_MASK)

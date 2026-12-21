@@ -112,3 +112,32 @@ Cap `duration` at a few weeks, and reject an extension whose new end does not fi
 
 - `severity/high`
 - `vuln/arithmetic/overflow` · `vuln/dos/frozen-funds` · `vuln/logic/reward-calculation`
+
+## Fix
+
+**Cap `depositRewards` duration at 4 weeks.** `depositRewards` now requires `duration` between 1 week and 4 weeks. Storage layout, the extension math, the `uint32` end check, `claim`, and the rest of the reduced interface stay as they were. `LogicFixed` is unchanged. This is the maximum-duration fix Paladin shipped ([Valkyrie commit c3298fa](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/c3298fa520787ca07034d055ac9c3f71aefebb67)); Cyfrin verified that a maximum incentive distribution duration was implemented.
+
+```diff
+     function depositRewards(uint256 amount, uint256 duration) external {
+-        require(duration >= 1 weeks, "duration");
++        require(duration >= 1 weeks && duration <= 4 weeks, "duration");
+         reward.transferFrom(msg.sender, address(this), amount);
+```
+
+**Why it stops the exploit.** The attack stakes 1 unit, then calls `depositRewards(1, type(uint32).max - 1 - nowTs)` so `endTimestamp` becomes `4294967294`. That duration is about 4290 weeks, far above 4 weeks, so the patched require reverts with `duration` before any tokens move. `run()` rolls back: `endTimestamp` stays 0, the later 100 RWD notify never runs, and the honest notifier is never funded. A 1-week notify, a later 1-week extension, and a 4-week notify still succeed; after the blended 950400-second window the sole staker is paid `99999999999999792000` wei.
+
+**Provenance.** Cyfrin recommended constraining the duration to a maximum length. Paladin fixed the finding in commit `c3298fa`; Cyfrin verified that a maximum incentive distribution duration was implemented. The Valkyrie repository is not publicly reachable, so this patch applies the 4-week cap already used by this PoC's `LogicFixed` control, which the write-up records as the shipped bound. The Remediation paragraph also mentions rejecting an extension whose new end does not fit in `uint32`; the reduced `Logic` already has that require, and the duration cap is what stops the grief schedule from being created.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol](patch/src/test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol); [test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio_patch.sol](test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_notify_pays_zero` (control, original code) | PASS: second notify reverts, staker paid 0, notifier still holds 100 RWD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `duration`; `endTimestamp` stays 0, logic holds 0 RWD |
+| `test_patched_cappedNotifyAndClaimStillWork` (notify and claim) | PASS: 1-week then second 1-week notify pays `99999999999999792000`; 4 weeks accepted; 4 weeks + 1 reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed logic. "Go to the fix" stops on the 4-week duration check in `depositRewards`.

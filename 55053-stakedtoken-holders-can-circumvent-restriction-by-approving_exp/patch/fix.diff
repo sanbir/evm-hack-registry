@@ -1,0 +1,18 @@
+--- a/test/55053-stakedtoken-holders-can-circumvent-restriction-by-approving.sol
++++ b/test/55053-stakedtoken-holders-can-circumvent-restriction-by-approving.sol
+@@ -93,12 +93,12 @@
+         _withdraw(msg.sender, receiver, owner, assets, shares);
+     }
+ 
+-    /// @dev Vulnerable _withdraw (StakedToken.sol#L139): only checks caller.
++    /// @dev _withdraw checks the caller and the share owner (StakedToken.sol#L139).
+     function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares)
+         internal
+     {
+-        _checkActionRestriction(caller); // @> VULN: owner (and receiver) never validated
+-        // FIX: _checkActionRestriction(owner);
++        _checkActionRestriction(caller);
++        _checkActionRestriction(owner);
+         if (caller != owner) {
+             uint256 a = allowance[owner][caller];
+             require(a >= shares, "allowance");

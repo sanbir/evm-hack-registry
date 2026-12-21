@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the pending deposit before zeroing it when netting a larger withdrawal",
+  "summary": "In `commit`, the `assetsToWithdraw > assetsToDeposit` branch now subtracts the deposit from the withdrawal first, then sets `assetsToDeposit` to 0. A queued 100e18 deposit and 300e18 withdrawal net to a 200e18 vault withdrawal instead of the full 300e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c",
+    "note": "Sherlock issue 174 records the protocol fix as itos-finance/Burve commit c14995d. That commit swaps the two statements in VaultE4626Impl.commit so assetsToWithdraw -= assetsToDeposit runs before assetsToDeposit = 0. The audit recommendation is the same swap. The patch applies that ordering to this PoC's verbatim commit; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "patched": "patch/src/test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol"
+    }
+  ],
+  "test": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "netting unexpectedly applied",
+    "label": "Reverts with netting unexpectedly applied: commit withdraws the net 200e18, so the run's check that it got the full 300e18 fails and the 100e18 excess is not marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+    "line": 86,
+    "title": "Fix: the withdrawal is reduced by the pending deposit",
+    "text": "assetsToWithdraw -= assetsToDeposit now runs while the deposit is still 100e18, so the pending withdrawal drops from 300e18 to 200e18. The next line zeros the deposit. commit then withdraws the net 200e18 from the shared vault."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "line": 82,
+      "title": "Same check: deposit is not the bigger side",
+      "text": "commit() still sees a pending deposit of 100e18 and a pending withdrawal of 300e18, and first tests whether the deposit is larger. It is not, so that branch is skipped."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "line": 85,
+      "title": "The larger-withdrawal branch is taken",
+      "text": "assetsToWithdraw (300e18) is greater than assetsToDeposit (100e18), so commit enters the branch that should net the two sides."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "line": 86,
+      "title": "Fix: netting subtracts the live deposit",
+      "text": "assetsToWithdraw -= assetsToDeposit runs first: 300e18 - 100e18 = 200e18. The deposit is still 100e18 at this point, so the subtraction is the real net, not a no-op."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "line": 110,
+      "title": "The vault withdraws the net 200e18",
+      "text": "With the deposit zeroed, commit withdraws assetsToWithdraw, now 200e18, from the shared vault and decrements totalVaultShares by that net amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol",
+      "line": 283,
+      "title": "The full-withdrawal check reverts",
+      "text": "run() requires actualWithdrawn == 300e18. The vault paid out 200e18, so the require reverts with netting unexpectedly applied and the whole run is rolled back: the sink holds 0 EXCESS."
+    }
+  ]
+}

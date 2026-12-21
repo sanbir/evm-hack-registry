@@ -65,6 +65,70 @@ sequenceDiagram
     Note over W,A: worthless option paid out - writer collateral drained one-for-one
 ```
 
+## Fix
+
+**Revert `Ln.ln` when the input is zero or negative.** `ln` now checks the packed
+value before reading the mantissa: if the input is `0` or `MANTISSA_SIGN_MASK` is
+set, it reverts with `float128: ln undefined`. Storage layout and the external
+interface are unchanged. This is the fix Forte shipped
+([float128 PR #37](https://github.com/Forte-Service-Company-Ltd/float128/pull/37),
+[commit 6aaaca7](https://github.com/Forte-Service-Company-Ltd/float128/commit/6aaaca737fc92601e027342ec431a67819ce080d)).
+
+```diff
+     uint constant MANTISSA_MASK = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;
++    uint constant MANTISSA_SIGN_MASK = 0x1000000000000000000000000000000000000000000000000000000000000;
+     uint constant MANTISSA_L_FLAG_MASK = 0x2000000000000000000000000000000000000000000000000000000000000;
+ ...
+         assembly {
++            if or(iszero(input), and(input, MANTISSA_SIGN_MASK)) {
++                let ptr := mload(0x40) // Get free memory pointer
++                mstore(ptr, 0x08c379a000000000000000000000000000000000000000000000000000000000) // Selector for method Error(string)
++                mstore(add(ptr, 0x04), 0x20) // String offset
++                mstore(add(ptr, 0x24), 22) // Revert reason length
++                mstore(add(ptr, 0x44), "float128: ln undefined")
++                revert(ptr, 0x64) // Revert data length is 4 bytes for selector and 3 slots of 0x20 bytes
++            }
+             inputL := gt(and(input, MANTISSA_L_FLAG_MASK), 0)
+             mantissa := and(input, MANTISSA_MASK)
+             exponent := sub(shr(EXPONENT_BIT, and(input, EXPONENT_MASK)), ZERO_OFFSET)
+```
+
+**Why it stops the exploit.** The attacker still opens notional `1000` struck at
+`100` and still settles at expiry `98`. `delta` is still `-2`. `settle()` still
+calls `Ln.ln(delta)`. The patched library sees the sign bit and reverts with
+`float128: ln undefined`, so the call unwinds, the attacker receives `0`, and the
+vault keeps its `10,000` collateral. An in-the-money settle at `102` still pays
+`693147180559945309417` (`ln(2) * 1000`).
+
+**Provenance.** Code4rena H-03 recommended reverting when the input is zero or
+the sign bit is set. Forte shipped that check in PR #37. Later `main` also
+rejects a zero mantissa and unnormalized floats; those extra checks are not
+required for this finding and are omitted. The patched `Ln.sol` copy re-points
+its two relative imports so it compiles from `patch/src/src`; those lines change
+no logic. The Playground exploit copy only changes its `Ln` import so the vault
+is compiled against the patched library.
+
+**Verified with Foundry.** The patched library is
+[patch/src/src/Ln.sol](patch/src/src/Ln.sol);
+[test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non_patch.sol](test/55705-h-03-natural-logarithm-function-silently-accepts-invalid-non_patch.sol)
+etches that runtime at `0x6c6e` and runs the same OTM settlement. The control is
+the PoC's own tests.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testOtmHolderStealsWriterCollateral` (control, original code) | PASS: OTM settle pays `693147180559945309417`, same as the ITM control |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `settle` reverts with `float128: ln undefined`; attacker balance unchanged; vault still holds `10000e18` |
+| `test_patched_itmSettleStillPays` (functionality) | PASS: ITM settle still pays `693147180559945309417`; `ln(2)` mantissa unchanged |
+| `test_patched_nonPositiveLnReverts` (functionality) | PASS: `ln(0)` and `ln(-2)` revert; `ln(2)` still returns |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed library. "Go to the fix" stops on the new `ln` domain check that
+reverts `float128: ln undefined`.
+
 ## Reproduction
 
 ```bash

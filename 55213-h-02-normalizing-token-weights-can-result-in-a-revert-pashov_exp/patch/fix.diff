@@ -1,0 +1,11 @@
+--- a/test/55213-h-02-normalizing-token-weights-can-result-in-a-revert-pashov.sol
++++ b/test/55213-h-02-normalizing-token-weights-can-result-in-a-revert-pashov.sol
+@@ -57,7 +57,7 @@
+     function normalize() public {
+         uint256 n = weights.length;
+         for (uint256 i; i < n; ++i) {
+-            weights[i] = mulDivX256(weights[i], totalWeight);
++            weights[i] = weights[i] == totalWeight ? type(uint256).max : mulDivX256(weights[i], totalWeight);
+         }
+     }
+ 

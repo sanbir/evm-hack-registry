@@ -60,6 +60,35 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Cap coverage at the slashable collateral.** `coverage()` now returns the minimum of `currentCollateral` and `slashableCollateral`. A fresh deposit still raises current collateral, but it no longer raises coverage above what liquidation can slash. Storage layout and the external interface are unchanged. This is the reduced form of the fix CAP Labs shipped ([PR #115](https://github.com/cap-labs-dev/cap-contracts/pull/115)): `coverage()` returns `Math.min(slashableCollateral, currentDelegation)`.
+
+```diff
+     function coverage() external view returns (uint256) {
+-        return currentCollateral;
++        return currentCollateral < slashableCollateral ? currentCollateral : slashableCollateral;
+     }
+```
+
+**Why it stops the exploit.** `run()` deposits 100 mature and 50 fresh, then requires `coverage() == 150`. After the cap, current is 150 and slashable is 100, so coverage is 100. The require reverts with `fresh collateral did not improve health`. `liquidate()` never runs, `slashed` stays 0, and `confirmed` stays false.
+
+**Provenance.** Trail of Bits TOB-CAP-14 recommended making every health-contributing deposit slashable ([report](https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf)). CAP Labs instead capped coverage at slashable collateral in [PR #115](https://github.com/cap-labs-dev/cap-contracts/pull/115) (commit `a598d78`); the report's fix log records the finding as resolved that way. The patch applies only that coverage cap. PR #115's `slashTimestamp` decrement when the timestamp equals `block.timestamp` is a separate same-block guard and is left out. The write-up Remediation section talks about validating addresses and one-time transitions; that text does not match this finding or the shipped fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61537-health-vs-slashable-collateral.sol](patch/src/test/61537-health-vs-slashable-collateral.sol); [test/61537-health-vs-slashable-collateral_patch.sol](test/61537-health-vs-slashable-collateral_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: 100 mature + 50 fresh gives coverage 150 and slashable 100; liquidation slashes 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fresh collateral did not improve health`; `confirmed` stays false, `slashed` stays 0 |
+| `test_patched_matureCoverageAndLiquidationStillWork` (functionality) | PASS: mature 100 still reports coverage 100; a later fresh 50 leaves coverage at 100; liquidation slashes 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed accounting. "Go to the fix" stops on the `coverage() == 150` check that now reverts.
+
 ## How to reproduce
 
 ```bash

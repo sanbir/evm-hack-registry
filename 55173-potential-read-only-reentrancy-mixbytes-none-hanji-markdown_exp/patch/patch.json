@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the trader balance before the token transfer",
+  "summary": "`withdraw` decrements `balances[msg.sender]` before `token.transfer`. A transfer hook that calls `getTraderBalance` therefore sees the post-withdrawal balance, and the desk lends 0 instead of 1000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md#3-potential-read-only-reentrancy",
+    "note": "MixBytes records the finding fixed in commit 70b15ec4d9e7578248141604503843716a67d875. The client commentary is that checks-effects-interactions was applied: the trader balance is updated before the external transfer. The hanji-contracts repository is not publicly readable, so this patch applies that stated change to the reduction. The cei immutable and the constructor stay. Both branches of withdraw now decrement balances[msg.sender] before token.transfer; the post-transfer write is gone. The two branches are the same write because via-IR drops the source location of a single unbranched assignment, and the attack takes the cei == false branch. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55173-potential-read-only-reentrancy-mixbytes-none-hanji-markdown.sol",
+      "patched": "patch/src/test/55173-potential-read-only-reentrancy-mixbytes-none-hanji-markdown.sol"
+    }
+  ],
+  "test": "test/55173-potential-read-only-reentrancy-mixbytes-none-hanji-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale view",
+    "label": "Reverts with stale view: the hook reads 0, the desk pays 0, and the run's check that the view was still 1000 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 85,
+    "title": "Fix: the trader balance is written before the transfer",
+    "text": "On the book constructed with cei == false, balances[msg.sender] is decremented before token.transfer. The hook's getTraderBalance then returns 0, and the desk lends 0 instead of 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same run: deposit 1000 into the book",
+      "text": "run() starts as before. deposit credits balances[trader] with 1000 and the book holds the tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Withdraw 1000",
+      "text": "The trader withdraws the full 1000. The token still notifies the hook during the transfer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "Fix: the balance is written before the transfer",
+      "text": "This book was constructed with cei == false. balances[trader] is subtracted down to 0 before token.transfer, so the hook cannot observe the pre-transfer 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The hook reads getTraderBalance",
+      "text": "onLobPayout calls getTraderBalance during the transfer, as before. The stored balance is already 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "The view returns 0",
+      "text": "getTraderBalance returns balances[trader], which is 0. The same read later in the desk's borrow also returns 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The desk lends 0",
+      "text": "borrow pays min(view, desk cash). The view is 0, so paid is 0 and the desk keeps its 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The run reverts on the stale-view check",
+      "text": "run() requires the hook to have seen 1000. It saw 0, so require(seen == STAKE) reverts with stale view and the whole run is rolled back."
+    }
+  ]
+}

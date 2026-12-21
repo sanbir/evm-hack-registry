@@ -1,0 +1,73 @@
+--- a/test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol
++++ b/test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol
+@@ -1,14 +1,14 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity 0.8.27;
+ 
+-/*  Suzaku UptimeTracker.computeValidatorUptime splits uptime across epochs
+-    the validator was not active in (Cyfrin, July 2025, finding 61240).
++/*  Patched Suzaku UptimeTracker.computeValidatorUptime credits uptime only
++    to epochs marked in activeInEpoch (Cyfrin, July 2025, finding 61240).
+     SYNTHETIC, cheatcode-free reduction.
+-    The audited step is uptimeToDistribute / elapsedEpochs with no activity
+-    check. 100 seconds earned in the high-rate epoch are written as 50 and 50.
+-    Rates are 1 and 9 tokens per second. Paid is 500. Fair, attributing all
+-    100 seconds to the active epoch, is 900. The warp precompile is a local
+-    message reader. No timestamp warp. */
++    computeValidatorUptime counts epochs marked in activeInEpoch and divides
++    uptimeToDistribute by that count. Inactive epochs are written as 0.
++    Rates are 1 and 9 tokens per second. With only the high-rate epoch
++    active, 100 seconds stay there and paid is 900. The warp precompile is a
++    local message reader. No timestamp warp. */
+ 
+ contract RewardToken {
+     string public name = "Suzaku Reward";
+@@ -42,6 +42,7 @@
+     UptimeMessage public message;
+     uint256 public checkpointTimestamp;
+     mapping(uint48 epoch => uint256 uptime) public uptimeOf;
++    mapping(uint48 epoch => bool active) public activeInEpoch;
+ 
+     constructor(UptimeMessage message_) {
+         message = message_;
+@@ -51,6 +52,10 @@
+         checkpointTimestamp = checkpointTs;
+     }
+ 
++    function setActiveInEpoch(uint48 epoch, bool active) external {
++        activeInEpoch[epoch] = active;
++    }
++
+     /// @dev Floor so a replay timestamp below two epochs still has a pair of epochs.
+     function epochNow() public view returns (uint48) {
+         uint256 nowTs = block.timestamp < 2 * EPOCH ? 2 * EPOCH : block.timestamp;
+@@ -72,11 +77,19 @@
+         uint256 remainingUptime = recordedUptime > elapsedTime ? recordedUptime - elapsedTime : 0;
+         uint256 uptimeToDistribute = recordedUptime - remainingUptime;
+ 
++        uint256 activeCount;
++        for (uint48 i = 0; i < elapsedEpochs;) {
++            if (activeInEpoch[lastUptimeEpoch + i]) activeCount += 1;
++            unchecked {
++                i++;
++            }
++        }
++
+         if (elapsedEpochs >= 1) {
+-            uint256 uptimePerEpoch = uptimeToDistribute / elapsedEpochs;
++            uint256 uptimePerEpoch = activeCount == 0 ? 0 : uptimeToDistribute / activeCount;
+             for (uint48 i = 0; i < elapsedEpochs;) {
+                 uint48 epoch = lastUptimeEpoch + i;
+-                uptimeOf[epoch] = uptimePerEpoch; // @> VULN: even split stored, activity ignored
++                uptimeOf[epoch] = activeInEpoch[epoch] ? uptimePerEpoch : 0; // FIX: skip inactive epochs
+                 unchecked {
+                     i++;
+                 }
+@@ -206,6 +219,7 @@
+         message = new UptimeMessage();
+         tracker = new UptimeTracker(message);
+         rewards = new Rewards(token, tracker);
++        tracker.setActiveInEpoch(tracker.epochNow() - 1, true);
+     }
+ 
+     function run() external {

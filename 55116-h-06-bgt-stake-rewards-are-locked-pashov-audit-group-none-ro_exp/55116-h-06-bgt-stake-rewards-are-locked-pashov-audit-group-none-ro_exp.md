@@ -101,6 +101,43 @@ Boost rewards denominated in HONEY cannot be withdrawn by users or by the protoc
 
 Add a Staker function that calls `BGTStaker.getReward` and forwards the HONEY. That is `claimBoostRewards` in the control.
 
+## Fix
+
+**Add claimBoostRewards so the Staker can pull its HONEY.** `RootsStaker` gains `claimBoostRewards(address)`, which calls `BGTStaker.getReward` and transfers the HONEY to the recipient. `getReward` still pays only `msg.sender`. No storage variable is added, and the existing external functions are unchanged.
+
+```diff
+             rewardCache.activateBoost(address(this), pubkey);
+         }
+     }
++
++    function claimBoostRewards(address to) external returns (uint256 paid) {
++        BGTStaker vault = BGTStaker(rewardCache.staker());
++        paid = vault.getReward();
++        vault.honey().transfer(to, paid);
++    }
+ }
+```
+
+**Why it stops the exploit.** `run()` still queues the boost, stakes the Staker contract, books 1000 HONEY to that account, and the user's `getReward` still returns 0. After `run()` the vault still holds `1000000000000000000000` and the user holds 0. `claimBoostRewards` then calls `getReward` with the Staker as `msg.sender`, so that 1000 is paid to the Staker and forwarded to the user. The vault's HONEY balance ends at 0, and a second claim pays 0.
+
+**Provenance.** Pashov H-06 recommends adding an interface on `Staker` that claims these boost rewards ([Roots security review, 2025-02-09](https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md)). The report names fixes-review commit `ce3f41d9d96211fdcd6fb4a68510fa8195c90637` on `roots-fi/roots-core`. That repository is not public, and the finding has no separate resolution note, so this patch copies the reduction's `RootsStakerFixed.claimBoostRewards`. The new function is permissionless and forwards to the caller-chosen recipient, as that control does. `RootsStakerFixed` is left unchanged. `Exploit.run()` never calls the claim, so the patched Playground runs that same `run()` and then `claimBoostRewards(user)`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol](patch/src/test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol). [test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro_patch.sol](test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_honey_stuck_user_claim_pays_zero` (control, original code) | PASS: `HARM honey stuck` `1000000000000000000000`, `HARM paid to user` 0 |
+| `test_control_claim_interface_pays_N` (control, `RootsStakerFixed`) | PASS: `CONTROL honey paid` `1000000000000000000000`, vault balance 0 |
+| `test_patched_exploitBlocked` (same `run()`, patched code) | PASS: after `run()` the direct claim is 0 and the vault holds `1000000000000000000000`; `claimBoostRewards` pays `1000000000000000000000` and the vault ends at 0 |
+| `test_patched_claimBoostRewardsPaysHoney` (functionality) | PASS: the boost stakes 1 ether, a direct `getReward` returns 0, `claimBoostRewards` pays 1000 ether once, and the second claim returns 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched**. The patched run is the same `run()`, then `claimBoostRewards(user)`. "Go to the fix" stops on `paid = vault.getReward()` inside `claimBoostRewards`.
+
 ## How to reproduce
 
 ```bash

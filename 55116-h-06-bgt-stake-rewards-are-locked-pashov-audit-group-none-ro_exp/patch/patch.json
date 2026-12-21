@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add claimBoostRewards so the Staker can pull its HONEY",
+  "summary": "`RootsStaker` gains `claimBoostRewards`, which calls `BGTStaker.getReward` and forwards the HONEY. The same `run()` still pays the direct caller 0; the new call then moves the 1000 HONEY out of the vault.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov H-06 says to add an interface on Staker that claims the BGTStaker HONEY. The report names fixes-review commit ce3f41d9d96211fdcd6fb4a68510fa8195c90637 on roots-fi/roots-core; that repository returns 404 and the finding has no resolution note, so the patch follows the recommendation and the reduction's RootsStakerFixed.claimBoostRewards. RootsStakerFixed is left unchanged. No storage is added and the existing external functions are unchanged. The new function is permissionless and forwards to the caller-chosen recipient, as the control and the recommendation do. Exploit.run() never calls the claim, so the patched Playground runs that same run() and then claimBoostRewards(user)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "patched": "patch/src/test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol"
+    }
+  ],
+  "test": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "claimBoostRewards forwards the 1000 HONEY to the user, so BGTStaker ends at 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+    "line": 136,
+    "title": "Fix: claimBoostRewards calls getReward as the Staker",
+    "text": "After the same run(), claimBoostRewards calls BGTStaker.getReward. msg.sender is the Staker, so the 1000 HONEY booked to that account is paid to the Staker and then forwarded. The vault's HONEY balance ends at 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 205,
+      "title": "Same run: queue a boost that is already old enough",
+      "text": "run() starts as before. queued is set and blockDelta is stored as 8192, above the 8191 gate."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 130,
+      "title": "The boost still stakes the Staker contract",
+      "text": "pokeBoost calls activateBoost(address(this), pubkey). The staked account is the Roots Staker, not the end user."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 71,
+      "title": "1000 HONEY is booked to the Staker",
+      "text": "fundReward credits earned[Staker] with 1000e18 and the HONEY sits in BGTStaker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 76,
+      "title": "The user's getReward still pays only the caller",
+      "text": "The user calls getReward. It still returns _getReward(msg.sender, msg.sender). The user's earned balance is 0, so this call pays 0 and leaves the 1000 in the vault."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 136,
+      "title": "Fix: claimBoostRewards calls getReward as the Staker",
+      "text": "The patched run then calls claimBoostRewards(user). getReward's caller is the Staker, so the 1000 booked to that account is paid to the Staker."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55116-h-06-bgt-stake-rewards-are-locked-pashov-audit-group-none-ro.sol",
+      "line": 137,
+      "title": "The 1000 HONEY is forwarded and the vault is empty",
+      "text": "The Staker transfers the 1000 HONEY to the user. BGTStaker's balance is 0, so the rewards are no longer locked."
+    }
+  ],
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "run()",
+      "args": [],
+      "record": true
+    },
+    {
+      "caller": "exploit",
+      "to": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "sig": "claimBoostRewards(address)",
+      "args": ["0xE3a787A4E4d21C593625713f44F859D64D7ccfCE"],
+      "record": true
+    }
+  ]
+}

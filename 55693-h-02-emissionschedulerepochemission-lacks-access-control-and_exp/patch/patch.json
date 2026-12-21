@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict epochEmission to the minter",
+  "summary": "`epochEmission` now calls `_onlyMinter` before it writes `lastEpoch`. A stranger's call reverts with `OnlyMinter`, so the minter's later call still returns the epoch emission.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/hyperstable/contracts/commit/786667407e84ff76111aa0a8213b698f791f532d",
+    "note": "0x52 H-02 records the fix as commit 7866674: create `_onlyMinter` and apply it to `EmissionScheduler#epochEmission`. The contracts repo is private; the verified HyperEVM deployment at 0x0c063Cee3715737Eb6Ac6a45783b9323d05c6F1F shows `_onlyMinter` on `epochEmission`, reverting `OnlyMinter` when `msg.sender != minter`. The patch applies that check to this reduction. The PoC's `gated` flag stays in storage and the constructor; it is no longer consulted. The public fix review is https://github.com/hyperstable/audits/blob/main/2025/0x52/02-21/report.md."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+      "patched": "patch/src/test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol"
+    }
+  ],
+  "test": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OnlyMinter()",
+    "label": "Reverts with OnlyMinter: lastEpoch stays unset and the 200 emission is not wiped"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+    "line": 69,
+    "title": "Fix: a non-minter call reverts OnlyMinter",
+    "text": "epochEmission calls _onlyMinter first. The caller is the exploit, not the minter, so the check reverts OnlyMinter before lastEpoch is written. The epoch is still open for the minter."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+      "line": 114,
+      "title": "Same attack: a stranger calls epochEmission",
+      "text": "run() starts as before. peg supply is 1_000_000 and ve supply is 0. The stranger is not the minter."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+      "line": 53,
+      "title": "epochEmission is entered",
+      "text": "The scheduler still exposes epochEmission. lastEpoch is still the sentinel, but the function now starts with the minter check."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+      "line": 68,
+      "title": "The caller is not the minter",
+      "text": "_onlyMinter compares msg.sender to minter. The exploit is not the minter, so the check fails."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol",
+      "line": 69,
+      "title": "Fix: OnlyMinter reverts the stranger",
+      "text": "The call reverts OnlyMinter before lastEpoch is written. run() reverts with it. The 200 is not computed for this caller and is not wiped."
+    }
+  ]
+}

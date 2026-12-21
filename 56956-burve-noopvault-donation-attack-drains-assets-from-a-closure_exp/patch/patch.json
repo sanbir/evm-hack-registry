@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give NoopVault a decimals offset of 2",
+  "summary": "`NoopVault` now overrides `_decimalsOffset()` to return 2, as Burve shipped. Share math uses 100 virtual shares instead of 1, so a 1-wei first deposit mints 100 shares and a later 2e18 donation can no longer round an honest 1e18 deposit down to zero shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/2460f2bbaf59cf4fd294f9bcc69b573f81ef6aa5",
+    "note": "Sherlock H-7 recommended virtual assets/shares. Burve shipped that as `_decimalsOffset() == 2` on NoopVault (PR 79, commit 2460f2b). The patch adds the same override to the PoC's verbatim NoopVault; the ERC4626 double already converts with `totalSupply + 10 ** _decimalsOffset()`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "patched": "patch/src/test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol"
+    }
+  ],
+  "test": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "front-run did not mint the first share",
+    "label": "Reverts: the 1-wei first deposit mints 100 shares, so the run never donates, the honest deposit is never taken, and the sink holds 0 BGT"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+    "line": 167,
+    "title": "Fix: share math uses 100 virtual shares",
+    "text": "NoopVault._decimalsOffset() returns 2, so _convertToShares adds 10**2 = 100 virtual shares. The 1-wei first deposit mints 100 shares instead of 1, and the later donation cannot push an honest deposit's share count to zero."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "line": 214,
+      "title": "Same attack: run() starts as before",
+      "text": "The exploit mints 1 wei plus the 2e18 donation to itself and approves the vault, exactly as on the original code."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "line": 218,
+      "title": "The 1-wei front-run deposit is sent",
+      "text": "vault.deposit(1) still runs. What changes is how many shares that 1 wei buys."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "line": 167,
+      "title": "Fix: the vault reports offset 2",
+      "text": "_decimalsOffset() returns 2. Conversion now uses totalSupply + 100 virtual shares, not the default +1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "line": 121,
+      "title": "The first deposit mints 100 shares",
+      "text": "floor(1 * (0 + 100) / (0 + 1)) = 100. On the original vault the same deposit minted 1 share."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol",
+      "line": 219,
+      "title": "The run reverts before the donation",
+      "text": "require(attackerShares == 1) fails because 100 shares were minted. The donation, the honest 1e18 deposit, and the mint to the sink never happen, so the sink holds 0 BGT."
+    }
+  ]
+}

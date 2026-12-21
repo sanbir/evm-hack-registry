@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock redeeming shares instead of burning them",
+  "summary": "`redeem` now locks the shares and charges the fee, leaving `activeShares` at 1000. The 100 shares stay in the fee base, so the run's `feesPaid < fee` check fails.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/pull/29",
+    "note": "Sherlock H-6 recommended transferring fees to the queue at request time and burning shares only in `_handleReport`. Mellow shipped PR #29 (merge 994c2e7): `RedeemQueue.redeem` calls `shareManager_.lockSharesOf(caller, shares)` instead of `burn`, and `_handleReport` burns the locked shares from the share manager. Locked shares stay in `activeShares()` because `BasicShareManager.activeShares` returns totalSupply and lock only moves the balance to the manager. This reduction has no report step, so the patch applies the redeem-side change: do not burn, keep `activeShares`, charge the fee. The later burn in `_handleReport` is outside this model. The audit's transfer-to-queue path was not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+      "patched": "patch/src/test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol"
+    }
+  ],
+  "test": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee charged",
+    "label": "Reverts with fee charged: 100 shares stay in activeShares and feesPaid is 10, so the fee-skip check fails"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+    "line": 7,
+    "title": "Fix: redeem locks shares and charges the fee",
+    "text": "redeem(100) writes burned = 0 and feesPaid = 10. activeShares stays 1000, so the fee is charged instead of skipped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+      "line": 8,
+      "title": "Same attack: run() starts",
+      "text": "run() still redeems 100 shares against a 10 percent fee. activeShares starts at 1000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+      "line": 9,
+      "title": "run() calls the patched redeem",
+      "text": "The same 100-share redeem is submitted. The vulnerable path burned those shares and left feesPaid at 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+      "line": 7,
+      "title": "Fix: shares stay counted and the fee is charged",
+      "text": "burned stays 0, feesPaid becomes 10, and activeShares stays 1000. The shares remain in the fee base."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol",
+      "line": 10,
+      "title": "The fee-skip check reverts",
+      "text": "harmed = feesPaid < fee is false because feesPaid is 10. require(harmed, \"fee charged\") reverts and the run is rolled back."
+    }
+  ]
+}

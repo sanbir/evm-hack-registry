@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop mint from storing a proposer-chosen core and dataset",
+  "summary": "`mint` no longer writes `coreId` or `datasetId` from the caller. The constructor still stores the admin argument, and that admin assigns those fields with `setCoreAndDataset`. The Exploit can still mint, but core 9 and the side `datasetId` stay unset, so `run()` pays 0 and underflows on `excess = paid - 100 ether`.",
+  "provenance": {
+    "type": "derived",
+    "note": "Code4rena H-04 recommends require(_msgSender() == _admin, \"Only admin can mint tokens\") on ContributionNft.mint (https://code4rena.com/reports/2025-04-virtuals-protocol). Virtuals marked the finding informative; the contest repo and later protocol-contracts still gate mint only on the proposal proposer, so there is no shipped protocol fix. This reduction already takes admin as a constructor argument. Exploit deploys ContributionNft(dao, address(this), false) and then calls mint, so always requiring that constructor admin would not stop the recorded attack. Hardcoding a different admin would ignore the constructor argument and break ControlExploit's AdminActor. The write-up remediation is to stop taking core and dataset id from the proposer. The patch keeps admin = admin_, drops the proposer-supplied core and dataset writes from mint, and lets the constructor admin assign those fields. AdminActor mints and then calls setCoreAndDataset so the honest core still pays 100. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "patched": "patch/src/test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol"
+    }
+  ],
+  "test": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): mint stores neither core 9 nor the side datasetId, the proposer is paid 0, and excess = paid - 100 ether underflows"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+    "line": 74,
+    "occurrence": 2,
+    "title": "Fix: mint stores the model flag without the proposer-chosen core",
+    "text": "The second mint still records isModel. It no longer writes core 9 or datasetId equal to the side NFT. coreOf and datasetId stay 0, so later impact is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 167,
+      "title": "Same attack: open a side proposal",
+      "text": "run() starts as before. The Exploit proposes, so it is the proposer of the side id the later mint would have used as datasetId."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 168,
+      "title": "The Exploit still mints the side NFT",
+      "text": "Public mint still succeeds for the proposer. The call still passes core 1 and datasetId 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 74,
+      "occurrence": 1,
+      "title": "Fix: the first mint does not store the core",
+      "text": "mint writes isModel and ownerOf only. coreOf stays 0 even though the caller passed core 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 170,
+      "title": "The paying mint still asks for core 9",
+      "text": "The Exploit mints again with core 9, isModel true, and datasetId equal to the side NFT."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 74,
+      "occurrence": 2,
+      "title": "Fix: core 9 and the side dataset stay unset",
+      "text": "The second mint also skips the core and dataset writes. mintService then reads core 0 and dataset 0, so both impacts stay 0 and the minter pays 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61825-h-04-public-contributionnftmint-leads-to-cascading-issues-lo.sol",
+      "line": 175,
+      "title": "The payout bookkeeping underflows",
+      "text": "paid is 0. After reserveLeft is read, excess = paid - 100 ether reverts with Panic 0x11. The proposer is paid 0."
+    }
+  ]
+}

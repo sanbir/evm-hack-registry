@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Parenthesize the below-range ratio as ((x << 128) / y) << 64",
+  "summary": "`calcLowerImplied` now computes `((x << 128) / y) << 64` instead of shifting `x` by `128 / y`. For x=1000 and y=200 the quote is 5 ether, so the run's check that the payout was 0 reverts and the escrow is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/f383c7f93cadc853d27a0722c5af908211c44f98",
+    "note": "Pashov C-01 recommended `((x << 128) / y) << 64`. Burve shipped that assignment in commit f383c7f (\"[C-01] Incorrect parenthesis usage...\"), which also corrects the same parentheses in calcUpperImplied and calcInnerImplied and multiplies the inner-range b term by amplitude. This model only contains calcLowerImplied, so the patch changes that one assignment. The fixedMath branch already had the corrected expression and is left as written."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55208-c-01-incorrect-parenthesis-usage-results-in-a-completely-wro.sol",
+      "patched": "patch/src/test/55208-c-01-incorrect-parenthesis-usage-results-in-a-completely-wro.sol"
+    }
+  ],
+  "test": "test/55208-c-01-incorrect-parenthesis-usage-results-in-a-completely-wro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy payout",
+    "label": "Reverts with buggy payout: the quote pays 5 ether, the run requires 0, and the revert returns the 5 escrowed tokens to the reserve"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 41,
+    "title": "Fix: shift by 128, then divide by y",
+    "text": "xyX192 is ((x << 128) / y) << 64. For x=1000 and y=200 that is 5 << 192, so the quote pays 5 ether instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Escrow the 5 token budget",
+      "text": "run() starts as before. The reserve moves 5 ether of settlement tokens onto the edge."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Ask for the below-range quote",
+      "text": "payQuote(1000, 200) is the case the report says collapsed. x is 1000 and y is 200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 41,
+      "title": "Fix: shift by 128, then divide by y",
+      "text": "The assignment is ((x << 128) / y) << 64. 128/y is no longer the shift amount. The value is 5 << 192."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "The quote is 5 ether",
+      "text": "units is 5, so paid is 5 ether. The edge then transfers that amount to the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "The escrow is paid out",
+      "text": "token.transfer sends the 5 ether. The edge balance drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The edge is empty, then the run reverts",
+      "text": "stuck reads the edge balance, now 0. The next check requires buggyPaid == 0 and reverts with buggy payout, rolling the payout and the escrow back to the reserve."
+    }
+  ]
+}

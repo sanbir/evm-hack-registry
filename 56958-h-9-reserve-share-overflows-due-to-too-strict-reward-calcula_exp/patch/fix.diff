@@ -1,0 +1,23 @@
+--- a/test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol
++++ b/test/56958-h-9-reserve-share-overflows-due-to-too-strict-reward-calcula.sol
+@@ -83,6 +83,7 @@
+ /// @dev Reserve that pulls tokens from the caller; vulnerable mint formula.
+ contract DustReserve {
+     uint8 public constant SHARE_RESOLUTION = 100;
++    uint256 public constant MIN_TRIM = 100; // FIX: Burve VertexImpl.MIN_TRIM
+     Vault public vault;
+     MockERC20 public token;
+     uint256 public shares;
+@@ -101,9 +102,9 @@
+         if (balance == 0) {
+             minted = amount * uint256(SHARE_RESOLUTION);
+         } else {
+-            // @> VULN: tiny balance + nonzero amount inflates shares without bound
+-            minted = (amount * shares) / balance; // @> VULN
+-            // FIX: require(amount >= minDeposit && balance >= minBalance);
++            // FIX: refuse dust amounts and dust balances that inflate reserve shares
++            require(amount >= MIN_TRIM && balance >= MIN_TRIM, "MIN_TRIM");
++            minted = (amount * shares) / balance;
+         }
+         shares += minted; // finding panics here when inflated past uint256 max
+     }

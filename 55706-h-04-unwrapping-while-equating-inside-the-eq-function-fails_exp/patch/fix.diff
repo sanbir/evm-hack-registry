@@ -1,0 +1,42 @@
+--- a/test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol
++++ b/test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol
+@@ -29,11 +29,36 @@
+     uint256 constant EXPONENT_BIT = 242;
+     uint256 constant ZERO_OFFSET = 8192;
+     uint256 constant ZERO_OFFSET_MINUS_1 = 8191;
++    uint256 constant MANTISSA_L_FLAG_MASK =
++        0x2000000000000000000000000000000000000000000000000000000000000;
++    uint256 constant EXPONENT_MASK =
++        0xfffc000000000000000000000000000000000000000000000000000000000000;
++    uint256 constant DIGIT_DIFF_L_M = 34;
++    uint256 constant BASE_TO_THE_DIGIT_DIFF = 10000000000000000000000000000000000;
+ 
+-    /// @dev Verbatim Float128.eq — bitwise unwrap only.
++    /// @dev Float128.eq — bitwise unwrap, then align mixed M/L encodings.
+     function eq(packedFloat a, packedFloat b) public pure returns (bool retVal) {
+-        retVal = packedFloat.unwrap(a) == packedFloat.unwrap(b); // @> VULN: bitwise only; ignores L_MANTISSA_FLAG / dual encodings of same value
+-        // FIX: normalize (decode + strip trailing zeros / align exponents) before comparing
++        retVal = packedFloat.unwrap(a) == packedFloat.unwrap(b);
++        assembly {
++            let aL := and(a, MANTISSA_L_FLAG_MASK)
++            let bL := and(b, MANTISSA_L_FLAG_MASK)
++            // we check again for equality of numbers with different sizes as long as they have same sign and first equality check failed
++            if and(eq(and(a, MANTISSA_SIGN_MASK), and(b, MANTISSA_SIGN_MASK)), and(iszero(retVal), iszero(eq(aL, bL)))) {
++                let aExp := and(a, EXPONENT_MASK)
++                let bExp := and(b, EXPONENT_MASK)
++                let aMan := and(a, MANTISSA_MASK)
++                let bMan := and(b, MANTISSA_MASK)
++                if iszero(aL) {
++                    aMan := mul(aMan, BASE_TO_THE_DIGIT_DIFF)
++                    aExp := sub(aExp, shl(EXPONENT_BIT, DIGIT_DIFF_L_M))
++                }
++                if iszero(bL) {
++                    bMan := mul(bMan, BASE_TO_THE_DIGIT_DIFF)
++                    bExp := sub(bExp, shl(EXPONENT_BIT, DIGIT_DIFF_L_M))
++                }
++                retVal := and(eq(aMan, bMan), eq(aExp, bExp))
++            }
++        }
+     }
+ 
+     /// @dev Verbatim Float128.decode (for harm assertion / display only).

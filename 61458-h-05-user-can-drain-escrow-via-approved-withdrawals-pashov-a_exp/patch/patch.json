@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit the share owner's redeem request on withdraw",
+  "summary": "`withdraw` now passes `owner_` into `_beforeWithdraw`, which loads `requests[owner_]` instead of `requests[msg.sender]`. An approved spender can still burn the owner's shares, but the debit comes from the owner's open request, so that request cannot stay behind after the shares are gone.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/09f1d2e0384d78b01fb4cf2dfe2ea6e7228fddf7",
+    "note": "Pashov H-05 recommended passing owner into _beforeWithdraw and debiting that owner's request. Blueberry shipped that change in commit 09f1d2e (fixes-review commit 03dc79d already contains it). The patch applies the same three-line change to this PoC's Vault.withdraw / _beforeWithdraw."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol",
+      "patched": "patch/src/test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol"
+    }
+  ],
+  "test": "test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares",
+    "label": "Reverts with shares: Address1's request is still open, so the second requestRedeem fails and the deposit escrow is not left holding a dead 400 USDC claim"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "file": "test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol",
+    "line": 80,
+    "title": "Fix: debit the share owner's request",
+    "text": "_beforeWithdraw now loads requests[owner_]. Address1's withdraw with owner Address2 consumes Address2's 400-share request, matching the shares the vault burns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Address2 approves Address1",
+      "text": "Address1 can still withdraw against Address2's shares. The allowance path is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Both request 400 shares",
+      "text": "Each request still pulls 400 USDC from the redeem escrow into the deposit escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Withdraw Address2's shares",
+      "text": "Address1 calls withdraw with owner Address2, as in the original run."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/61458-h-05-user-can-drain-escrow-via-approved-withdrawals-pashov-a.sol",
+      "line": 80,
+      "title": "Fix: debit Address2's request",
+      "text": "The hook loads requests[owner_], so Address2's request is cleared when Address2's shares are burned. Address1's own 400-share request stays open."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Address1 cannot open a second request",
+      "text": "Address1 still has an open 400-share request, so requestRedeem(400) reverts with shares. The run stops before a dead request can lock 400 USDC in the deposit escrow."
+    }
+  ]
+}

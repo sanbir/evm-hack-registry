@@ -68,6 +68,39 @@ A blacklisted holder moves 1000 tokens through a pre-existing approval. The blac
 
 In `transferFrom`, reject the call when `from` is blacklisted as well as when `msg.sender` is blacklisted.
 
+## Fix
+
+**Reject transferFrom when the token owner is blacklisted.** `transferFrom` reverts with `AccountIsBlacklisted` when `from` is blacklisted. The `notBlacklisted` modifier still checks `msg.sender`. Storage layout and the external interface stay the same, and `BeraBitcoinFixed` is left unchanged.
+
+```diff
+     function transferFrom(address from, address to, uint256 amount) public virtual notBlacklisted returns (bool) {
++        if (isBlacklisted[from]) revert AccountIsBlacklisted();
+         uint256 allowed = allowance[from][msg.sender];
+         require(allowed >= amount, "allow");
+         if (allowed != type(uint256).max) allowance[from][msg.sender] = allowed - amount;
+```
+
+**Why it stops the exploit.** The spender is not blacklisted, so `notBlacklisted` lets the call reach the body. `isBlacklisted[from]` is true for the holder, so `transferFrom` reverts `AccountIsBlacklisted` before the allowance is spent or the balance is debited. With the mint already committed, the holder still has 1000 and the spender's balance stays 0. `Exploit.run()` reverts with the same error, so that call rolls back and `stolen` stays 0.
+
+**Provenance.** This is the check Shieldify recommended for H-01 in the [Terplayer beraBTC review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Terplayer-BeraBTC-Security-Review.md): `transferFrom` must reject a blacklisted token owner as well as a blacklisted caller. The report marks the finding Fixed at `bera-bitcoin` `4e6ba26757bed822416a51de3feba96ad469c158`. That repository is not publicly readable, so the patch applies the recommendation on this synthetic `BeraBitcoin`. The modifier already checks the caller; the added line checks `from`.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol](patch/src/test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol);
+[test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre_patch.sol](test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_blacklisted_holder_moves_1000_via_approval` (control, original code) | PASS: the spender receives 1000, and the holder's own transfer stays blocked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `transferFrom` reverts `AccountIsBlacklisted`; holder balance 1000000000000000000000, spender balance 0; `Exploit.run()` reverts the same way and `stolen` stays 0 |
+| `test_patched_honestTransferFromSucceeds` (honest transfers) | PASS: approved `transferFrom` of 400, a direct transfer of 100, then an unlimited allowance spends 50 and stays `type(uint256).max`; bob holds 550000000000000000000 and the holder keeps 450000000000000000000; a blacklisted caller still cannot `transfer` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `transferFrom`. "Go to the fix" stops on the `isBlacklisted[from]` check that reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.md

@@ -84,6 +84,38 @@ The depositor's 1000 underlying sits on the implementation, which the pool does 
 
 Track the proxy addresses taken from the pool's reserve data after `initReserves`, and make both getters return those proxies. Point `updateUsdxlTreasury`, `setVariableDebtToken`, and `setAToken` at the proxies.
 
+## Fix
+
+**Return the aToken proxy from `_getUsdxlATokenProxy`.** The getter now stores `usdxlATokenProxy` instead of the implementation. `supply` then transfers the 1000 underlying to the proxy, writes the treasury there, and mints the 1000 aTokens there. Storage layout and the external interface stay the same. This is the intent of the fix HypurrFi shipped ([usdxl-core commit 22460a4](https://github.com/lastdotnet/usdxl-core/commit/22460a4bb6d6881cabd4f90e773f9c257461a761)): the getter returns the pool's aToken proxy, not the implementation.
+
+```diff
+     function _getUsdxlATokenProxy() public virtual returns (address) {
+-        // @> VULN: returns the implementation. Callers treat this as the aToken proxy.
+-        trackedProxy = address(usdxlAToken);
++        // FIX: store the aToken proxy the pool uses, not the implementation.
++        trackedProxy = address(usdxlATokenProxy);
+         return trackedProxy;
+     }
+```
+
+**Why it stops the exploit.** `run()` still funds the utils with 1000 and still calls `_getUsdxlATokenProxy` and `supply`. The getter now returns the proxy, so `supply` credits that contract. `require(hit == address(impl), "did not hit the implementation")` then reverts, and the whole run is rolled back: the implementation holds 0 underlying and 0 aTokens. An honest `supply` of 1000 through the patched getter leaves 1000 underlying and 1000 aTokens on the proxy and 0 on the implementation.
+
+**Provenance.** Pashov H-03 recommended storing `usdxlATokenProxy` from `getReserveData` and returning that field. HypurrFi instead made the getter read `_getPoolInstance().getReserveData(address(usdxlToken)).aTokenAddress` in commit 22460a4, and later pointed `updateUsdxlTreasury` at the getter in [commit 2aba180](https://github.com/lastdotnet/usdxl-core/commit/2aba1809ab15e6d0eb6cacaf17b2ba107a8516be). This reduction has no pool; it already holds the proxy in `usdxlATokenProxy`, and `supply` already writes treasury and mint through the getter. The patch returns that stored proxy.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol](patch/src/test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol); [test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po_patch.sol](test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mints_on_the_implementation` (control, original code) | PASS: 1000 underlying on the implementation, proxy holds 0, 1000 aTokens mis-minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `did not hit the implementation`; implementation and proxy both hold 0 after the rollback |
+| `test_patched_supplyCreditsTheProxy` (functionality) | PASS: getter returns the proxy; proxy holds 1000 underlying and 1000 aTokens; implementation holds 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed getter. "Go to the fix" stops on the store of `usdxlATokenProxy`.
+
 ## How to reproduce
 
 ```bash

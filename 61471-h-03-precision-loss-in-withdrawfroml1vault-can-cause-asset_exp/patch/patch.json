@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bridge the spot amount that the perp withdrawal actually produced",
+  "summary": "`_withdrawFromL1Vault` now rescales `amountPerp` back to spot decimals and passes that value to `sendSpot`. For `assets_ = 100001111` the call asks for 100001100, which matches the L1 credit, so the redeem claim is paid instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/a4b17498f40bdeaf85b4878171493f26b5b99a7c",
+    "note": "Pashov H-03 recommended verifying the round-trip or sending the transformed spot-decimal amount. Blueberry shipped the second option in commit a4b1749 (PR #24, merged as 45b3e464): `_withdrawFromL1Vault` sets `assets_ = _scaleToSpotDecimals(amountPerp)` and then `sendSpot`s that value. This reduction keeps `_scaleToSpotDecimals` returning uint256, so the patched call casts to uint64. The protocol also returned the truncated amount from `withdraw` so HyperEvmVault could book the actual redeem; this PoC has no vault wrapper, so that return path is omitted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "patched": "patch/src/test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol"
+    }
+  ],
+  "test": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw did not revert",
+    "label": "Reverts with \"withdraw did not revert\": settle pays 100001100, so the PoC's check that the withdraw failed no longer holds"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+    "line": 82,
+    "title": "Fix: sendSpot uses the rescaled spot amount",
+    "text": "sendSpot is called with uint64(_scaleToSpotDecimals(amountPerp)). amountPerp is 1000011, so the bridged amount is 100001100, matching the 100001100 L1 credited after sendUsdClassTransfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 152,
+      "title": "Same run: 100001111 spot units are funded to L1",
+      "text": "run() starts as before. The L1 balance becomes the full redeem amount before settlement."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 153,
+      "title": "The user requests a redeem of 100001111",
+      "text": "The claim is recorded before the L1 pull, matching the original run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 79,
+      "title": "The amount is scaled to perp decimals",
+      "text": "100001111 divided by 10^(8-6) is 1000011 perp units. The vault and USD-class transfers still use that rounded amount."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 43,
+      "title": "L1 credits only the rounded spot value",
+      "text": "1000011 perp units become 100001100 spot units. That is 11 short of the original claim."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 82,
+      "title": "Fix: sendSpot asks for the rescaled 100001100",
+      "text": "The call no longer passes the original 100001111. It passes the spot value of the perp amount that was actually withdrawn."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 51,
+      "title": "L1 pays the user 100001100",
+      "text": "100001100 is not greater than the 100001100 available, so sendSpot transfers that amount and leaves 11 units of rounding dust."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol",
+      "line": 155,
+      "title": "The claim is cleared; the run then reverts",
+      "text": "claimOf(USER) is 0 because pull succeeded. settle returned paid = true, so require(paid == false, \"withdraw did not revert\") fails and the run is rolled back."
+    }
+  ]
+}

@@ -115,3 +115,75 @@ liquidators after a "successful" partial seize (collateral unrecoverable).
 - [AuditVault finding #61327](https://github.com/Auditware/AuditVault/blob/main/findings/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.md)
 - [Cyfrin 2025-07-15 vii-v2.0 report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-15-cyfrin-vii-v2.0.md)
 - Related fixes: [8c6b6cc](https://github.com/kankodu/vii-finance-smart-contracts/commit/8c6b6cca4ed65b22053dc7ffaa0b77d06a160caf), [b7549f2](https://github.com/kankodu/vii-finance-smart-contracts/commit/b7549f2700af133ce98a4d6f19e43c857b5ea78a)
+
+## Fix
+
+**Scale each tokenId transfer by the violator's own ERC-6909 balance.**
+`normalizedToFull` now takes the account and multiplies by `balanceOf(user, tokenId)`
+instead of `totalSupply(tokenId)`. `transfer` passes `sender`. Storage layout is
+unchanged. `enableTokenIdAsCollateral` is unchanged, matching the shipped code:
+an unowned id can still be enabled, and it now converts to a zero transfer.
+
+This is the fix VII Finance shipped
+([commit b7549f2](https://github.com/kankodu/vii-finance-smart-contracts/commit/b7549f2700af133ce98a4d6f19e43c857b5ea78a)).
+
+```diff
+             uint256 tokenId = tokenIdOfOwnerByIndex(sender, i);
+-            _transfer(sender, to, tokenId, normalizedToFull(tokenId, amount, currentBalance));
++            _transfer(sender, to, tokenId, normalizedToFull(sender, tokenId, amount, currentBalance));
+         }
+         return true;
+     }
+
+-    function normalizedToFull(uint256 tokenId, uint256 amount, uint256 currentBalance)
++    function normalizedToFull(address user, uint256 tokenId, uint256 amount, uint256 currentBalance)
+         public
+         view
+         returns (uint256)
+     {
+-        // @audit => multiplying by the total ERC-6909 supply of the specified tokenId is incorrect
+-        return Math.mulDiv(amount, totalSupply(tokenId), currentBalance); // @> VULN: totalSupply inflates transfer for unowned/partial tokenIds
+-        // FIX: return Math.mulDiv(amount, balanceOfToken[msg.sender][tokenId], currentBalance);
+-        //      (zero balance → zero transfer; enable-without-balance becomes harmless)
++        // FIX: full amount is the user's ERC-6909 balance of tokenId, not totalSupply
++        return Math.mulDiv(amount, balanceOf(user, tokenId), currentBalance);
++        // zero balance → zero transfer; enable-without-balance becomes a no-op seize
++        // (VII Finance commit b7549f2)
+     }
+```
+
+**Why it stops the exploit.** Liquidation still walks both enabled ids and asks
+to seize 50 of the attacker's 100 collateral value. For tokenId1 the attacker
+holds 0, so `normalizedToFull` returns `50 * 0 / 100 = 0` and the ERC-6909
+transfer of 0 succeeds. tokenId2 still moves 50 to the liquidator. `liquidate`
+clears the debt of 50. The PoC's `run()` then hits
+`require(liquidationReverted, "harm: liquidation must revert")` and reverts,
+because the seize completed.
+
+**Provenance.** Cyfrin recommended using the violator's tokenId balance in
+`normalizedToFull`, decrementing `tokensOwed` after a partial unwrap
+([commit 8c6b6cc](https://github.com/kankodu/vii-finance-smart-contracts/commit/8c6b6cca4ed65b22053dc7ffaa0b77d06a160caf)),
+and optionally blocking enable when the sender holds none of that tokenId.
+VII Finance shipped the balance-based conversion in b7549f2. Cyfrin verified
+that enable-without-balance remains possible and becomes a zero-value transfer.
+This PoC's path is that conversion, so the patch applies only b7549f2.
+`tokensOwed` is not in this reduction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol](patch/src/test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va.sol);
+[test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va_patch.sol](test/61327-liquidations-can-be-made-to-revert-by-an-attacker-through-va_patch.sol)
+runs the same attack against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: liquidation reverts; debt of 50 remains |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `liquidate` seizes 50 of tokenId2 and clears the debt; `run()` reverts with `harm: liquidation must revert` |
+| `test_patched_transferAndEnableStillWork` (functionality) | PASS: transfer of 40 succeeds with an unowned id enabled; recipient gets 40 of tokenId1 and 0 of tokenId2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wrapper. "Go to the fix" stops on `normalizedToFull` for the
+unowned tokenId, which now returns 0.

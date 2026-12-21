@@ -1,0 +1,11 @@
+--- a/test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol
++++ b/test/56421-value-of-base-reward-state-variable-is-incorrect-zokyo-none.sol
+@@ -14,7 +14,7 @@
+  */
+ 
+ contract Arkouda {
+-    uint256 public constant BASE_REWARD = 10 ether;
++    uint256 public constant BASE_REWARD = 3 ether;
+     uint256 public constant SPEC_PER_DAY = 3 ether;
+ 
+     uint256 public rewardGenerationStartTime;

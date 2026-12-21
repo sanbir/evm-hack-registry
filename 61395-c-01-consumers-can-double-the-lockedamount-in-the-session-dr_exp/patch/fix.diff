@@ -1,0 +1,35 @@
+--- a/test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol
++++ b/test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol
+@@ -1,13 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Etherspot CredibleAccountModule — a batch consumes lockedAmount twice
++/*  Etherspot CredibleAccountModule — patched so a batch consumes lockedAmount once
+     (Shieldify, C-01, July 2025).
+     SYNTHETIC, cheatcode-free. One transaction, no warp.
+-    _validateTokenData adds claimedAmount whenever amount equals lockedAmount.
+-    A two-item batch of that amount passes twice. The wallet loses 2x the lock.
+-    The extra 1,000 goes to the session caller. isSessionClaimed is false
+-    because claimed is 2,000 and locked is 1,000, so claim pays 0.
++    _validateTokenData accepts a matching token only when claimedAmount is still 0.
++    A two-item batch of that amount fails on the second item. The wallet loses the lock once.
++    The extra 1,000 is not taken. isSessionClaimed is true
++    because claimed is 1,000 and locked is 1,000, so claim pays the lock.
+     Control requires claimedAmount == 0, so the second item is rejected and
+     the wallet loses the lock once. */
+ 
+@@ -81,9 +81,10 @@
+         LockedToken[] storage tokens = _locks[sessionKey];
+         for (uint256 i; i < tokens.length; ++i) {
+             if (tokens[i].token == token) {
+-                if (_walletTokenBalance(wallet, token) >= amount && amount == tokens[i].lockedAmount) {
+-                    // FIX: also require tokens[i].claimedAmount == 0
+-                    // @> VULN: claimedAmount grows again with no check that this lock was already consumed
++                if (
++                    _walletTokenBalance(wallet, token) >= amount && amount == tokens[i].lockedAmount
++                        && tokens[i].claimedAmount == 0
++                ) {
+                     tokens[i].claimedAmount += amount;
+                     return true;
+                 }

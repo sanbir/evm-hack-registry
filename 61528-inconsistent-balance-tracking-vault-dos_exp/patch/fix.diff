@@ -1,0 +1,23 @@
+--- a/test/61528-inconsistent-balance-tracking-vault-dos.sol
++++ b/test/61528-inconsistent-balance-tracking-vault-dos.sol
+@@ -18,7 +18,7 @@
+ 
+     function burn(uint256 amountOut) external {
+         require(physicalBalance >= amountOut, "insufficient physical balance");
+-        // @> VULN: $.totalSupplies[params.asset] -= params.amountOut;
++        _verifyBalance(amountOut);
+         totalSupplies -= amountOut;
+         physicalBalance -= amountOut;
+     }
+@@ -34,6 +34,11 @@
+         uint256 available = availableBalance();
+         return available < requested ? available : requested;
+     }
++
++    function _verifyBalance(uint256 amount) internal view {
++        uint256 balance = availableBalance();
++        require(balance >= amount, "InsufficientReserves");
++    }
+ }
+ 
+ contract Exploit {

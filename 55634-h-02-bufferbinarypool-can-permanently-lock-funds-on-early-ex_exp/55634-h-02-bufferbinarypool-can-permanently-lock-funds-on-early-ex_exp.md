@@ -72,9 +72,35 @@ lock is caused specifically by the partial-payout branch of `send()`.
 
 ## Fix
 
-`send()` must unlock the full option size, not the amount sent. Buffer's remediation
-([PR #7](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/7)) redeems `option.lockedAmount`
-to the option contract, sends `profit` to the user, and returns any remainder to the pool.
+**Redeem the full locked amount to the options contract on exercise.** On exercise, `_exercise` now calls `pool.send` with `option.lockedAmount` to the options contract, pays `profit` to the user, and returns any remainder to the pool. `send()` therefore unlocks the full option size. Storage layout and the pool's external interface are unchanged. This is the fix Buffer shipped ([PR #7](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/7)).
+
+```diff
+-        pool.send(optionID, user, profit);
++        pool.send(optionID, address(this), option.lockedAmount);
++        tokenX.safeTransfer(user, profit);
++        if (profit < option.lockedAmount) {
++            tokenX.safeTransfer(address(pool), option.lockedAmount - profit);
++        }
+```
+
+**Why it stops the exploit.** The early exercise still computes a partial profit of 49.862411 USDC against a 100 USDC lock. The pool now sends the full 100 USDC to the options contract, so `send()` subtracts 100 from `lockedAmount` and the lock returns to 0. The options contract pays 49.862411 USDC to the trader and returns 50.137589 USDC to the pool. The Playground `run()` still requires `lockedAmount == amount - profit` and `lockedAmount > 0`, so it reverts with `no funds locked`. The sole LP can withdraw the full share of 1,000.137589 USDC.
+
+**Provenance.** 0x52 recommended that `BufferBinaryPool.send` always unlock the entire option amount. Buffer shipped a different change in [PR #7](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/7): redeem `option.lockedAmount` to the options contract, send `profit` to the user, and return the remainder to the pool. This patch applies that payout path. The same PR also moved `LpProfit`/`LpLoss` onto the options contract and reformatted `BufferBinaryPool`; those unrelated changes are omitted. The patched Options copy re-points relative imports so it compiles from `patch/src`; those lines change no logic. The Playground exploit copy only changes its imports so `Exploit` deploys the patched Options.
+
+**Verified with Foundry.** The patched Options contract is [patch/src/src/core/BufferBinaryOptions.sol](patch/src/src/core/BufferBinaryOptions.sol); the Playground exploit copy that deploys it is [patch/src/test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol](patch/src/test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol); [test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex_patch.sol](test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex_patch.sol) runs the same early-exercise path against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_H02_partialExerciseLocksLpFundsForever` (control, original code) | PASS: partial profit 49.862411 USDC, `lockedAmount` stuck at 50.137589 USDC, full-share LP withdrawal reverts |
+| `test_H02_fullExerciseLocksNothing` (control, original code) | PASS: full exercise pays 100 USDC and leaves `lockedAmount == 0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no funds locked`; after the same early exercise `lockedAmount` is 0 and the LP withdraws 1,000.137589 USDC |
+| `test_patched_earlyAndFullExerciseStillPayAndUnlock` (functionality) | PASS: early exercise pays a partial profit and unlocks all; a later full exercise pays 100 USDC; the LP withdraws |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `send()` subtracting the full 100 USDC from `lockedAmount`.
 
 ## Reproduction
 

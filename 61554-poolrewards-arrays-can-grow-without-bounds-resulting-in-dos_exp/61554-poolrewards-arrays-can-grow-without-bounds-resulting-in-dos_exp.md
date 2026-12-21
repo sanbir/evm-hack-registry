@@ -95,3 +95,41 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.md
 - Cyfrin report: https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-03-12-cyfrin-paladin-valkyrie-v2.0.md
 - Fix noted by the report: reward-token allowlist in commit `b95ae97a67eca4e1e33cafc636ae3d3d3c1af088` on PaladinFinance/Valkyrie
+
+## Fix
+
+**Allowlist reward tokens before they can enter `poolRewards`.** `addReward` now reverts with `RewardTokenNotAllowed` unless `rewardToken` is set in `allowedRewardToken`. The constructor lists the `RewardToken` the pool was given. Storage of the existing fields is unchanged: the new mapping is appended after `touched`. `claim`, the 160000 gas stipend, `PoolRewardsCapped`, and the `Exploit` are unchanged. This is the fix Paladin shipped ([Valkyrie commit b95ae97](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/b95ae97a67eca4e1e33cafc636ae3d3d3c1af088)).
+
+```diff
+     mapping(address => uint256) public touched;
++    mapping(address => bool) public allowedRewardToken;
++
++    error RewardTokenNotAllowed(address rewardToken);
+ 
+     constructor(RewardToken t) {
+         token = t;
++        allowedRewardToken[address(t)] = true;
+     }
+ 
+     function addReward(address rewardToken) external {
++        if (!allowedRewardToken[rewardToken]) revert RewardTokenNotAllowed(rewardToken);
+         uint256 n = poolRewards.length;
+```
+
+**Why it stops the exploit.** The run still registers the real RWD token and funds the pool with 1,000 RWD. The first spam call is `addReward(address(1))`. Address `1` is not on `allowedRewardToken`, so that call reverts with `RewardTokenNotAllowed`. The six spam entries never land, `poolRewards` cannot grow to 7, and `run()` is rolled back. The pool is not left holding 1,000 RWD behind a failed claim. Replaying the same pool afterwards, listing the real token, funding 1,000 RWD, rejecting address `1`, and calling `claim(LP)` pays the LP 1,000 RWD and leaves the pool at 0. `rewardCount` stays 1.
+
+**Provenance.** Cyfrin recommended limiting reward distribution to permissioned, widely-used tokens. Paladin shipped a reward-token allowlist in commit `b95ae97`; Cyfrin verified it. The Valkyrie repository is not publicly reachable, so the shipped change is taken from the finding's retest notes. The PoC's own control uses a cap of one token; that bound is not the protocol fix. This model has no separate admin, and the `Exploit` deploys `PoolRewards`, so a constructor-set owner would be the attacker. The constructor therefore lists the `RewardToken` the pool was given. `PoolRewardsCapped` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol](patch/src/test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos.sol); [test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos_patch.sol](test/61554-poolrewards-arrays-can-grow-without-bounds-resulting-in-dos_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_six_spam_rewards_revert_claim` (control, original code) | PASS: seven reward entries, claim reverts, 1,000 RWD stay in the pool, LP 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `RewardTokenNotAllowed(address(1))`; after rollback the pool holds 0. Replaying the honest steps on that pool leaves `rewardCount` 1, pays the LP 1,000 RWD, and empties the pool |
+| `test_patched_listedTokenStillPaysClaim` (functionality) | PASS: the listed token can be registered twice as one entry, address `1` is rejected, and `claim` pays the LP 1,000 RWD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed pool. "Go to the fix" stops on the `addReward` allowlist check that rejects the first spam address.

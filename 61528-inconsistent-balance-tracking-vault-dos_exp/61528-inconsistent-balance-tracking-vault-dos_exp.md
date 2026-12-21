@@ -60,6 +60,48 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Check burn against the accounting-based available balance.** `burn` now calls `_verifyBalance(amountOut)`, which requires `availableBalance()` (`totalSupplies - totalBorrows`) to cover the withdrawal. Storage layout and the rest of the reduced interface are unchanged. This is the fix CAP Labs shipped ([PR #96](https://github.com/cap-labs-dev/cap-contracts/pull/96), commit `ff797cb`).
+
+```diff
+     function burn(uint256 amountOut) external {
+         require(physicalBalance >= amountOut, "insufficient physical balance");
+-        // @> VULN: $.totalSupplies[params.asset] -= params.amountOut;
++        _verifyBalance(amountOut);
+         totalSupplies -= amountOut;
+         physicalBalance -= amountOut;
+     }
+
+         uint256 available = availableBalance();
+         return available < requested ? available : requested;
+     }
++
++    function _verifyBalance(uint256 amount) internal view {
++        uint256 balance = availableBalance();
++        require(balance >= amount, "InsufficientReserves");
++    }
+ }
+```
+
+**Why it stops the exploit.** After `seed(100, 90)` and `donate(5)`, `physicalBalance` is 105 but `availableBalance` is 10. `burn(15)` still passes the physical check, then `_verifyBalance` reverts `InsufficientReserves` because 10 < 15. `totalSupplies` stays 100, `totalBorrows` stays 90, and `maxBorrowable(10)` still returns 10. An honest `burn(10)` of the unborrowed accounting balance still succeeds.
+
+**Provenance.** Trail of Bits (TOB-CAP-5) recommended validating `burn` against the accounting-based available balance. CAP implemented that in PR #96: `VaultLogic.burn` calls `_verifyBalance`, which reads `availableBalance` and reverts `InsufficientReserves`. The patch applies that check to this reduced `burn`. The model has one asset and no fee, so `_verifyBalance` takes only the amount, and `InsufficientReserves` is a require string to match the rest of the file.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61528-inconsistent-balance-tracking-vault-dos.sol](patch/src/test/61528-inconsistent-balance-tracking-vault-dos.sol); [test/61528-inconsistent-balance-tracking-vault-dos_patch.sol](test/61528-inconsistent-balance-tracking-vault-dos_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: `seed(100,90)` → `donate(5)` → `burn(15)`; `totalSupplies=85`, `totalBorrows=90`, `maxBorrowable(10)=0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `InsufficientReserves`; after replaying seed/donate, `burn(15)` leaves `totalSupplies=100` and `maxBorrowable(10)=10` |
+| `test_patched_honestBurnAndBorrowStillWork` (functionality) | PASS: `burn(10)` succeeds after the donation; a later `seed(100,50)` / `burn(20)` still leaves `maxBorrowable(10)=10` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `burn(15)` call that now reverts.
+
 ## How to reproduce
 
 ```bash

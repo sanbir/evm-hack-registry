@@ -79,6 +79,85 @@ The caller receives 5000 collateral tokens. The fair interest at 10% utilization
 
 Allowlist the vault, or restrict `rate` to a trusted role, before any external call. Do not write `index`, `lastUpdate`, or `utilizationMultiplier` from an unchecked return value.
 
+## Fix
+
+**Key utilization data by vault and asset.** `rate` stores `index`, `lastUpdate`, and the utilization multiplier under `utilizationData[vault][asset]`. `accrue` reads the vault configured for that asset. `rate(vault, asset)` and `accrue(asset, lender)` keep the same signatures. This is the fix CAP Labs shipped ([PR #100](https://github.com/cap-labs-dev/cap-contracts/pull/100)): `utilizationData` became `vault => asset => UtilizationData`. This reduction has no RateOracle, so the configured vault lives in `vaultOf[asset]`, set by the constructor deployer.
+
+```diff
+-    mapping(address => UtilData) public utilizationData;
++    mapping(address => mapping(address => UtilData)) public utilizationData;
+     Coll public coll;
+     uint256 public principal = 1_000 ether;
+     uint256 public charged;
++    mapping(address => address) public vaultOf;
++    address private immutable _deployer;
+ 
+     constructor(Coll _coll) {
+         coll = _coll;
++        _deployer = msg.sender;
+     }
+ 
++    function setVault(address _asset, address _vault) external {
++        require(msg.sender == _deployer, "auth");
++        vaultOf[_asset] = _vault;
++    }
++
+     function rate(address _vault, address _asset) external returns (uint256 latestAnswer) {
+         uint256 elapsed;
+         uint256 utilization;
+-        if (block.timestamp > utilizationData[_asset].lastUpdate) {
++        if (block.timestamp > utilizationData[_vault][_asset].lastUpdate) {
+             uint256 index = IVault(_vault).currentUtilizationIndex(_asset);
+-            elapsed = block.timestamp - utilizationData[_asset].lastUpdate;
++            elapsed = block.timestamp - utilizationData[_vault][_asset].lastUpdate;
+             if (elapsed != block.timestamp) {
+-                utilization = (index - utilizationData[_asset].index) / elapsed;
++                utilization = (index - utilizationData[_vault][_asset].index) / elapsed;
+             } else {
+                 utilization = IVault(_vault).utilization(_asset);
+             }
+-            utilizationData[_asset].index = index;
+-            utilizationData[_asset].lastUpdate = block.timestamp;
++            utilizationData[_vault][_asset].index = index;
++            utilizationData[_vault][_asset].lastUpdate = block.timestamp;
+         } else {
+             utilization = IVault(_vault).utilization(_asset);
+         }
+-        latestAnswer = _applySlopes(_asset, utilization, elapsed);
++        latestAnswer = _applySlopes(_vault, _asset, utilization, elapsed);
+     }
+ 
+-    function _applySlopes(address asset, uint256 utilization, uint256) internal returns (uint256) {
+-        utilizationData[asset].utilizationMultiplier = utilization;
++    function _applySlopes(address vault, address asset, uint256 utilization, uint256) internal returns (uint256) {
++        utilizationData[vault][asset].utilizationMultiplier = utilization;
+         return utilization;
+     }
+ 
+     function accrue(address asset, address lender) external returns (uint256 interest) {
+-        uint256 util = utilizationData[asset].utilizationMultiplier;
++        uint256 util = utilizationData[vaultOf[asset]][asset].utilizationMultiplier;
+```
+
+**Why it stops the exploit.** `run()` still calls `rate(evil, ASSET)` and the evil vault still returns index 9 and utilization 5. Those values are written only to `utilizationData[evil][ASSET]`. `accrue` reads `utilizationData[vaultOf[ASSET]][ASSET]`. `vaultOf` is unset, so the multiplier is 0, interest is 0, and `require(charged == 5_000 ether)` reverts with `charged`. The adapter keeps all 6000 collateral. An honest vault configured with `setVault` still quotes 0.1 and charges 100, even if `rate(evil)` is called afterwards.
+
+**Provenance.** Trail of Bits recommended access control on `rate` or a vault allowlist. CAP Labs resolved TOB-CAP-12 in [PR #100](https://github.com/cap-labs-dev/cap-contracts/pull/100) by keying utilization data on the vault-asset pair. The live RateOracle still passes the vault from its admin-set payload into `rate`. The patch applies that nested mapping here. `vaultOf` / `setVault` stand in for that payload because this model has no oracle. The `Exploit` getter is updated from `utilizationData(asset)` to `utilizationData(evil, asset)` so the nested mapping compiles; `run()` still calls `rate(evil)` then `accrue`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol](patch/src/test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol); [test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r_patch.sol](test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_evil_vault_charges_5000_instead_of_100` (control, original code) | PASS: evil vault charges 5000; adapter left with 1000 |
+| `test_control_honest_vault_charges_100` (control, original code) | PASS: honest 0.1 utilization charges 100; adapter left with 5900 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `charged`; lender holds 0; adapter keeps 6000 |
+| `test_patched_honestVaultStillCharges100` (functionality) | PASS: configured honest vault charges 100 and leaves 5900; a later `rate(evil)` does not change that slot |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed adapter. "Go to the fix" stops on the `accrue` read of the configured vault's multiplier.
+
 ## How to reproduce
 
 ```bash

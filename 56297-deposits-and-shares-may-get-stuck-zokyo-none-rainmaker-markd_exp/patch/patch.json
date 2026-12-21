@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move TimeLockPool deposits with the shares on transfer",
+  "summary": "transfer() now rewrites depositsOf: it moves a subset of Deposit entries whose shareAmounts sum to the transferred amount from the sender to the recipient. A self-transfer leaves depositsOf unchanged. The recipient can withdraw after maturity, so a share transfer no longer leaves the tokens stuck in the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2021-12-29-Rainmaker.md",
+    "note": "Zokyo recommended rewriting the deposits of both users during transfer. The client later said only non-transferable pools would be used; that was an operational response, not a shipped code change. The patch applies the recommendation to this PoC's TimeLockPool.transfer and moves a subset of deposits whose shareAmounts sum to the transferred amount, so a later lock can move even when an earlier smaller lock does not fit. A self-transfer leaves depositsOf unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "patched": "patch/src/test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol"
+    }
+  ],
+  "test": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user2",
+    "label": "Reverts with user2: the share recipient withdraws the 1000 tokens, so Exploit.run() fails its stuck-funds assertion"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+    "line": 130,
+    "title": "Fix: the Deposit moves to the share recipient",
+    "text": "transfer() pushes user1's Deposit onto depositsOf[user2] because its shareAmount equals the 1000 shares being moved. User2 now holds both the shares and the Deposit, so the later withdraw can burn the shares and return the tokens."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 85,
+      "title": "1000 tokens are pulled into the pool",
+      "text": "deposit() transferFroms user1's 1000 tokens into TimeLockPool, as in the original run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 96,
+      "title": "Shares are credited to user1",
+      "text": "shareBalance[user1] increases by 1000. depositsOf[user1] already holds the Deposit struct."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 104,
+      "title": "Shares still move to user2",
+      "text": "transfer debits user1's 1000 shares and credits user2, as before. The new work is rewriting depositsOf next."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 130,
+      "title": "Fix: the Deposit is pushed onto user2",
+      "text": "The Deposit whose shareAmount is 1000 is copied to depositsOf[user2] and removed from user1. depositsLeftOnSender becomes 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 167,
+      "title": "User2 withdraws the 1000 tokens",
+      "text": "User2 now has the Deposit and the shares, so withdraw burns the shares and depositToken.transfer pays the 1000 tokens to user2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56297-deposits-and-shares-may-get-stuck-zokyo-none-rainmaker-markd.sol",
+      "line": 287,
+      "title": "The pool balance is 0, then run() reverts",
+      "text": "stuck = token.balanceOf(pool) is 0. require(!user2Withdrew, \"user2\") then fails, so the attack's stuck-funds assertions cannot pass."
+    }
+  ]
+}

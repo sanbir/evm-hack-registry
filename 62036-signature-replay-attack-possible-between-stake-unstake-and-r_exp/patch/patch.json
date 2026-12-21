@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hash stake and reward orders as distinct EIP-712 typed data",
+  "summary": "`claimReward` recovers an EIP-712 `RewardClaim` digest under the `SapienRewards` domain, and `stakeDigest` returns an EIP-712 `Stake` digest under the `SapienStaking` domain, as Sapien shipped. A signature made for a stake no longer recovers on a reward claim, so the packed preimage is not what either action verifies.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Sapien-io/sapien-contracts/commit/4ba050c5db3fe00d6c39cad790a6d95834e2a624",
+    "note": "Quantstamp recommended EIP-712 typed structured data signing and tracking used orders. Sapien first moved both contracts to EIP-712 in fa79159, then in 4ba050c used RewardClaim / Stake typehashes, per-contract domains (name, version, chainId, verifyingContract), and action types plus usedOrders on staking. This reduction keeps bytes32 order ids and has no unstake path, so the patch applies the domain-separated RewardClaim and Stake hashes and leaves used-order tracking out: the attack is a first use of a stake signature on claimReward, which a rewards nonce would not stop. OrderHashTyped and SapienRewardsFixed, the PoC control, are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+      "patched": "patch/src/test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol"
+    }
+  ],
+  "test": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same preimage",
+    "label": "Reverts with same preimage: the stake digest is no longer the packed hash, claimReward is never reached, and the pool keeps 1,000 SAPIEN"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+    "line": 108,
+    "title": "Fix: the stake digest is an EIP-712 Stake hash",
+    "text": "stakeDigest now returns keccak256(\\x19\\x01 || SapienStaking domain || Stake struct). That value is not the packed keccak256(user, amount, orderId) the exploit still reads from hashOrder, so require(stakeDigest == rewardDigest) reverts with same preimage before claimReward runs. The signed user stays at 0 and the reward pool keeps 1,000 SAPIEN."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+      "line": 135,
+      "title": "Same attack: the stake digest is requested",
+      "text": "run() starts as before. The signer pre-signed user 0x1111..., amount 1,000, order ORDER_1000_1 over the old packed hash. The exploit asks staking for that user's stake digest."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+      "line": 108,
+      "title": "Fix: staking returns the EIP-712 Stake digest",
+      "text": "The digest now covers the Stake typehash and the SapienStaking domain (chain id and this contract). It is not keccak256(abi.encodePacked(user, amount, orderId))."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+      "line": 136,
+      "title": "The exploit still hashes the packed preimage",
+      "text": "rewardDigest is still hasher.hashOrder: the untyped packed hash the baked signature was made for."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol",
+      "line": 137,
+      "title": "The two digests differ, so the run reverts",
+      "text": "require(stakeDigest == rewardDigest) fails with same preimage. claimReward is not called. The signed user holds 0 and the reward pool still holds 1,000 SAPIEN."
+    }
+  ]
+}

@@ -68,6 +68,48 @@ The caller extracts 4 fee tokens that were accrued to the manager. The manager i
 
 Restrict `collectFees` to an admin, or pass a caller-supplied `amountOutMin` into `_swapToVolt` and revert when the router returns less.
 
+## Fix
+
+**Set the VOLT swap floor to the fee tokens put in.** `_swapToVolt` sets `amountOutMin` to `amountIn` instead of 0. That is the only change: the storage layout and the `collectFees()` signature stay as they are.
+
+```diff
+     function _swapToVolt(address tokenIn, uint256 amountIn) internal {
+         if (amountIn == 0) return;
+         require(tokenIn != address(0), "Invalid token");
+         require(tokenIn != address(volt), "Invalid token");
+-        // There is no slippage control
+-        // @> VULN: amountOutMin is hardcoded to 0, and collectFees is callable by anyone.
+-        uint256 amountOutMin = 0;
++        // The floor is the fee-token amount put in.
++        // FIX: amountOutMin equals amountIn, so a 1-wei fill is rejected.
++        uint256 amountOutMin = amountIn;
+         fee.approve(address(router), amountIn);
+         router.swap(tokenIn, amountIn, amountOutMin, msg.sender, volt);
+     }
+```
+
+**Why it stops the exploit.** `run()` still mints 4 ether of the fee token and calls `collectFees()`. The swap is sent with `amountOutMin` of 4 ether. This router fills only when `amountOutMin` is 1 wei or less, so `require(amountOutMin <= 1, "min")` reverts and the transfer does not run. Profit is 0. With the 4 ether already in the manager, `collectFees` reverts and the manager still holds 4 ether, the caller holds 0, and the manager's VOLT balance stays 0.
+
+**Provenance.** Shieldify H-01 ([Surge security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md)) recommends access control on `collectFees`, or a caller-supplied minimum in `_swapToVolt`. The report marks the finding Fixed. The repository link and the fixes-review commit are both N/A, and no patched `PositionManager` was found. The slippage branch is the one that holds in this model: the caller deploys the manager, so an owner set in the constructor would be that caller. The floor is `amountIn`, the same minimum the control passes to `collectFixed(4 ether)`.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol](patch/src/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol);
+[test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers_patch.sol](test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_open_collect_with_zero_min_takes_4` (control, original code) | PASS: caller holds 4 ether, manager holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `min`; with 4 ether already in the manager, `collectFees` reverts and the manager still holds 4 ether, the caller holds 0, VOLT stays 0 |
+| `test_patched_floorMetSwapStillCollects` (functionality) | PASS: an empty `collectFees` is a no-op; 1 wei meets the router's fill (caller receives 1 wei, manager receives 1 wei of VOLT); 2 wei stay in the manager |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `router.swap` call that passes `amountOutMin` of 4 ether.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.md

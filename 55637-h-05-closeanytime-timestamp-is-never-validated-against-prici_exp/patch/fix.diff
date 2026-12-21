@@ -1,0 +1,54 @@
+--- a/src/core/BufferRouter.sol
++++ b/src/core/BufferRouter.sol
+@@ -6,9 +6,9 @@
+ import "@openzeppelin/contracts/access/AccessControl.sol";
+ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+ import "@openzeppelin/contracts/token/ERC20/extensions/draft-IERC20Permit.sol";
+-import "../interfaces/Interfaces.sol";
++import "../../../../src/interfaces/Interfaces.sol";
+ import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+-import "./Validator.sol";
++import "../../../../src/core/Validator.sol";
+ 
+ /**
+  * @author Heisenberg
+@@ -241,6 +241,18 @@
+                     params.optionId,
+                     params.targetContract,
+                     "Router: Wrong market direction"
++                );
++                continue;
++            }
++
++            if (
++                closeParam.userSignInfo.timestamp !=
++                publisherSignInfo.timestamp
++            ) {
++                emit FailUnlock(
++                    params.optionId,
++                    params.targetContract,
++                    "Router: Timestamp mismatch"
+                 );
+                 continue;
+             }
+--- a/test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol
++++ b/test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol
+@@ -6,12 +6,12 @@
+ // block.timestamp is set via setup.blockTimestamp in the poc-config (the cheatcode-free
+ // equivalent of the registry test's vm.warp).
+ import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+-import "../src/core/BufferRouter.sol";
+-import "../src/core/BufferBinaryOptions.sol";
+-import "../src/core/BufferBinaryPool.sol";
+-import "../src/core/OptionsConfig.sol";
+-import "../src/core/Validator.sol";
+-import "../src/interfaces/Interfaces.sol";
++import "../src/core/BufferRouter.sol"; // patched BufferRouter (timestamp match)
++import "../../../src/core/BufferBinaryOptions.sol";
++import "../../../src/core/BufferBinaryPool.sol";
++import "../../../src/core/OptionsConfig.sol";
++import "../../../src/core/Validator.sol";
++import "../../../src/interfaces/Interfaces.sol";
+ 
+ // --- opaque out-of-scope boundary doubles (NOT the finding) ---
+ contract MockUSDC_S is ERC20 {

@@ -100,3 +100,55 @@ Gate `afterSwap` on the Bunni hook that actually calls it, not on `BunniHub`. Va
 
 - `severity/high`
 - `vuln/access-control/broken-logic` · `vuln/dos/griefing` · `vuln/logic/wrong-condition`
+
+## Fix
+
+**Gate `afterSwap` on the Bunni hook that actually calls it.** `ValkyrieHooklet.afterSwap` now uses `onlyHook`, which requires `msg.sender == bunniHook`. The rest of the hooklet is unchanged: `bunniHub` stays stored, `afterSwap` still returns its selector, and `ValkyrieHookletFixed` is left as the control. This is the fix Paladin shipped ([Valkyrie commit 333f26b](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/333f26bcdad465cae4f7fbdeee8ebfca2ce43659)). This reduction deploys the hooklet before the pool, so the patched copy stores `bunniHook`, adds `setBunniHook`, and the `Exploit` constructor binds the pool after creating it.
+
+```diff
+     address public immutable bunniHub;
++    address public bunniHook;
+ 
+     constructor(address bunniHub_) {
+         bunniHub = bunniHub_;
+     }
+ 
+-    modifier onlyBunniHub() {
+-        // @> VULN: BunniHook is the caller, so this hub check reverts every swap
+-        require(msg.sender == bunniHub, "hub");
++    function setBunniHook(address bunniHook_) external {
++        bunniHook = bunniHook_;
++    }
++
++    modifier onlyHook() {
++        // FIX: BunniHook is the caller, so afterSwap checks the hook
++        require(msg.sender == bunniHook, "hook");
+         _;
+     }
+ 
+-    function afterSwap() external onlyBunniHub returns (bytes4) {
++    function afterSwap() external onlyHook returns (bytes4) {
+         return ValkyrieHooklet.afterSwap.selector;
+     }
+...
+         pool = new Pool(tokenIn, tokenOut, address(hooklet));
++        hooklet.setBunniHook(address(pool));
+```
+
+**Why it stops the exploit.** The pool still pulls 1000 IN and calls `afterSwap`. `msg.sender` is the pool, which is now `bunniHook`, so the check passes and the pool pays 1000 OUT. The run's own check that the swap failed (`require(!ok, "swap should revert")`) then reverts and the run is rolled back. Repeating the run's steps on the same patched contracts, the user pays 1000 IN, receives 1000 OUT, and the pool holds 0 OUT.
+
+**Provenance.** Cyfrin recommended applying `onlyBunniHook` to `afterSwap` and `beforeSwap`. Paladin added `onlyHook` instead; Cyfrin verified that `afterSwap` now checks the Bunni hook. The Valkyrie repository is not publicly reachable, so the shipped change is taken from those retest notes. This patch applies `onlyHook` on the PoC's `afterSwap`. The extra `setBunniHook` bind is only so this reduction can name the pool as the hook.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol](patch/src/test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol); [test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to_patch.sol](test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_swap_reverts_and_N_stays` (control, original code) | PASS: swap reverts; user holds 1000 IN and 0 OUT; pool still holds 1000 OUT |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `swap should revert`; the same swap pays the user 1000 OUT and leaves the pool at 0 OUT |
+| `test_patched_swapPaysTheOutput` (functionality) | PASS: an honest swap pays 1000 OUT; the hub and an unbound caller revert with `hook` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed hooklet. "Go to the fix" stops on the `onlyHook` check that now accepts the pool.

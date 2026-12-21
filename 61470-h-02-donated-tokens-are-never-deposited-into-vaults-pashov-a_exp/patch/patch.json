@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count escrow TVL from internal asset accounting, not raw token balance",
+  "summary": "`VaultEscrow.tvl()` now adds the internally tracked `assetBalance` instead of `balanceOf(escrow)`. Tokens donated straight to the escrow never increment that balance, so they no longer lift `totalAssets` or the share price, and redemptions stay covered by L1 equity.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/6d40ff8faff1cde916b2d2434b98620fef59a042",
+    "note": "Pashov recommended depositing excess escrow balances into the L1 vault. Blueberry instead stopped using the raw ERC20 balance in tvl() and tracked assets internally (commit 6d40ff8, fixes-review 1844c2b). The patch applies that tvl() change. The PoC's L1 double settles withdrawals immediately to the wrapper, so the shipped lastWithdraws-to-assetBalance credit on the next L1 block is omitted: equity already drops in the same call, and crediting lastWithdraws would count those assets twice."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "patched": "patch/src/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol"
+    }
+  ],
+  "test": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "share price not inflated by donation",
+    "label": "Reverts with share price not inflated by donation: totalAssets stays 100 after the 100-token donation, the honest user is never trapped, and the sink is not marked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+    "line": 284,
+    "occurrence": 8,
+    "title": "Fix: total assets no longer count the donated tokens",
+    "text": "After the 100-token donation, _totalEscrowValue still sums escrow.tvl(), but tvl() now returns L1 equity 100 plus internal assetBalance 0. The donation sitting on the escrow is ignored, so totalAssets stays 100 instead of 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 391,
+      "title": "Same attack: the attacker deposits 100",
+      "text": "run() starts as before. The attacker deposits 100, mints 100 shares, and L1 equity is 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 394,
+      "title": "The attacker donates 100 to the escrow",
+      "text": "The same 100 tokens are transferred straight to the escrow. They never enter the L1 vault."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 294,
+      "occurrence": 5,
+      "title": "totalAssets is read after the donation",
+      "text": "The run checks vault.totalAssets() expecting 200. That call enters totalAssets() on the patched vault."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 284,
+      "occurrence": 8,
+      "title": "Fix: tvl() ignores the donated balance",
+      "text": "The sum still asks escrow.tvl(), but the patched tvl() adds internal assetBalance, which the donation did not increase, so the escrow contributes 100 rather than 200."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 398,
+      "occurrence": 4,
+      "title": "The run's inflation check reverts",
+      "text": "require(totalAssets() == 200) fails with \"share price not inflated by donation\". The honest deposit never happens, no shares are trapped, and the sink is not marked."
+    }
+  ]
+}

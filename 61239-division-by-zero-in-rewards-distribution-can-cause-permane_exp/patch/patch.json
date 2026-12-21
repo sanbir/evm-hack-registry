@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip asset classes whose historical total stake is zero",
+  "summary": "`_calculateOperatorShare` now reads `totalStake` first and `continue`s when it is 0 (or the class share is 0), matching Suzaku commit 9ac7bf0. A newly added class with no stake in the historical epoch is skipped, so `mulDiv` never divides by zero and the epoch's rewards can still be distributed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/9ac7bf0dc8071b42e4621d453d52227cfc27a03f",
+    "note": "Cyfrin recommended skipping an asset class when total stake is 0, and also skipping vault-share math when operatorActiveStake is 0. Suzaku shipped both in commit 9ac7bf0: `_calculateOperatorShare` continues when `totalStake == 0 || assetClassShare == 0` and fetches operator stake only after that check; `_calculateAndStoreVaultShares` continues when `operatorActiveStake == 0`. This PoC models only `_calculateOperatorShare`, so the patch applies that function's shipped change. RewardsFixed in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "patched": "patch/src/test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol"
+    }
+  ],
+  "test": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Zero-stake class 4 is skipped; distribution succeeds with totalShare 4500 and the marker records 0 blocked epoch rewards"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+    "line": 144,
+    "occurrence": 7,
+    "title": "Fix: the zero-stake class is skipped",
+    "text": "Class 4 was added after epoch 1, so totalStakeCache(1, 4) is 0. The new check continues instead of dividing by that zero, and distribution proceeds for the classes that did have stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 214,
+      "occurrence": 1,
+      "title": "Same setup: helpers are deployed",
+      "text": "`run()` still deploys the middleware, Rewards, and the marker token in the same order."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 238,
+      "occurrence": 1,
+      "title": "Class 4 is added after epoch 1",
+      "text": "The current class list becomes [1, 2, 3, 4]. Class 4 has no stake cached for epoch 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 242,
+      "occurrence": 1,
+      "title": "Distribution for the historical epoch still runs",
+      "text": "`distributeRewards(1, operator)` is called the same way. The only change is the skip inside `_calculateOperatorShare`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 140,
+      "occurrence": 1,
+      "title": "Current asset classes are fetched",
+      "text": "`getAssetClassIds()` still returns the classes that exist now, including class 4."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 143,
+      "occurrence": 10,
+      "title": "Class 4's historical stake is zero",
+      "text": "`rewardsSharePerAssetClass[4]` is read after `totalStakeCache(1, 4)` returns 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 144,
+      "occurrence": 7,
+      "title": "Fix: class 4 is skipped",
+      "text": "`totalStake == 0` is true, so the loop continues. `mulDiv` is never called with a zero denominator."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol",
+      "line": 242,
+      "occurrence": 5,
+      "title": "Distribution returns; nothing is locked",
+      "text": "The try succeeds, so the catch never mints the 1,000 ETH marker. The sink balance stays 0."
+    }
+  ]
+}

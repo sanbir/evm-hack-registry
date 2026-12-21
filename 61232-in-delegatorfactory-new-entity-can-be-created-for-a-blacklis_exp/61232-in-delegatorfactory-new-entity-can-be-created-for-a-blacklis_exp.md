@@ -108,3 +108,46 @@ Reject blacklisted versions at the top of `create` with `DelegatorFactory__Versi
 
 - `severity/high`
 - `vuln/access-control/missing-check` · `vuln/access-control/broken-logic` · `vuln/logic/missing-check`
+
+## Fix
+
+**Reject a blacklisted version at the start of create.** `create` now reads `blacklisted[type_]` and reverts `DelegatorFactory__VersionBlacklisted` before it clones, registers, or initializes. Storage layout and the rest of the factory interface stay the same. This is the fix Suzaku shipped ([commit 292d5b7](https://github.com/suzaku-network/suzaku-core/commit/292d5b71ac3a377351d66f239405c4d38af53830)).
+
+```diff
+ contract DelegatorFactory is FactoryBase {
+     using MiniClones for address;
+ 
++    error DelegatorFactory__VersionBlacklisted();
++
+     constructor(address owner_) FactoryBase(owner_) {}
+ 
+     function create(uint64 type_, bytes calldata data) external returns (address entity_) {
++        if (blacklisted[type_]) {
++            revert DelegatorFactory__VersionBlacklisted();
++        }
++
+         entity_ = implementation(type_).cloneDeterministic(keccak256(abi.encode(totalEntities(), type_, data)));
+         _addDelegatorEntity(entity_);
+         IEntity(entity_).initialize(data);
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack whitelists version 0, blacklists it, then calls `create(0, payload)`. With the fix that call reverts `DelegatorFactory__VersionBlacklisted`, so no clone is registered and `initialize` never asks the treasury to `release`. The treasury keeps 1000 SZK and the operator receives 0. A version that is not blacklisted still creates, registers, and initializes.
+
+**Provenance.** Cyfrin recommended a blacklist check in `create`; the sample used the misspelled error `DelagatorFactory__TypeBlacklisted`. Suzaku shipped `DelegatorFactory__VersionBlacklisted` in commit `292d5b7`. The patch applies that check and error to this PoC's `DelegatorFactory`. `DelegatorFactoryFixed` in the same file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol](patch/src/test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol); [test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis_patch.sol](test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_blacklisted_version_moves_N` (control, original code) | PASS: blacklisted version 0 is still registered and the operator receives 1000 SZK |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `create` reverts `DelegatorFactory__VersionBlacklisted`; treasury keeps 1000 SZK, no entity registered |
+| `test_patched_createStillWorksForOpenVersions` (functionality) | PASS: an open version still creates and releases 1000 SZK; after blacklist, `create` reverts and a later version still works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `DelegatorFactory__VersionBlacklisted` revert in `create`.

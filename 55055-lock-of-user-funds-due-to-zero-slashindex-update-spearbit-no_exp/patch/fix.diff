@@ -1,0 +1,11 @@
+--- a/test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol
++++ b/test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol
+@@ -107,7 +107,7 @@
+         receipt.burn(_amount);
+         slashIndex = slashIndex.mulDivDown(_totalReceiptTokens - _amount, _totalReceiptTokens);
+         totalReceiptTokens = _totalReceiptTokens - _amount;
+-        // FIX: if (totalReceiptTokens == 0) slashIndex = 1e18;
++        if (totalReceiptTokens == 0) slashIndex = 1e18;
+     }
+ 
+     function startUnwinding(address _user, uint256 _receiptTokens, uint32 _unwindingEpochs, uint256 _rewardWeight)

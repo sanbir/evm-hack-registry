@@ -1,0 +1,30 @@
+--- a/test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol
++++ b/test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol
+@@ -107,13 +107,25 @@
+         bytes memory sig
+     ) internal view {
+         require(typeHashes[requestTypeHash], "NGEUR Forwarder: invalid request typehash");
+-        // FIX: compute domainSeparator on-chain with chainid + verifyingContract; enforce deadline
++        // FIX: bind the digest to this chain and this Forwarder; reject a caller-supplied foreign domain
++        require(domainSeparator == getDomainSeparator(), "NGEUR Forwarder: invalid domain separator");
+         bytes32 digest = keccak256(
+-            abi.encodePacked("\x19\x01", domainSeparator, keccak256(_getEncoded(req, requestTypeHash, suffixData))) // @> VULN: domainSeparator is user-supplied — not bound to block.chainid
++            abi.encodePacked("\x19\x01", domainSeparator, keccak256(_getEncoded(req, requestTypeHash, suffixData)))
+         );
+         require(_recover(digest, sig) == req.from, "NGEUR Forwarder: signature mismatch");
+     }
+ 
++    /// @notice EIP-712 domain: chain id + this verifying contract (the per-deployment salt).
++    function getDomainSeparator() public view returns (bytes32) {
++        return keccak256(
++            abi.encode(
++                keccak256("EIP712Domain(uint256 chainId,address verifyingContract)"),
++                block.chainid,
++                address(this)
++            )
++        );
++    }
++
+     function _getEncoded(
+         ForwardRequest memory req,
+         bytes32 requestTypeHash,

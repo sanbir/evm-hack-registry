@@ -1,0 +1,76 @@
+--- a/test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol
++++ b/test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol
+@@ -165,7 +165,7 @@
+ // ─────────────────────────────────────────────────────────────────────────────
+ // Roots `RewardCache` wrapper — the object the Staker references as `rewardCache`.
+ // It maps a validator ADDRESS (as used at the Staker call sites) to its BGT pubkey
+-// and forwards to the BGT. `queueDropBoost` is exposed but the Staker never calls it.
++// and forwards to the BGT. The Staker calls `queueDropBoost` before every `dropBoost`.
+ // Faithful minimal double; the wrapper is the on-chain booster (msg.sender to BGT).
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract RewardCache {
+@@ -186,8 +186,8 @@
+         return bgt.boosts(address(this));
+     }
+ 
+-    /// @notice Correct usage: queue a future drop of `amount` for `validator`.
+-    ///         (Never called by the vulnerable Staker — that is the bug.)
++    /// @notice Queue a future drop of `amount` for `validator`.
++    ///         The Staker calls this immediately before `dropBoost`.
+     function queueDropBoost(address validator, uint128 amount) external {
+         bgt.queueDropBoost(_pubkey(validator), amount);
+     }
+@@ -212,9 +212,9 @@
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+-// VULNERABLE contract — Roots `Staker`. The `_redeemRewards` and `setValidator`
+-// branches are reproduced VERBATIM from the audited source; both call `dropBoost`
+-// without a preceding `rewardCache.queueDropBoost`, so the drop always fails.
++// Roots `Staker`. `_redeemRewards` and `setValidator` call `queueDropBoost` and
++// then `dropBoost`. BGT drops a boost only when that queue entry already exists,
++// which is what frees the reward instead of leaving it in the cache.
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract Staker {
+     RewardCache public rewardCache;
+@@ -235,16 +235,15 @@
+         pendingRedemption[user] += amount;
+     }
+ 
+-    /// @notice Redeem rewards for `user`. The dropBoost branch is VERBATIM Staker.sol
+-    ///         L305-307. Whatever the drop frees to this contract is delivered to the
+-    ///         user; when the drop silently fails, the user receives nothing.
++    /// @notice Redeem rewards for `user`. The drop is queued, then invoked. Whatever
++    ///         the drop frees to this contract is delivered to the user.
+     function _redeemRewards(address user) internal {
+         uint256 toFulfill = pendingRedemption[user];
+ 
+-        // Determine how much boosted reward must be dropped to fund the redemption,
+-        // then drop it (VERBATIM audited branch):
++        // Queue the amount before dropping it. BGT.dropBoost returns false when the queue is empty.
+         if (toFulfill > 0) {
+-            rewardCache.dropBoost(validator, uint128(toFulfill)); // @> VULN: dropBoost called without a preceding rewardCache.queueDropBoost -> dropBoostQueue is empty -> BGT.dropBoost returns false -> boost never dropped, toFulfill reward never freed (silent reward loss)
++            rewardCache.queueDropBoost(validator, uint128(toFulfill));
++            rewardCache.dropBoost(validator, uint128(toFulfill));
+         }
+ 
+         // Deliver whatever reward the drop freed into this contract to the user.
+@@ -257,14 +256,14 @@
+         _redeemRewards(user);
+     }
+ 
+-    /// @notice Change the validator. VERBATIM audited branch (Staker.sol L80-83):
+-    ///         drops the old validator's boost before switching — but again without
+-    ///         a preceding queueDropBoost, so the boost is never actually dropped.
++    /// @notice Change the validator. Queue the old boost, then drop it, so the BGT
++    ///         dropBoostQueue is populated before dropBoost runs.
+     function setValidator(address _newValidator) external {
+         address oldValidator = validator;
+         uint256 boosted = rewardCache.boosts(address(this));
+         if (boosted > 0) {
+-            rewardCache.dropBoost(oldValidator, uint128(boosted)); // @> VULN: same missing-queue bug — drop silently fails, old boost stays stuck
++            rewardCache.queueDropBoost(oldValidator, uint128(boosted));
++            rewardCache.dropBoost(oldValidator, uint128(boosted));
+         }
+         validator = _newValidator;
+     }

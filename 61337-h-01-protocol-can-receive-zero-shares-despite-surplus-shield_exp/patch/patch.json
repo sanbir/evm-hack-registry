@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require a 30% protocol slippage share and pay protocol surplus from partner surplus only",
+  "summary": "`settle` reverts when `protocolSlippageShare` is below 3000 bps, and `protocolSurplus` is `surplus - partnerSurplus` instead of `surplus - partnerShare`. A route with a 0 protocol slippage share no longer pays the partner the whole surplus and leaves the treasury at 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xe95f6eaeae1e4d650576af600b33d9f7e5f9f7fd#code",
+    "note": "Shieldify H-01 recommended require(protocolSlippageShare >= MIN_SHARE). GlueX marked the finding Fixed. The verified GluexRouter at 0xe95f6eaeae1e4d650576af600b33d9f7e5f9f7fd (deployed 16 Jul 2025) ships _MIN_PROTOCOL_SLIPPAGE_SHARE_LIMIT = 3000, reverts ProtocolSlippageShareTooLow in validateSwap, and computes protocolSurplus = surplus - partnerSurplus. This patch applies those two H-01 changes to the PoC's settle(). The live router also caps partner shares and checks protocolSurplusShare; those bounds are not required to stop this run (partner surplus share is already 5000 and partner slippage share is 2500). The GitHub repo gluexprotocol/gluex_router_contract is no longer public, so the verified deployment is the fix source."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+      "patched": "patch/src/test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol"
+    }
+  ],
+  "test": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ProtocolSlippageShareTooLow",
+    "label": "Reverts with ProtocolSlippageShareTooLow: settle never runs, the partner is paid 0, and the router keeps its 300 OUT"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+    "line": 56,
+    "title": "Fix: protocolSlippageShare of 0 reverts",
+    "text": "settle now requires protocolSlippageShare >= 3000. The attack passes 0, so the call reverts with ProtocolSlippageShareTooLow before any surplus is split or transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+      "line": 86,
+      "title": "Same run: surplus is 100 OUT",
+      "text": "run() starts as before and records a 100 OUT surplus."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+      "line": 87,
+      "title": "Slippage is 200 OUT",
+      "text": "The same 200 OUT slippage is passed through, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+      "line": 88,
+      "occurrence": 4,
+      "title": "The same share arguments go to settle",
+      "text": "partnerSurplusShare is 5000, partnerSlippageShare is 2500, and protocolSlippageShare is 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61337-h-01-protocol-can-receive-zero-shares-despite-surplus-shield.sol",
+      "line": 56,
+      "title": "Fix: the zero protocol slippage share reverts",
+      "text": "0 is below the 3000 bps floor, so settle reverts with ProtocolSlippageShareTooLow. The partner is paid 0 OUT and the treasury is unchanged."
+    }
+  ]
+}

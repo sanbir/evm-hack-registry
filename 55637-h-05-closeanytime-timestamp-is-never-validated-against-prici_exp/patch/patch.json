@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the closeAnytime timestamp to match the pricing timestamp",
+  "summary": "`closeAnytime` now skips a close unless `userSignInfo.timestamp` equals `publisherSignInfo.timestamp`. A keeper can no longer pair a user's close signature with publisher pricing from a different time, so the mismatched settlement never reaches `unlock`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/0x52/2023-07-26-Buffer-v2.5.md",
+    "note": "0x52 recommended that the pricing-data timestamp and the closeAnytime timestamp be required to match. Buffer's recorded response (PR #4) only removed the ability to disable private keeper mode; the auditor notes a malicious or compromised keeper can still pair mismatched timestamps, and later master BufferRouter still does not compare the two timestamps. The patch applies the recommendation in closeAnytime, using the same FailUnlock/continue pattern as the function's other validation failures. The patched BufferRouter copy re-points relative imports at the unchanged originals so it compiles from patch/src. The Playground exploit copy re-points its imports so Exploit deploys the patched RouterView."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/core/BufferRouter.sol",
+      "patched": "patch/src/src/core/BufferRouter.sol",
+      "exploitContractName": "BufferRouter"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol",
+      "patched": "patch/src/test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol"
+    }
+  ],
+  "test": "test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim option not worthless",
+    "label": "Reverts with victim option not worthless: the mismatched close is skipped, the option stays Active, and the victim still holds the 100 USDC payout path"
+  },
+  "fix": {
+    "contract": "0x9270eba4b33dcae15f04d84c9da0b0747d5d333a",
+    "file": "patch/src/src/core/BufferRouter.sol",
+    "line": 248,
+    "occurrence": 2,
+    "title": "Fix: mismatched close timestamp is rejected",
+    "text": "closeAnytime compares userSignInfo.timestamp (5000) with publisherSignInfo.timestamp (9000). They differ, so the router emits FailUnlock and continues without calling unlock. The victim option stays Active."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol",
+      "line": 215,
+      "title": "Correctly-priced close still pays 100",
+      "text": "The control close uses matching timestamps (5000 and 5000) and price 1500, so the new check passes and the identical option still pays the full 100 USDC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol",
+      "line": 232,
+      "title": "Keeper still pairs a stale price",
+      "text": "The keeper reuses the user's close signature at timestamp 5000 but pairs it with publisher pricing of 900 at timestamp 9000, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x9270eba4b33dcae15f04d84c9da0b0747d5d333a",
+      "file": "patch/src/src/core/BufferRouter.sol",
+      "line": 199,
+      "occurrence": 4,
+      "title": "User close signature still verifies",
+      "text": "verifyCloseAnytime still accepts the user's signature: it binds (assetPair, userTimestamp, optionId) and does not look at the price."
+    },
+    {
+      "contract": "0x9270eba4b33dcae15f04d84c9da0b0747d5d333a",
+      "file": "patch/src/src/core/BufferRouter.sol",
+      "line": 248,
+      "occurrence": 2,
+      "title": "Fix: timestamps must match",
+      "text": "userSignInfo.timestamp 5000 != publisherSignInfo.timestamp 9000, so closeAnytime emits FailUnlock and continues. unlock is never called and the option is not settled at price 900."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55637-h-05-closeanytime-timestamp-is-never-validated-against-prici.sol",
+      "line": 237,
+      "title": "Harm check reverts",
+      "text": "run() still requires the victim option to be Expired. The option is still Active, so require(..., \"victim option not worthless\") reverts and the 100 USDC payout is not taken."
+    }
+  ]
+}

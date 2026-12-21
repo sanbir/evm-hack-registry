@@ -1,0 +1,11 @@
+--- a/test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol
++++ b/test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol
+@@ -82,7 +82,7 @@
+         }
+         // Instead of burning shares here, just redirect to Manager
+         // @audit-issue `msg.sender` passed as owner (should be `owner`)
+-        IManager(manager).redeem(msg.sender, address(this), asset(), shares, receiver, address(0), "");
++        IManager(manager).redeem(owner, address(this), asset(), shares, receiver, address(0), "");
+     }
+ }
+ 

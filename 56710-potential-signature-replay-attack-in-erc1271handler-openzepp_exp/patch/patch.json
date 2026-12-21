@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind ERC-1271 signatures to the account and chain id",
+  "summary": "`isValidSignature` now hashes the consumer digest with `block.chainid` and `address(this)` before recovering the owner. A signature produced for one SSO account is no longer valid on another account the same EOA owns, or on another chain.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/matter-labs/zksync-sso-clave-contracts/pull/439",
+    "note": "OpenZeppelin recommended ERC-7739 defensive rehashing. Matter Labs shipped that in PR #439 (commit 19747f1) by inheriting Solady ERC1271, which nests the digest under an EIP-712 domain carrying the account and chain id. This Foundry project has no Solady dependency, and vendoring that mixin would exceed a minimal patch, so the patched handler applies the same binding with keccak256(abi.encode(block.chainid, address(this), hash)) before the existing 65-byte and validator checks. Storage layout and the isValidSignature interface are unchanged. The Playground exploit copy only re-points its ERC1271Handler import at the patched file."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/handlers/ERC1271Handler.sol",
+      "patched": "patch/src/src/handlers/ERC1271Handler.sol",
+      "exploitContractName": "ERC1271Handler"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol",
+      "patched": "patch/src/test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol"
+    }
+  ],
+  "test": "test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault: bad sig",
+    "label": "Reverts with vault: bad sig: the unbound owner signature is rejected, account A and account B each keep 1e18 vUSD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "patch/src/src/handlers/ERC1271Handler.sol",
+    "line": 27,
+    "title": "Fix: the digest is bound to this account and chain",
+    "text": "Account A hashes the consumer digest with block.chainid and address(this) before ECDSA recovery. The Playground signature is over the raw order hash, so recovery does not yield A's owner and the vault reverts vault: bad sig."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol",
+      "line": 112,
+      "title": "Same attack: run() starts",
+      "text": "The exploit still holds two SSO accounts with 1e18 vUSD each and the same hardcoded owner signature over the raw order hash."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56710-potential-signature-replay-attack-in-erc1271handler-openzepp.sol",
+      "line": 116,
+      "title": "Withdraw from account A with the unbound signature",
+      "text": "run() still asks the vault to pay 1e18 from account A using that signature, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "patch/src/src/handlers/ERC1271Handler.sol",
+      "line": 27,
+      "title": "Fix: account A binds the digest before recovery",
+      "text": "Account A hashes the order with its own address and the chain id. The signature was produced over the unbound hash, so it is not a valid owner signature for A."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "patch/src/src/handlers/ERC1271Handler.sol",
+      "line": 29,
+      "title": "Recovery runs on the bound digest",
+      "text": "tryRecover uses the bound hash. The recovered signer is not A's k1 owner, so the next line returns 0 instead of the ERC-1271 magic value."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "patch/src/src/handlers/ERC1271Handler.sol",
+      "line": 31,
+      "title": "Account A returns 0 and the vault reverts",
+      "text": "isValidSignature returns 0. withdraw reverts vault: bad sig, the replay against account B never runs, and both accounts keep 1e18 vUSD."
+    }
+  ]
+}

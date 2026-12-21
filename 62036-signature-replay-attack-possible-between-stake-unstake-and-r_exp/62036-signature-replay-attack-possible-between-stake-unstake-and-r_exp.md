@@ -73,6 +73,78 @@ The signed user receives 1,000 SAPIEN from the reward pool. The signature was pr
 
 Hash a type tag, or an EIP-712 typehash, into the order, and store the digest once it has been used. A stake signature then fails inside claimReward.
 
+## Fix
+
+**Hash stake and reward orders as distinct EIP-712 typed data.** `claimReward` now recovers an EIP-712 `RewardClaim` digest under the `SapienRewards` domain (name, version `"1"`, `chainId`, `address(this)`). `stakeDigest` returns an EIP-712 `Stake` digest under the `SapienStaking` domain. Storage layout and the external interface stay the same; `OrderHash.hashOrder` is unchanged and is no longer what either action verifies. This is the fix Sapien shipped ([commit 4ba050c](https://github.com/Sapien-io/sapien-contracts/commit/4ba050c5db3fe00d6c39cad790a6d95834e2a624)).
+
+```diff
+     address public immutable signer;
+     OrderHash public immutable hasher;
+ 
++    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
++        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
++    bytes32 private constant REWARD_CLAIM_TYPEHASH =
++        keccak256("RewardClaim(address userWallet,uint256 amount,bytes32 orderId)");
++
+     constructor(RewardToken _token, address _signer, OrderHash _hasher) {
+         token = _token;
+         signer = _signer;
+         hasher = _hasher;
+     }
+
+     function claimReward(address userWallet, uint256 amount, bytes32 orderId, uint8 v, bytes32 r, bytes32 s) external {
+-        bytes32 messageHash = hasher.hashOrder(userWallet, amount, orderId);
++        bytes32 structHash = keccak256(abi.encode(REWARD_CLAIM_TYPEHASH, userWallet, amount, orderId));
++        bytes32 domainSeparator = keccak256(
++            abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256("SapienRewards"), keccak256("1"), block.chainid, address(this))
++        );
++        bytes32 messageHash = keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+         address recovered = ecrecover(messageHash, v, r, s);
+        require(recovered == signer && recovered != address(0), "sig");
+        token.transfer(userWallet, amount);
+    }
+
+ contract SapienStakingPreview {
+     OrderHash public immutable hasher;
+ 
++    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
++        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
++    bytes32 private constant STAKE_TYPEHASH = keccak256("Stake(address userWallet,uint256 amount,bytes32 orderId)");
++
+     constructor(OrderHash _hasher) {
+         hasher = _hasher;
+     }
+ 
+     function stakeDigest(address userWallet, uint256 amount, bytes32 orderId) external view returns (bytes32) {
+-        return hasher.hashOrder(userWallet, amount, orderId);
++        bytes32 structHash = keccak256(abi.encode(STAKE_TYPEHASH, userWallet, amount, orderId));
++        bytes32 domainSeparator = keccak256(
++            abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256("SapienStaking"), keccak256("1"), block.chainid, address(this))
++        );
++        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+     }
+ }
+```
+
+**Why it stops the exploit.** The baked signature is over `keccak256(abi.encodePacked(user, 1000e18, ORDER_1000_1))` = `0x1ab33d58…4eeb`. On the patched code `stakeDigest` returns an EIP-712 Stake hash that includes the `SapienStaking` domain, which is not that packed value, so `run()` reverts at `require(stakeDigest == rewardDigest, "same preimage")` before `claimReward`. Submitting the same stake signature to `claimReward` recovers against the RewardClaim digest and reverts `"sig"`. The signed user stays at 0 and the reward pool keeps 1,000 SAPIEN. A signature over the RewardClaim digest still pays 1,000.
+
+**Provenance.** Quantstamp recommended EIP-712 typed structured data and tracking used orders. Sapien first moved both contracts to EIP-712 in `fa79159`, then in [4ba050c](https://github.com/Sapien-io/sapien-contracts/commit/4ba050c5db3fe00d6c39cad790a6d95834e2a624) used `RewardClaim` / `Stake` typehashes and per-contract domains. This PoC keeps `bytes32` order ids and has no unstake path, so the patch uses `RewardClaim(address userWallet,uint256 amount,bytes32 orderId)` and `Stake(address userWallet,uint256 amount,bytes32 orderId)` and omits staking `actionType` and `usedOrders`. Used-order tracking would not stop this attack: the stake signature is presented to `claimReward` for the first time. `OrderHashTyped` and `SapienRewardsFixed` are the PoC control and are unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol](patch/src/test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol); [test/62036-signature-replay-attack-possible-between-stake-unstake-and-r_patch.sol](test/62036-signature-replay-attack-possible-between-stake-unstake-and-r_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 62036-signature-replay-attack-possible-between-stake-unstake-and-r_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stake_signature_claims_rewards` (control, original code) | PASS: signed user holds 1,000 SAPIEN, reward pool holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `same preimage`; user holds 0, pool keeps 1,000; the stake signature on `claimReward` reverts `sig` |
+| `test_patched_claimRewardStillPaysSignedReward` (functionality) | PASS: a RewardClaim signature pays 1,000; a Stake signature pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hashing. "Go to the fix" stops on the EIP-712 Stake digest that `stakeDigest` now returns.
+
 ## How to reproduce
 
 ```bash

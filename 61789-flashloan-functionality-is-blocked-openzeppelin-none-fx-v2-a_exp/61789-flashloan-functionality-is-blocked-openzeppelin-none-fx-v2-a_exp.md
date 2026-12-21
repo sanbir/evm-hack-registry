@@ -74,6 +74,47 @@ Flash loans cannot be repaid at the quoted fee. In this run the borrower misses 
 
 Read `prevBalance` after the principal transfer, which is what the f(x) pull request did. The check can then stay `returnedAmount < amount + fee`.
 
+## Fix
+
+**Sample `prevBalance` after the principal transfer.** `flashLoan` now computes the fee, sends the principal, and only then records the pool balance. The check stays `returnedAmount < amount + fee`. Storage layout and the external interface are unchanged. `FixedFlashLoans` is left as the control. This is the fix f(x) shipped ([pull request 17](https://github.com/AladdinDAO/fx-protocol-contracts/pull/17), commit [42ca06f](https://github.com/AladdinDAO/fx-protocol-contracts/commit/42ca06f6e863326771a29c2c32b79f84b2f9ad09)).
+
+```diff
+     function flashLoan(address receiver, uint256 amount, bytes calldata data) external returns (bool) {
+-        uint256 prevBalance = token.balanceOf(address(this));
+         uint256 fee = flashFee(address(token), amount);
+         require(token.transfer(receiver, amount), "send");
++        uint256 prevBalance = token.balanceOf(address(this));
+         require(
+             Borrower(receiver).onFlashLoan(msg.sender, address(token), amount, fee, data)
+                 == Borrower(receiver).CALLBACK(),
+             "callback"
+         );
+         uint256 returnedAmount = token.balanceOf(address(this)) - prevBalance;
+-        // @> VULN: returnedAmount is only the fee, so amount + fee never fits
++        // FIX: prevBalance is sampled after the principal leaves, so returnedAmount is principal + fee
+         if (returnedAmount < amount + fee) {
+             revert("ErrorInsufficientFlashLoanReturn");
+         }
+```
+
+**Why it stops the exploit.** The borrower still draws 100000 fxUSD, is paid 1000 by the desk, and returns 100100. `prevBalance` is now the post-transfer balance, so `returnedAmount` is 100100 rather than the 100 fee alone. The check passes, the treasury receives 100, the pool keeps its 1000000, and the borrower keeps 1000. The run's own check that the loan reverted (`require(loanReverted, "loan should revert")`) then fails and the run is rolled back. A repayment of only the fee still reverts `ErrorInsufficientFlashLoanReturn`.
+
+**Provenance.** OpenZeppelin recommended changing the check to `returnedAmount < fee`. AladdinDAO instead moved `prevBalance` to after the transfer and kept `returnedAmount < amount + fee`. The patch applies that shipped reorder.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol](patch/src/test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol); [test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a_patch.sol](test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: loan reverts; borrower 100, desk 1000, treasury 0; missed net 900 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `loan should revert`; the same steps leave the borrower with 1000, the desk with 0, the treasury with 100, and the pool with 1000000 |
+| `test_patched_honestRepaymentSucceeds` (functionality) | PASS: honest repayment succeeds and the fee is collected; returning only the fee still reverts `ErrorInsufficientFlashLoanReturn` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed lender. "Go to the fix" stops on the `prevBalance` sample that now runs after the principal transfer.
+
 ## How to reproduce
 
 ```bash

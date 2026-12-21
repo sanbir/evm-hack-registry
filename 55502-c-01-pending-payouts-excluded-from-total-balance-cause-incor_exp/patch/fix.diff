@@ -1,0 +1,13 @@
+--- a/test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol
++++ b/test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol
+@@ -53,8 +53,8 @@
+     }
+ 
+     function totalAssets() public virtual returns (uint256) {
+-        // @> VULN: pending payouts sit in the token balance and are still counted as staker equity.
+-        cachedAssets = token.balanceOf(address(this));
++        // FIX: pending payouts sit in the token balance and must not count as staker equity.
++        cachedAssets = token.balanceOf(address(this)) - pendingTotal;
+         return cachedAssets;
+     }
+ 

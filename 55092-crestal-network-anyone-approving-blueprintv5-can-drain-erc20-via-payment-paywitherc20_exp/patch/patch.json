@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make payWithERC20 internal",
+  "summary": "`payWithERC20` is `internal`, the change Crestal shipped. An outside caller no longer has a function that can pull an approved user's tokens; only code in a contract that inherits `Payment` can.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/crestalnetwork/crestal-omni-contracts/pull/16",
+    "note": "Sherlock's recommended mitigation was to make Payment.payWithERC20 internal. Crestal shipped that one-word change in PR 16 (merge 320e757ab86668c1824a699eb277f87e2e3303a4): the function stays the same and its visibility goes from public to internal. The patch applies that change. Because the patched contract no longer has the external function, the patched Exploit reaches the old selector through a one-function interface (IPaymentV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol",
+      "patched": "patch/src/test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol"
+    }
+  ],
+  "test": "test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data on payWithERC20: no tokens move and the attacker records no profit"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 146,
+    "title": "Fix: the public pull no longer exists",
+    "text": "The exploit sends the same payWithERC20(usdc, 10000e6, victim, attacker) calldata as before, but the patched Payment only has an internal payWithERC20. No function matches the selector and there is no fallback, so the call reverts with empty data. run() reverts with it, the mint rolls back, and the attacker records no profit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same attack: the victim is funded",
+      "text": "run() starts exactly as before. The victim already approved Payment for the max amount. This step mints the 10,000 USDC the attack tries to pull."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The victim's balance is read",
+      "text": "The exploit records the victim's balance before the pull. The mint just credited 10,000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The attacker's balance is read",
+      "text": "The exploit records its own USDC balance, which is still 0. A successful pull would show 10,000 USDC of profit."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Fix: the pull call reverts",
+      "text": "The call is the old public payWithERC20 selector. Payment no longer has that external function, so the call reverts with empty data. Nothing is transferred. The mint rolls back with run(), and the attacker records no profit."
+    }
+  ]
+}

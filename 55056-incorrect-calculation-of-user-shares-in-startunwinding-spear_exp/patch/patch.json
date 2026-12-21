@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit startUnwinding from the shares argument",
+  "summary": "`startUnwinding` now sets `userReceiptToken` from `_shares` instead of `share.balanceOf(msg.sender)`. Bob's 1000e6 unwind is credited 1000e6 while the gateway still holds Alice's extra 1000e6, so the run's check for a 2000e6 credit reverts and the bucket is left unfunded.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/InfiniFi-Spearbit-Security-Review-March-2025.pdf",
+    "note": "Spearbit 5.1.8 recommended using the `_shares` argument instead of the gateway balance. InfiniFi's response in that report is 'Fixed in d8b0616 by using the given input parameter instead of the balance of the gateway' (commit d8b06165280e84a9d69b628face8b4a7c2453c45, also recorded on the Cantina finding). The shipped controller computes `userReceiptToken = _shares.mulDivDown(data.totalReceiptTokens, totalShares)` and still pulls `_shares`. This reduction has no mulDiv library; `(_shares * totalReceiptTokens) / totalShares` is the same round-down product it already used, with `_shares` in place of `balanceOf`. Layout and the external interface are unchanged. The public GitHub commit page currently 404s."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol",
+      "patched": "patch/src/test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear.sol"
+    }
+  ],
+  "test": "test/55056-incorrect-calculation-of-user-shares-in-startunwinding-spear_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob credit",
+    "label": "Reverts with bob credit: the 1000e6 unwind is credited 1000e6, not 2000e6, and the run rolls back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 69,
+    "title": "Fix: the receipt credit uses `_shares`",
+    "text": "userReceiptToken is (_shares * totalReceiptTokens) / totalShares. _shares is 1000e6 and both totals are 3000e6, so the credit is 1000e6. The gateway's extra 1000e6, Alice's shares, is not in the numerator."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "Bucket is funded with 3000 iUSD for 3000 shares",
+      "text": "run() mints 1000e6 shares to Alice, Bob, and Carol and 3000e6 receipt tokens to the controller, then fund() stores totalReceiptTokens = 3000e6."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 102,
+      "title": "Alice's 1000 shares land on the gateway",
+      "text": "gift() transfers Alice's 1000e6 liUSD to the gateway. That balance is not an unwind."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 108,
+      "title": "Bob unwinds his own 1000 shares",
+      "text": "unwind() approves the gateway for Bob's balance and calls startUnwinding with 1000e6. The gateway pulls those shares and forwards _shares = 1000e6."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: the credit is 1000e6 from `_shares`",
+      "text": "The numerator is the argument, 1000e6, not share.balanceOf(gateway), which is 2000e6. 1000e6 * 3000e6 / 3000e6 = 1000e6."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Bob is credited 1000 iUSD",
+      "text": "transferFrom and burn move 1000e6 shares. The receipt transfer and credit[recipient] use the same 1000e6, and totalReceiptTokens falls to 2000e6."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The run still requires a 2000 credit",
+      "text": "require(credit == 2000e6, \"bob credit\") fails. The revert rolls the run back: Bob holds 0 iUSD, no shares stay minted, and the bucket is unfunded."
+    }
+  ]
+}

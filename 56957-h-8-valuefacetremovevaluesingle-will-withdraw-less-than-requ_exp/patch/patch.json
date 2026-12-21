@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the full remove from the closure so the vault withdraw covers the tax",
+  "summary": "`Closure.removeValueSingle` now returns the untaxed `grossAmount`, matching Burve commit ca58c88. `ValueFacet` withdraws that full amount and pays the caller `removedBalance - realTax`, so a 1000e18 remove releases 1000e18 from the vault, pays 990e18, and leaves 10e18 backing the booked tax.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc",
+    "note": "Sherlock issue 406 recommended adding realTax to the vault withdraw. Burve instead stopped deducting tax inside Closure.removeValueSingle (`removedAmount += untaxedRemove`) in commit ca58c88, so the facet's existing withdraw of removedNominal already pulls the tax. The same commit also fixes realTax to use realRemoved (finding 56955). This PoC already models a non-zero realTax, so the patch applies the Closure accounting change and pays the caller removedBalance - realTax, matching the facet's post-fix `removedBalance = realRemoved - realTax`. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "patched": "patch/src/test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol"
+    }
+  ],
+  "test": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault released != removedBalance",
+    "label": "Reverts with vault released != removedBalance: the vault releases 1000e18, the PoC still expects the buggy 990e18, and the 10e18 unbacked-tax shortfall is never minted"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+    "line": 75,
+    "title": "Fix: the vault withdraws the full 1000e18 remove",
+    "text": "Closure now returns removedBalance = 1000e18, so vertex.withdraw(removedBalance) pulls the gross amount, covering both the 990e18 payout and the 10e18 tax."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 112,
+      "title": "Same run: the vault is funded with 1000e18",
+      "text": "run() starts as before. The vertex vault is minted 1000e18 of the LP token, then removeValueSingle is asked to take 1000e18 of value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 114,
+      "title": "removeValueSingle is called",
+      "text": "The exploit calls the facet with gross 1000e18, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 72,
+      "title": "The closure returns the full remove",
+      "text": "The facet asks Closure.removeValueSingle for the 1000e18 gross. The patched closure returns 1000e18 and reports the 10e18 tax separately."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 75,
+      "title": "Fix: the vault releases 1000e18",
+      "text": "vertex.withdraw(removedBalance) pulls 1000e18. The vault is no longer 10e18 short of what the payout plus the booked tax need."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 79,
+      "title": "The caller is paid 990e18",
+      "text": "The facet transfers removedBalance - realTax = 990e18 and keeps 10e18 to back the booked earnings."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 118,
+      "title": "vaultReleased is 1000e18",
+      "text": "The exploit reads vertex.totalReleased() as 1000e18. On the vulnerable code this was 990e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
+      "line": 124,
+      "title": "The shortfall check reverts",
+      "text": "The PoC requires vaultReleased == 990e18. The vault released 1000e18, so require reverts with vault released != removedBalance and the 10e18 unbacked-tax mint never happens."
+    }
+  ]
+}

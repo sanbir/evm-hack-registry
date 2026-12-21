@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check burn against the accounting-based available balance",
+  "summary": "`burn` now calls `_verifyBalance`, which requires `availableBalance()` (`totalSupplies - totalBorrows`) to cover `amountOut`, as CAP shipped in PR #96. A donation that only raises `physicalBalance` can no longer fund a burn that would drop `totalSupplies` below `totalBorrows`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/96",
+    "note": "Trail of Bits (TOB-CAP-5) recommended validating burn against the accounting-based available balance. CAP shipped that in PR #96 (commit ff797cb): VaultLogic.burn calls _verifyBalance, which reads availableBalance (totalSupplies - totalBorrows) and reverts InsufficientReserves when the amount is larger. The patch applies that check to this PoC's reduced burn. The reduced model has one asset and no fee, so _verifyBalance takes only the amount; InsufficientReserves is a require string to match the rest of the file. The later Sherlock fee-inclusive check is out of scope here. VaultLogic is CREATE'd by Exploit and has no Playground source view, so locators sit on Exploit.run lines in the synthetic file."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61528-inconsistent-balance-tracking-vault-dos.sol",
+      "patched": "patch/src/test/61528-inconsistent-balance-tracking-vault-dos.sol"
+    }
+  ],
+  "test": "test/61528-inconsistent-balance-tracking-vault-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientReserves",
+    "label": "Reverts with InsufficientReserves: burn(15) is refused, totalSupplies stays 100 and maxBorrowable(10) still returns 10"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 55,
+    "title": "Fix: burn(15) reverts against availableBalance 10",
+    "text": "run() still calls vault.burn(15) after seed(100, 90) and donate(5). physicalBalance is 105, but availableBalance is 10, so _verifyBalance reverts InsufficientReserves. The call never decrements totalSupplies, and the whole run is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: seed supply 100 and borrows 90",
+      "text": "run() starts as before. totalSupplies is 100, totalBorrows is 90, so availableBalance is 10."
+    },
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Donate 5 untracked physical tokens",
+      "text": "physicalBalance becomes 105. totalSupplies stays 100, so availableBalance is still 10."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "burn(15) is called as before",
+      "text": "The same burn(15) goes out. On the original code this dropped totalSupplies from 100 to 85."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Fix: the burn reverts InsufficientReserves",
+      "text": "The patched burn requires availableBalance >= 15. It is 10, so the call reverts. totalSupplies stays 100, totalBorrows stays 90, and maxBorrowable(10) still returns 10."
+    }
+  ]
+}

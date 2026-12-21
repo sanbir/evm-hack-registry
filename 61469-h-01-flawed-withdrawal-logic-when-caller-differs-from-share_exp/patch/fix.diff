@@ -1,0 +1,20 @@
+--- a/test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol
++++ b/test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol
+@@ -234,6 +234,17 @@
+         RedeemRequest memory r = _v1.redeemRequests[user];
+         return (r.shares, r.assets);
+     }
++
++    /// @notice Protocol fix (Blueberry PR #23): only the share owner may withdraw or redeem.
++    ///         previewWithdraw/previewRedeem still key redeemRequests by msg.sender; with
++    ///         caller == owner that is the share owner, so conversion uses the owner's snapshot.
++    function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares)
++        internal
++        override
++    {
++        require(caller == owner, "OnlyOwnerCanWithdraw");
++        super._withdraw(caller, receiver, owner, assets, shares);
++    }
+ }
+ 
+ /// @dev Faithful actor double so the honest depositor and the victim `owner` are

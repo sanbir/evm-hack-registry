@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate afterSwap on the Bunni hook that actually calls it",
+  "summary": "`ValkyrieHooklet.afterSwap` now uses `onlyHook`, which requires `msg.sender == bunniHook`. The pool in this reduction is that caller, so the swap completes and pays 1000 OUT. `bunniHub` stays stored; `ValkyrieHookletFixed` is unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/333f26bcdad465cae4f7fbdeee8ebfca2ce43659",
+    "note": "Cyfrin recommended applying onlyBunniHook to afterSwap and beforeSwap. Paladin shipped onlyHook in commit 333f26b; Cyfrin verified that afterSwap now checks the Bunni hook. The Valkyrie repository is not publicly reachable, so the shipped change is taken from those retest notes. This reduction's hooklet is created before the pool, so the patched copy stores bunniHook, adds setBunniHook, and the Exploit constructor binds the pool after deploying it. ValkyrieHookletFixed is left unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "patched": "patch/src/test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol"
+    }
+  ],
+  "test": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "swap should revert",
+    "label": "Reverts with swap should revert: afterSwap accepts the pool, the swap pays 1000 OUT, and the run's check that the swap failed is rolled back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+    "line": 69,
+    "title": "Fix: afterSwap accepts the pool as the Bunni hook",
+    "text": "onlyHook requires msg.sender == bunniHook. The Exploit constructor bound bunniHook to this pool, so the pool's afterSwap call passes and the swap can pay 1000 OUT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 142,
+      "title": "Same run: mint 1000 IN for the swap",
+      "text": "run() starts as before. N = 1000 IN is what the user wants to swap."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 146,
+      "title": "Fund the pool with 1000 OUT",
+      "text": "The pool holds the output a successful swap would send back."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 147,
+      "title": "Swap 1000 IN",
+      "text": "The pool pulls the input and then calls the hooklet's afterSwap."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 112,
+      "title": "The pool calls afterSwap",
+      "text": "msg.sender inside the hooklet is this pool. The constructor bound bunniHook to this pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 69,
+      "title": "Fix: the hook check accepts the pool",
+      "text": "require(msg.sender == bunniHook) passes. afterSwap returns its selector and the pool continues."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 118,
+      "title": "The pool pays 1000 OUT",
+      "text": "The swap succeeds. 1000 OUT moves from the pool to the user."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol",
+      "line": 148,
+      "title": "The run reverts because the swap succeeded",
+      "text": "ok is true, so require(!ok, \"swap should revert\") fails. The run is rolled back: the user is not left holding 1000 IN with 0 OUT."
+    }
+  ]
+}

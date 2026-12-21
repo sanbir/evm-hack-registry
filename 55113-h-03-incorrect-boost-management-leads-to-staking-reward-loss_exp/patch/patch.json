@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Queue the boost drop before Staker calls dropBoost",
+  "summary": "`_redeemRewards` and `setValidator` call `rewardCache.queueDropBoost` immediately before `rewardCache.dropBoost`. BGT returns false from `dropBoost` when `dropBoostQueue` is empty; with the amount queued first the drop succeeds and the owed reward is freed. Storage layout and the external interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md",
+    "note": "Pashov Audit Group H-03 says to call rewardCache.queueDropBoost before dropBoost in Staker._redeemRewards and Staker.setValidator. No public Roots fix commit was found. The patch applies that recommendation at both call sites. This reproduction's dropBoostDelay is 0, so a same-transaction queue and drop passes BGT's time check. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "patched": "patch/src/test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol"
+    }
+  ],
+  "test": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user unexpectedly received reward",
+    "label": "Reverts with user unexpectedly received reward: the user is paid the 1000e18, so the run's check that they received nothing rolls back and the sink holds 0 LOSS"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+    "line": 245,
+    "title": "Fix: the redemption queues the drop before calling dropBoost",
+    "text": "_redeemRewards calls rewardCache.queueDropBoost(validator, toFulfill) before dropBoost. The queue entry is 1000e18, so BGT.dropBoost no longer returns false for an empty queue. The 1000e18 of reward is freed to the user."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 313,
+      "title": "Same run: 1000e18 is boosted",
+      "text": "run() starts as before. The reward cache boosts the validator with 1000e18, and that reward sits in the BGT cache."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 320,
+      "title": "The user requests the full reward",
+      "text": "requestRedeem records a pending redemption of 1000e18 for the user."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 325,
+      "title": "Redeem calls into the Staker",
+      "text": "redeemRewards(USER) enters _redeemRewards with toFulfill equal to 1000e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 245,
+      "title": "Fix: the drop is queued first",
+      "text": "queueDropBoost writes 1000e18 into dropBoostQueue for this validator. dropBoostDelay is 0, so the following drop is allowed in this same call."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 246,
+      "title": "dropBoost now frees the reward",
+      "text": "dropBoost sees a non-zero queued balance and returns true. The boost is removed and the 1000e18 moves out of the BGT cache to the Staker."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 252,
+      "title": "The user is paid 1000e18",
+      "text": "The Staker's reward balance is 1000e18, so it transfers that amount to the user. Nothing remains stuck in the cache."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55113-h-03-incorrect-boost-management-leads-to-staking-reward-loss.sol",
+      "line": 340,
+      "title": "The run required the user to receive nothing",
+      "text": "require(userReceived == 0) fails: the user was paid 1000e18. The revert rolls the run back, so the sink holds 0 LOSS."
+    }
+  ]
+}

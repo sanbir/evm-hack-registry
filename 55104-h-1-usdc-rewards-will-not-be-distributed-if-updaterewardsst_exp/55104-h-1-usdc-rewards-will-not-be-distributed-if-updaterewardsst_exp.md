@@ -69,6 +69,70 @@ sequenceDiagram
   `rewardPerToken == 0`, `earned(victim) == 0`, `pendingRewards == 1_209_600_000`, victim claims **0 USDC**, and all `1,209.6 USDC` stays in the contract.
 - **Control (`testInfrequentUpdateDistributesRewards`)** — identical setup but updated only **once** at week end → victim earns and claims **1,209 USDC**. This isolates the cause: the loss is due to the frequent updates, not an absent/unfunded reward.
 
+## Fix
+
+**Scale sub-18-decimal reward accrual and unscale it on claim.** `rewardPerToken` multiplies the elapsed accrual by `10^(18 - decimals)`, and `claim` divides that factor back out before the transfer. `tokenDecimals` is appended after `pendingRewards`, so existing slots stay put (`rewardState` remains slot 3). A public `getScalingFactor` and two errors are added.
+
+```diff
++	mapping(address => uint8) public tokenDecimals;
+
++	function getScalingFactor(address token) public view returns (uint256) {
++		uint8 decimals = tokenDecimals[token];
++		if (decimals == 0 || decimals >= STANDARD_DECIMALS) return 1;
++		return 10 ** (STANDARD_DECIMALS - decimals);
++	}
+
+ 	function rewardPerToken(address _rewardsToken) public view returns (uint256) {
+ 		if (totalSupply == 0) {
+ 			return rewardState[_rewardsToken].perTokenStored;
+ 		}
++		uint256 scalingFactor = getScalingFactor(_rewardsToken);
+ 		return
+ 			rewardState[_rewardsToken].perTokenStored +
+-			(((lastTimeRewardApplicable(_rewardsToken) - rewardState[_rewardsToken].lastUpdated) * rewardState[_rewardsToken].rate * 1e18) /
++			(((lastTimeRewardApplicable(_rewardsToken) - rewardState[_rewardsToken].lastUpdated) * rewardState[_rewardsToken].rate * 1e18 * scalingFactor) /
+ 				totalSupply);
+ 	}
+```
+
+```diff
+ 			rewardState[token].duration = DEFAULT_REWARDS_DURATION;
++			try IERC20Metadata(token).decimals() returns (uint8 decimals) {
++				if (decimals == 0) revert InvalidTokenDecimals(token, decimals);
++				tokenDecimals[token] = decimals;
++			} catch {
++				revert FailedToReadDecimals(token);
++			}
+```
+
+```diff
+ 			if (reward > 0) {
++				uint256 scalingFactor = getScalingFactor(token);
++				if (scalingFactor > 1) reward = reward / scalingFactor;
+ 				rewards[user][token] = 0;
+ 				pendingRewards[token] -= reward;
+```
+
+**Why it stops the exploit.** After 498 seconds at rate 2000, `rewardPerToken` returns `996_000_000_000` instead of 0. `Exploit.run()` requires 0, so it reverts with `increment should truncate to 0` and the 1-wei deposit rolls back. The staker then claims `996_000` USDC-wei for that window. The same 498-second cadence across the funded week pays `1_209_599_999` of the `1_209_600_000` USDC-wei, with 1 wei left from rounding.
+
+**Provenance.** This is the fix Symmio shipped in [SYMM-IO/token#6](https://github.com/SYMM-IO/token/pull/6) (merge `8dc5780`). `configureRewardToken` stores `decimals()`, `rewardPerToken` scales by `10^(18 - decimals)`, and `_claimRewardsFor` divides before the transfer. Commit `00acc00` subtracts that unscaled amount from `pendingRewards`. The new mapping is appended after `pendingRewards` rather than inserted after `isRewardToken`, so the playground seed of `rewardState[usdc].lastUpdated` (slot 3) still lands. NatSpec from the pull request is omitted.
+
+**Verified with Foundry.** Patched source: [patch/src/test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol](patch/src/test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol). Tests: [test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst_patch.sol](test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst_patch.sol).
+
+```bash
+cd 55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testFrequentUpdatesRoundSixDecimalRewardsToZero` (control, original code) | PASS: `rewardPerToken` stays 0 and the staker claims 0 of `1_209_600_000` |
+| `testInfrequentUpdateDistributesRewards` (control, original code) | PASS: one update at week end pays `1_209_000_000` |
+| `test_patched_exploitBlocked` (same `Exploit.run()`, patched code) | PASS: reverts with `increment should truncate to 0`; the staker then claims `996_000` |
+| `test_patched_frequentUpdatesStillDistribute` (functionality) | PASS: a week of 498s deposits pays `1_209_599_999`, 1 wei remains |
+| `test_patched_eighteenDecimalRewardStillClaims` (functionality) | PASS: scale is 1, and 1 second at 1 token/sec pays `1e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `rewardPerToken` line that multiplies by `1e12`, where the 498s increment is `996_000_000_000`.
+
 ## Reproduce
 
 ```bash

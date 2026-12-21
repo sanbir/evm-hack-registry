@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct pending redeem requests from supply and escrow",
+  "summary": "`requestRedeem` now records the requested shares as well as the assets, `totalSupply()` subtracts those pending shares, and `_totalEscrowValue` subtracts the pending assets. A later depositor or redeemer is priced on what is left, so outstanding claims cannot exceed escrow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/da4e350d30bf64e4bfd4ace2d17b32c6c2bd9a8e",
+    "note": "Pashov H-01 recommended subtracting requested amounts from tvl() and totalSupply() at request time. Blueberry shipped that accounting in commit da4e350 (PR #18, h1-accounting-update): requestSum tracks pending assets and shares, totalSupply() returns super.totalSupply() - requestSum.shares, and _totalEscrowValue returns assets - requestSum.assets. This PoC keeps totalRedeemRequests as the pending-asset counter and adds totalRedeemShares; finalizeRedeem releases a claim from those totals before paying so reserved assets remain withdrawable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "patched": "patch/src/test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol"
+    }
+  ],
+  "test": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault not over-promised",
+    "label": "Reverts with vault not over-promised: claims equal the 900,000 escrow, the sink stays empty"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+    "line": 198,
+    "occurrence": 7,
+    "title": "Fix: the late request is priced on the remaining totals",
+    "text": "After the whale reserved 900,000 and the vault lost 100,000, tvl is 0 and totalSupply is 100,000. The late redeemer's 100,000 shares lock a 0 claim instead of 90,000."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "line": 113,
+      "title": "Deposits still mint vault shares",
+      "text": "run() starts as before. Both users deposit at price 1, so escrow and supply both reach 1,000,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "line": 202,
+      "title": "Whale request records pending shares",
+      "text": "The whale's requestRedeem still locks a 900,000 claim at price 1. The new line also records the 900,000 shares as pending, so later pricing no longer counts them."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "line": 231,
+      "title": "The vault still loses 100,000",
+      "text": "simulateLoss moves 100,000 out of escrow. The remaining 900,000 is exactly the whale's reserved claim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "line": 198,
+      "occurrence": 7,
+      "title": "Fix: late request priced at remaining tvl 0",
+      "text": "late.requestAll() prices 100,000 shares against tvl 0 and supply 100,000, so the claim is 0 rather than 90,000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61454-h-01-unapproved-requests-are-not-deducted-from-total-assets.sol",
+      "line": 337,
+      "title": "Claims no longer exceed escrow",
+      "text": "totalRedeemRequests is 900,000 and the vault still holds 900,000. require(totalClaims > escrowBackingClaims) reverts with vault not over-promised, and the sink is never written."
+    }
+  ]
+}

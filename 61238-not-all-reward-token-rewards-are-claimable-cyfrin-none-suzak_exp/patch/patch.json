@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Key the staker claim cursor by reward token",
+  "summary": "`lastEpochClaimedStaker` is now `mapping(staker => mapping(rewardToken => epoch))`. Claiming token A advances only token A's cursor, so the same staker can still claim 1,000 of token B for epoch 1.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/43e09e66272b72b89e329403b10b0160938ad3b0",
+    "note": "Suzaku shipped commit 43e09e6: lastEpochClaimedStaker, lastEpochClaimedCurator, lastEpochClaimedOperator, and lastEpochClaimedProtocol are keyed by user and reward token, and each claim reads and writes only that token's cursor. This PoC models only the staker path. The patch applies that nested mapping to lastEpochClaimedStaker and updates claimRewards to read and write [msg.sender][rewardsToken]. The protocol commit also added ReentrancyGuard and moved the cursor write before the transfer; those changes are outside this finding and are not applied. The public getter now takes (staker, token), so the patched Exploit reads lastEpochClaimedStaker(staker, tokenA) on the same line. RewardsFixed in the original file is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "patched": "patch/src/test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol"
+    }
+  ],
+  "test": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token B was still claimable",
+    "label": "Reverts with token B was still claimable: the second claim pays 1,000 of token B, so the exploit's stuck-B check fails and the run rolls back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+    "line": 63,
+    "occurrence": 8,
+    "title": "Fix: token B reads its own claim cursor",
+    "text": "The second claimRewards call loads lastEpochClaimedStaker[staker][tokenB]. Claiming token A left that cursor at 0, so lastClaimed is 0 rather than 1 and the already-claimed check does not fire."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 138,
+      "title": "Same setup: epoch counter is 2",
+      "text": "run() still sets the epoch counter to 2 and funds epoch 1 with 100 of token A and 1,000 of token B."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 144,
+      "title": "Staker claims token A",
+      "text": "claimRewards is called for token A. Token B has not been claimed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 77,
+      "occurrence": 1,
+      "title": "Fix: only token A's cursor advances",
+      "text": "lastEpochClaimedStaker[staker][tokenA] is set to 1. Token B's cursor stays 0. 100 of token A is paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 150,
+      "title": "The staker claims token B",
+      "text": "The second call is the same epoch and the same staker, for token B."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 63,
+      "occurrence": 8,
+      "title": "Fix: token B's cursor is still 0",
+      "text": "lastClaimed for token B is 0, so the claim continues and pays 1,000 of token B."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 78,
+      "occurrence": 10,
+      "title": "1,000 of token B is paid",
+      "text": "The transfer sends the token B total to the staker. Token B was still claimable after token A."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol",
+      "line": 150,
+      "occurrence": 9,
+      "title": "The stuck-B check reverts",
+      "text": "The token B claim succeeded, so the exploit's require that token B stay blocked reverts with \"token B was still claimable\" and the run rolls back."
+    }
+  ]
+}

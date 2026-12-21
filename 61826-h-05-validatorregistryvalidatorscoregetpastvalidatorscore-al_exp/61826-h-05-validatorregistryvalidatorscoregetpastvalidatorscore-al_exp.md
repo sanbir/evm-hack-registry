@@ -70,6 +70,55 @@ Initialize base score to zero. If a score needs to be normalized across epochs, 
 _baseValidatorScore[validator][virtualId] = 0;
 ```
 
+## Fix
+
+**Initialize a new validator's base score to zero.** `_initValidatorScore` now writes
+`_baseValidatorScore` as `0` instead of `_getMaxScore(virtualId)`. Storage layout and the
+`addValidator` / `validatorScore` interface are unchanged. This is the Code4rena H-05
+recommendation ([report](https://code4rena.com/reports/2025-04-virtuals-protocol)):
+base `validatorScore` on actual engagement, for example by initializing the score to 0.
+
+```diff
+     function _getMaxScore(uint256 virtualId) internal view returns(uint256) { return totalProposals[virtualId]; }
+-    function _initValidatorScore(uint256 virtualId,address validator) internal { _baseValidatorScore[validator][virtualId] = _getMaxScore(virtualId); // @> VULN: new validators inherit every historical proposal as engagement
++    function _initValidatorScore(uint256 virtualId,address validator) internal { _baseValidatorScore[validator][virtualId] = 0; // FIX: base score starts at zero; only actual votes count
+         // FIX: initialize the base score to zero and account only for actual votes.
+     }
+```
+
+**Why it stops the exploit.** After two proposals and one incumbent vote, `run()` still
+registers the new validator. The patched initializer stores base score 0, so
+`validatorScore` returns 0 rather than 2. `distributor.pay` would mint
+`(100 * 0) / 2 = 0`, then `run()` hits
+`require(activeScore==1 && freeRiderScore==2,"score mismatch")` and reverts. The new
+validator keeps 0 reward units. An honest validator who records a vote still scores 1
+and is paid 50 of the 100-unit reward.
+
+**Provenance.** Code4rena finding H-05 recommended initializing the base score to 0 and
+counting only engagement after registration. The contest
+`ValidatorRegistry._initValidatorScore` and the later
+`Virtual-Protocol/protocol-contracts` copy still assign `_getMaxScore(virtualId)`, so
+this patch follows the audit recommendation rather than a shipped protocol commit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol](patch/src/test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol);
+[test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al_patch.sol](test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_newValidatorGetsFullRewardWithoutVoting` (control, original code) | PASS: active score 1, new validator score 2, new validator paid 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `score mismatch`; new validator score 0, reward 0 |
+| `test_patched_votesAndRewardsStillWork` (functionality) | PASS: late validator starts at 0; one recorded vote raises the score to 1 and pays 50 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on `_initValidatorScore` writing
+base score 0.
+
 ## How to reproduce
 
 ```bash

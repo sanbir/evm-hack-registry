@@ -108,6 +108,56 @@ IOracleTrigger(oracleTriggerAddress).dispatch{value: msg.value}(_origin, sender,
 and add a mechanism to ensure the relayer supplies the required fee to
 `Mailbox.process()` in the first place.
 
+## Fix
+
+**Forward `msg.value` from `handle()` into `OracleTrigger.dispatch()`.** The audited
+`handle()` call gains `{value: msg.value}`. That is the only change: storage layout,
+the external interface, and the rest of `handle()` stay as they were.
+
+```diff
+         emit ReceivedCall(sender, key);
+ 
+-        IOracleTrigger(oracleTriggerAddress).dispatch(_origin, sender, key);
++        IOracleTrigger(oracleTriggerAddress).dispatch{value: msg.value}(_origin, sender, key);
+     }
+```
+
+**Why it stops the exploit.** `run()` still delivers a funded request: `Mailbox.process{value: 1e15}`
+forwards the fee into `handle()`. The patched call passes that 1e15 wei into
+`OracleTrigger.dispatch()`, so `MailboxDouble.dispatch` sees `msg.value >= protocolFee`
+and the reply is accepted. The exploit's `try` success branch then reverts with
+`expected DoS: audited callback should revert`, and the whole run is rolled back
+(`dispatchCount` returns to 0). Re-running the same funded `deliver()` after the
+revert dispatches exactly one reply.
+
+**Provenance.** MixBytes recommended this one-line change and recorded the finding as
+fixed in [Spectra-interoperability commit `4699c617`](https://github.com/mixbytes/audits_public/blob/master/DIA/Multi%20Scope/README.md#3-issue-with-fee-payment-during-interchain-callback).
+DIA's published [`OracleRequestRecipient.handle()`](https://www.diadata.org/docs/guides/general-guides/smart-contracts/OracleRequestRecipient.sol)
+uses `dispatch{ value: msg.value }`. The GitHub repository currently returns 404, so
+the named commit could not be re-fetched. The Remediation section above cites commit
+`0c4418c`; that hash could not be verified either. The patch applies the recommended
+and published one-line forward to the inlined audited `handle()`; the existing
+`FixedOracleRequestRecipient` negative control is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol](patch/src/test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol);
+[test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n_patch.sol](test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buggyHandle_permanentlyDoSsCallback` (control, original code) | PASS: 3 funded deliveries revert; `dispatchCount` stays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expected DoS: audited callback should revert`; after the revert a funded `deliver()` dispatches 1 reply |
+| `test_patched_fundedCallbackDispatchesReply` (functionality) | PASS: a funded callback dispatches 1 reply; an underpaid delivery still reverts `Insufficient fee paid` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. **Go to the fix** lands on `handle()` line 1866, where
+`dispatch{value: msg.value}` forwards the 1e15 wei fee.
+
 ## How to reproduce
 
 ```bash

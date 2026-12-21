@@ -1,0 +1,13 @@
+--- a/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol
++++ b/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-burve.sol
+@@ -63,8 +63,8 @@
+         token_;
+         (uint256 removedNominal, uint256 nominalTax) = closure.removeValueSingle(value, bgtValue, _closureId);
+         uint256 realRemoved = removedNominal;
+-        // @> VULN: removedBalance is still 0 here, so realTax is always 0
+-        uint256 realTax = FullMath.mulDiv(removedBalance, nominalTax, removedNominal);
++        // FIX: prorate the fee from realRemoved, which is already assigned
++        uint256 realTax = FullMath.mulDiv(realRemoved, nominalTax, removedNominal);
+         realTaxCharged = realTax;
+         closure.addEarnings(_closureId, realTax);
+         removedBalance = realRemoved - realTax;

@@ -1,0 +1,14 @@
+--- a/test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol
++++ b/test/61952-h-02-reward-rates-can-be-reset-to-0-and-future-rewards-can-b.sol
+@@ -303,6 +303,11 @@
+         PeriodState storage ps = periodState[_period];
+         IVoter.Emissions storage es = ps.gaugeEmissions[_gauge];
+ 
++        // FIX: a gauge with no votes for this period has nothing to distribute.
++        // Returning here skips notifyRewardAmount(0), which would reset the
++        // Algebra eternal-farming reward rate, and skips the Algebra fee claim.
++        if (ps.gaugeTotalVotes[_gauge] == 0) return;
++
+         uint256 emissions = (ps.totalEmissions * ps.gaugeTotalVotes[_gauge]) / // @> VULN: a valid past `_period` in which this gauge had no votes gives gaugeTotalVotes==0 -> emissions==0 with NO early return; the 0 is forwarded to notifyRewardAmount(0), resetting the gauge's eternal-farming reward rate to 0
+             ps.globalTotalVotes;
+         address _pool = gaugeToPool[_gauge];

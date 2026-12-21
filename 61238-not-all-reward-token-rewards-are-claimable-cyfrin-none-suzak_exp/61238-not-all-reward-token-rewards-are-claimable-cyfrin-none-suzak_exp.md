@@ -110,3 +110,50 @@ Key `lastEpochClaimedStaker`, `lastEpochClaimedCurator`, and `lastEpochClaimedOp
 
 - `vuln/logic/reward-calculation`
 - `vuln/logic/missing-check`
+
+## Fix
+
+**Key the staker claim cursor by reward token.** `lastEpochClaimedStaker` is now a nested mapping from staker to reward token to epoch. `claimRewards` reads and writes only the cursor for the token being claimed. The rest of the claim loop, the error types, and `RewardsFixed` stay the same. The public getter now takes `(staker, rewardsToken)`.
+
+This is the fix Suzaku shipped ([commit 43e09e6](https://github.com/suzaku-network/suzaku-core/pull/155/commits/43e09e66272b72b89e329403b10b0160938ad3b0)).
+
+```diff
+     Middleware public middleware;
+-    mapping(address => uint48) public lastEpochClaimedStaker;
++    mapping(address => mapping(address => uint48)) public lastEpochClaimedStaker;
+     mapping(address => mapping(uint48 => mapping(address => uint256))) public rewardsOf;
+...
+     function claimRewards(address rewardsToken, address recipient) external {
+         uint48 currentEpoch = middleware.getCurrentEpoch();
+-        uint48 lastClaimed = lastEpochClaimedStaker[msg.sender];
++        uint48 lastClaimed = lastEpochClaimedStaker[msg.sender][rewardsToken];
+         if (lastClaimed >= currentEpoch - 1) {
+             revert AlreadyClaimedForLatestEpoch(msg.sender, lastClaimed);
+         }
+...
+         if (totalRewards == 0) revert NoRewardsToClaim(msg.sender);
+         // FIX: key lastEpochClaimedStaker by rewardsToken as well as the staker
+-        // @> VULN: one cursor covers every reward token, so claiming A marks B claimed
+-        lastEpochClaimedStaker[msg.sender] = currentEpoch - 1;
++        // Claiming A advances only token A's cursor; token B stays claimable
++        lastEpochClaimedStaker[msg.sender][rewardsToken] = currentEpoch - 1;
+         Token(rewardsToken).transfer(recipient, totalRewards);
+```
+
+**Why it stops the exploit.** The staker still claims 100 of token A for epoch 1. That claim writes `lastEpochClaimedStaker[staker][tokenA] = 1` and leaves token B's cursor at 0. The second `claimRewards` for token B reads that 0, pays 1,000 of token B, and the rewards contract's token B balance goes to 0. The exploit then hits `require(tokenBBlocked, "token B was still claimable")` and reverts, so the run rolls back. On the original code the same second claim reverted `AlreadyClaimedForLatestEpoch` and 1,000 of token B stayed in the contract.
+
+**Provenance.** Cyfrin recommended keying `lastEpochClaimedStaker`, `lastEpochClaimedCurator`, and `lastEpochClaimedOperator` by user and reward token. Suzaku shipped that mapping shape in commit 43e09e6, and also keyed `lastEpochClaimedProtocol`. This PoC models only the staker path, so the patch applies the nested mapping to `lastEpochClaimedStaker` and the matching read and write in `claimRewards`. The same commit added `ReentrancyGuard` and moved the cursor write before the transfer; those changes address a different issue and are left out. The nested mapping changes the public getter, so the patched copy of `Exploit` reads `lastEpochClaimedStaker(staker, tokenA)` on the same line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol](patch/src/test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol); [test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak_patch.sol](test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_token_b_stays_stuck` (control, original code) | PASS: token A pays 100, token B claim is rejected, 1,000 of token B stays in Rewards |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `token B was still claimable`; Rewards holds 0 of token B |
+| `test_patched_claimsBothRewardTokens` (honest claims) | PASS: token A pays 100, token B pays 1,000, both cursors are 1, a second claim of either token reverts `AlreadyClaimedForLatestEpoch` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `Rewards`. "Go to the fix" stops on the second `claimRewards`, where token B reads its own cursor and finds 0.

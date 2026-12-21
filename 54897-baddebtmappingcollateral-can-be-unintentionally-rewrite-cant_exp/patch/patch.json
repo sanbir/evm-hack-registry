@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add each shortfall to badDebtMapping[collateral]",
+  "summary": "`redeemFromMarket` now adds `ftReserve - totalRedeem` to `badDebtMapping[collateral]`. The second shortfall of 10 is added to the recorded 900, so the mapping is 910. The run's check that the second write replaced 900 with 10 reverts, and `dealBadDebt` is not reached.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-structure/termmax-contract/blob/88a88597948ca1aca216986ec73de5e37a57de7b/contracts/v1/vault/OrderManager.sol#L289",
+    "note": "Cantina finding 3.1.4 (Term Structure / TermMax, February 2025) recommends changing the assignment to +=. Term Structure addressed the competition findings in PR 4 and PR 5; Cantina verified those fixes (7–14 March 2025). The PRs are not public. The published OrderManager._redeemFromMarket already uses `_badDebtMapping[collateral] += ftReserve - totalRedeem` (termmax-contract commit da560796, file added 2025-05-27, still the line on main at 88a88597). The same += is in OrderManagerV1Plus and OrderManagerV2. This patch applies that operator to the reduction. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol",
+      "patched": "patch/src/test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant.sol"
+    }
+  ],
+  "test": "test/54897-baddebtmappingcollateral-can-be-unintentionally-rewrite-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overwritten",
+    "label": "Reverts with overwritten: the second shortfall is added, so recorded bad debt is 910 rather than 10, and the 910 collateral is not swept"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 57,
+    "occurrence": 8,
+    "title": "Fix: the second shortfall is added",
+    "text": "badDebtMapping[coll] += ftReserve - totalRedeem. The slot already holds 900 from the first redeem. This store writes 900 + 10, so the recorded debt is 910. The first shortfall stays in the denominator."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same run: 910 collateral is minted into the vault",
+      "text": "run() starts as before. 910 collateral is minted to the vault for both shortfalls."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "First redeem, shortfall 900",
+      "text": "redeemFromMarket(1000 ether, 100 ether). The difference is 900."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "occurrence": 4,
+      "title": "The first shortfall is stored as 900",
+      "text": "+= on a zero slot stores 900. The following require that the mapping equals 900 ether passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Second redeem, shortfall 10",
+      "text": "redeemFromMarket(100 ether, 90 ether). The difference is 10, on the same collateral."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "occurrence": 8,
+      "title": "Fix: 10 is added to the 900",
+      "text": "The slot holds 900. This store adds 10 and writes 910. The first shortfall is not replaced."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "The run required the replaced value 10",
+      "text": "require(badDebtMapping == 10 ether, \"overwritten\") fails: the mapping is 910. The revert rolls back the mint and both writes. dealBadDebt is not called, swept stays 0, and the vault's collateral balance stays 0."
+    }
+  ]
+}

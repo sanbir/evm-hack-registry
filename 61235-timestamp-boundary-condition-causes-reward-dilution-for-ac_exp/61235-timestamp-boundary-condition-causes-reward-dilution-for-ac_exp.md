@@ -56,6 +56,37 @@ Expected: both tests PASS — the exploit test disables an operator at the epoch
 
 Use a strict `disabledTime > timestamp` so an operator disabled at the boundary is excluded from that epoch.
 
+## Fix
+
+**Treat an operator disabled at the epoch timestamp as inactive.** `_wasActiveAt` now requires `disabledTime > timestamp`. Storage layout and the external interface stay the same. `AvalancheL1MiddlewareFixed` in the PoC file is unchanged.
+
+This is the comparison Suzaku shipped ([commit 9bbbcfc](https://github.com/suzaku-network/suzaku-core/pull/155/commits/9bbbcfce7bedd1dd4e60fdf55bb5f13ba8ab4847)). The same commit also changes `MiddlewareVaultManager._wasActiveAt`; this PoC models only `AvalancheL1Middleware._wasActiveAt`.
+
+```diff
+     function _wasActiveAt(uint48 enabledTime, uint48 disabledTime, uint48 timestamp) private pure returns (bool) {
+-        return enabledTime != 0 && enabledTime <= timestamp && (disabledTime == 0 || disabledTime >= timestamp); // @> `>=` counts an operator disabled exactly at `timestamp` as still active
++        return enabledTime != 0 && enabledTime <= timestamp && (disabledTime == 0 || disabledTime > timestamp); // FIX: disabled at `timestamp` is not active
+     }
+```
+
+**Why it stops the exploit.** Alice is registered with `disabledTime` equal to the epoch start 1000. On the patched check that timestamp is no longer active, so `calcAndCacheStakes` skips her 100 ETH stake. `totalStake` is 100 ETH, Charlie's reward stays 100 ETH, and the marker mints 0 to the sink. On the original code the same run counted Alice, inflated `totalStake` to 200 ETH, and left Charlie with 50 ETH.
+
+**Provenance.** Cyfrin recommended excluding operators disabled at the exact timestamp. Suzaku shipped that change in commit 9bbbcfc (`disabledTime > timestamp` in both `_wasActiveAt` copies). The patch applies the shipped comparison to this PoC's `AvalancheL1Middleware`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol](patch/src/test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol); [test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac_patch.sol](test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_boundaryRewardDilution` (control, original code) | PASS: `totalStake` 200 ETH; Charlie's reward 50 ETH; marker records 50 ETH diluted |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `totalStake` 100 ETH; Charlie's reward 100 ETH; marker records 0 |
+| `test_patched_activeOperatorsStillCached` (honest operators) | PASS: still-active, later-disabled, and enabled-at-start operators are cached; boundary-disabled, earlier-disabled, and never-enabled operators are excluded |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed middleware. "Go to the fix" stops on `_wasActiveAt` for Alice, where `disabledTime > timestamp` now returns false.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61235-timestamp-boundary-condition-causes-reward-dilution-for-acti.md

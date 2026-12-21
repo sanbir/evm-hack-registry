@@ -1,0 +1,25 @@
+--- a/test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol
++++ b/test/62109-h-4-protocol-fee-multiple-accrual-in-oraclesubmitreports-she.sol
+@@ -47,15 +47,17 @@
+         timestamps[vault] = ts;
+     }
+ 
+-    function calculateFee(address vault, address, uint256, uint256 totalShares)
++    function calculateFee(address vault, address asset, uint256, uint256 totalShares)
+         external
+         view
+         returns (uint256 shares)
+     {
+-        uint256 timestamp = timestamps[vault];
+-        if (timestamp != 0 && block.timestamp > timestamp) {
+-            // protocolFeeD6 * elapsed / (365 days * 1e6)
+-            shares += Math.mulDiv(totalShares, protocolFeeD6 * (block.timestamp - timestamp), 365 days * 1e6);
++        if (asset == baseAsset[vault]) {
++            uint256 timestamp = timestamps[vault];
++            if (timestamp != 0 && block.timestamp > timestamp) {
++                // protocolFeeD6 * elapsed / (365 days * 1e6)
++                shares += Math.mulDiv(totalShares, protocolFeeD6 * (block.timestamp - timestamp), 365 days * 1e6);
++            }
+         }
+     }
+ 

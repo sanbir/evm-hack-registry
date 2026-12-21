@@ -72,6 +72,48 @@ The proposer gains 3002 asset. That asset left the pool because the vault bought
 
 Do not let the caller choose mint versus swap. Compute both quotes in the vault, or call the adapter with withdraw-only set so this path cannot swap.
 
+## Fix
+
+**Compute mint and spot quotes instead of trusting pregen_info.** `balanceAdapters` always sets `mintReturns` to the asset amount and `spotReturns` to `pool.quoteAssetToPt`. The selector stays `balanceAdapters(uint256,bytes)`; the unused bytes parameter is left unnamed. Storage layout is unchanged.
+
+```diff
+-    function balanceAdapters(uint256 assetAmount, bytes calldata pregenInfo) external returns (uint256 ptOut) {
++    function balanceAdapters(uint256 assetAmount, bytes calldata) external returns (uint256 ptOut) {
+         uint256 mintReturns;
+         uint256 spotReturns;
+-        if (trustCaller && pregenInfo.length > 0) {
+-            (mintReturns, spotReturns) = abi.decode(pregenInfo, (uint256, uint256));
+-        } else {
+-            mintReturns = assetAmount;
+-            spotReturns = pool.quoteAssetToPt(assetAmount);
+-        }
+-        // @> VULN: caller mint_returns and spot_returns choose mint versus the pool swap
++        // FIX: pregen_info is untrusted. Always compute mint and spot quotes on-chain.
++        mintReturns = assetAmount;
++        spotReturns = pool.quoteAssetToPt(assetAmount);
++        // mint versus swap uses the computed quotes, not caller numbers
+         if (mintReturns > spotReturns) {
+```
+
+**Why it stops the exploit.** After the proposer buys 3334 PT, the pool quote for 5000 asset is 1667. The lying bytes `(0, 1)` are ignored, mint of 5000 beats 1667, and the vault mints 5000 PT without buying in the moved pool. `require(vaultPt == 1667, "vault bought few PT")` then reverts, so the back-run that paid 8002 never happens. The proposer keeps the 5000 seed and the vault still holds its 5000 asset.
+
+**Provenance.** 0x52 recommended setting the fee-claim `_balanceAdapters` call to `withdraw_only == true`. AdapterFi shipped that in [commit a8fe7a58](https://github.com/adapter-fi/AdapterVault/commit/a8fe7a58edfad241477faee61e47ca1b4be22066). PendleAdapter still trusts `pregen_info` on deposit. This PoC has no withdraw/deposit split: `balanceAdapters` is the adapter deposit, and withdraw-only would also stop an honest conversion of the vault's 5000 asset. The patch therefore computes both quotes on-chain, which is the other remediation already named in this write-up and the behavior of the PoC's control vault (`trustCaller = false`).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol](patch/src/test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a.sol); [test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a_patch.sol](test/55659-h-01-malicious-proposer-can-use-pregen-info-to-drain-vault-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_harm_and_control` (control, original code) | PASS: proposer extracts 3002 asset; control vault mints and the round trip returns 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `vault bought few PT`; proposer keeps 5000 asset, vault keeps 5000 asset, pool reserves stay 10000/10000 |
+| `test_patched_lyingPregenMintsInsteadOfSwapping` (lying bytes ignored) | PASS: after the same front-run the vault mints 5000 PT and the pool stays at 6666/15000 |
+| `test_patched_swapsWhenSpotBeatsMint` (honest swap) | PASS: when the pool quote is 6429 the vault swaps and receives 6429 PT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on `quoteAssetToPt`, which now prices the 5000 asset buy at 1667 so minting wins.
+
 ## How to reproduce
 
 ```bash

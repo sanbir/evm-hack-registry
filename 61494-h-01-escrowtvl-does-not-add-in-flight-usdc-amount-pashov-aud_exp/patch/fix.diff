@@ -1,0 +1,20 @@
+--- a/test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol
++++ b/test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol
+@@ -129,11 +129,12 @@
+         uint256 evmScaling = EVM_SCALING;
+ 
+         if (assetIndex == USDC_SPOT_INDEX) {
+-            // USDC path does NOT add in-flight bridge amount (non-USDC path does)
+-            tvl_ += MockERC20(assetAddr).balanceOf(address(this)) * evmScaling; // @> VULN: omits in-flight USDC
+-            // FIX: if (block.number == inFlightUsdc.blockNumber) {
+-            //          tvl_ += inFlightUsdc.amount * evmScaling;
+-            //      }
++            // USDC path: EVM balance plus same-block in-flight amount
++            tvl_ += MockERC20(assetAddr).balanceOf(address(this)) * evmScaling;
++            // If we are still in the L1 bridge period (same EVM block as last bridge action took place), we need to add the in-flight bridge amounts
++            if (block.number == inFlightUsdc.blockNumber) {
++                tvl_ += inFlightUsdc.amount * evmScaling;
++            }
+         } else {
+             // Non-USDC path (reference — correctly includes in-flight):
+             uint256 balance = MockERC20(assetAddr).balanceOf(address(this)) * evmScaling;

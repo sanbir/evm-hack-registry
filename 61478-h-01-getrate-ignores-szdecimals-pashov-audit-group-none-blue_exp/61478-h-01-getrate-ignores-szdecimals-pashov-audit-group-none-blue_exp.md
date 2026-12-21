@@ -71,3 +71,46 @@ cd 61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **the HFUN rate and a 1000-HFUN position are under-reported by exactly 100x, a $36,702.27 misvaluation**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Scale the spot rate by the market's `szDecimals`.** `getRate()` now multiplies the precompile price by `10 ** szDecimals[spotMarket]` as well as `USDC_SPOT_SCALING`. The PoC oracle keeps `getRate(uint32)`; `szDecimals` is stored per market at construction. `Exploit.run()` is unchanged.
+
+```diff
+     uint8 public constant USDC_SPOT_DECIMALS = 8;
+     uint256 public constant USDC_SPOT_SCALING = 10 ** (18 - USDC_SPOT_DECIMALS);
+ 
+-    constructor(address precompile_) {
++    mapping(uint32 => uint8) public szDecimals;
++
++    constructor(address precompile_, uint32 spotMarket_, uint8 szDecimals_) {
+         SPOT_PX_PRECOMPILE_ADDRESS = precompile_;
++        szDecimals[spotMarket_] = szDecimals_;
+     }
+ 
+     function getRate(uint32 spotMarket) public view override returns (uint256) {
+         (bool success, bytes memory result) = SPOT_PX_PRECOMPILE_ADDRESS.staticcall(abi.encode(spotMarket));
+         require(success, Errors.PRECOMPILE_CALL_FAILED());
+-        uint256 scaledRate = uint256(abi.decode(result, (uint64))) * USDC_SPOT_SCALING; // @> VULN: scales by a FIXED 8-decimal factor, ignoring the asset's szDecimals; HFUN (szDecimals=2) is under-reported by 10**2 = 100x
++        uint256 scaledRate = uint256(abi.decode(result, (uint64))) * USDC_SPOT_SCALING * (10 ** szDecimals[spotMarket]); // FIX: apply the market's szDecimals, as Blueberry did in commit 289307e
+         return scaledRate;
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `getRate(HFUN)` with the raw precompile price `37073000`. The patched scaling returns `37.073e18` instead of `0.37073e18`, and `valueOf()` prices the 1000-HFUN position at `$37,073` instead of `$370.73`. The check that the observed rate is 100x too small then reverts with `rate not underpriced by szDecimals factor`, the run is rolled back, and the sink holds `0` USD.
+
+**Provenance.** This is the scaling Blueberry shipped ([commit 289307e](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/289307e85222af1c59a628aea19c29d789baa41e)): `getRate` multiplies by `USDC_SPOT_SCALING * (10 ** szDecimals)`. The protocol also changed the signature to `getRate(uint32 spotMarket, uint8 szDecimals)` and updated `tvl()` and the router to pass `details.szDecimals`. Pashov H-01 had recommended looking the asset up by index and multiplying by `10 ** details.szDecimals`. This PoC's oracle has `getRate(uint32)` and no `AssetDetails`, so the patch keeps that interface, stores `szDecimals` per market at construction, and applies the same `10 ** szDecimals` factor. The patched `Exploit` constructor registers HFUN's `szDecimals = 2`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol](patch/src/test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue.sol); [test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue_patch.sol](test/61478-h-01-getrate-ignores-szdecimals-pashov-audit-group-none-blue_patch.sol) runs the same `Exploit.run()` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_getRate_ignores_szDecimals_underprices_100x` (control, original code) | PASS: `getRate` returns `0.37073e18`; 1000 HFUN valued at `$370.73`; `$36,702.27` recorded at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `rate not underpriced by szDecimals factor`; `getRate` returns `37.073e18`; sink holds `0` |
+| `test_patched_getRateAndValueOfStillWork` (honest pricing) | PASS: HFUN (`szDecimals = 2`) rates at `37.073e18`; a `szDecimals = 0` market keeps 8-decimal scaling (`0.10845e18`) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on the `getRate()` scaling line that now multiplies by `10 ** szDecimals`.

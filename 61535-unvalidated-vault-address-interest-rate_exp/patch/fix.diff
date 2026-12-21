@@ -1,0 +1,36 @@
+--- a/test/61535-unvalidated-vault-address-interest-rate.sol
++++ b/test/61535-unvalidated-vault-address-interest-rate.sol
+@@ -20,24 +20,27 @@
+     uint256 public lastIndex;
+     uint256 public lastUpdate;
+     uint256 public utilizationMultiplier = 1e18;
++    mapping(address => uint256) public vaultIndex;
++    mapping(address => uint256) public vaultLastUpdate;
+ 
+     function rate(address _vault, address _asset) external returns (uint256 latestAnswer) {
+         uint256 elapsed;
+         uint256 utilization;
+-        if (block.timestamp > lastUpdate) {
++        if (block.timestamp > vaultLastUpdate[_vault]) {
+             uint256 index = IVaultRate(_vault).currentUtilizationIndex(_asset);
+-            elapsed = block.timestamp - lastUpdate;
++            elapsed = block.timestamp - vaultLastUpdate[_vault];
+             if (elapsed != block.timestamp) {
+-                utilization = (index - lastIndex) / elapsed;
++                utilization = (index - vaultIndex[_vault]) / elapsed;
+             } else {
+                 utilization = IVaultRate(_vault).utilization(_asset);
+             }
+-            lastIndex = index;
+-            lastUpdate = block.timestamp;
++            vaultIndex[_vault] = index;
++            vaultLastUpdate[_vault] = block.timestamp;
+         } else {
+             utilization = IVaultRate(_vault).utilization(_asset);
+         }
+-        // @> VULN: the caller-supplied _vault is never validated against an allowlist.
++        // FIX: index and lastUpdate are stored per vault, so a caller-supplied
++        // vault cannot overwrite the shared lastIndex / lastUpdate slots.
+         latestAnswer = utilization * utilizationMultiplier / 1e18;
+     }
+ }

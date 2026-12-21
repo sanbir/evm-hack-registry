@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap depositRewards duration at 4 weeks",
+  "summary": "`depositRewards` now requires `duration` between 1 week and 4 weeks. A first notify can no longer set `endTimestamp` near `uint32` max, so a later one-week notify still fits in `uint32` and the staker can be paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/c3298fa520787ca07034d055ac9c3f71aefebb67",
+    "note": "Cyfrin recommended constraining the duration to a maximum length. Paladin fixed the finding in commit c3298fa; Cyfrin verified that a maximum incentive distribution duration was implemented. The Valkyrie repository is not publicly reachable, so the 4-week cap is the one this PoC's LogicFixed control already uses and the write-up records. The patch applies that cap to Logic.depositRewards. LogicFixed is left unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+      "patched": "patch/src/test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol"
+    }
+  ],
+  "test": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "duration",
+    "label": "Reverts with duration: the grief notify is rejected, run() rolls back, and the pool never stores endTimestamp uint32 max minus one"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+    "line": 83,
+    "title": "Fix: depositRewards rejects a duration above 4 weeks",
+    "text": "The first notify still asks for a duration of uint32 max minus one minus now. That duration is far above 4 weeks, so the new require reverts with duration before any reward tokens move and before endTimestamp is written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+      "line": 149,
+      "title": "Same attack: a staker joins the pool",
+      "text": "run() starts as before. The exploit stakes 1 unit of liquidity and is the only staker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+      "line": 79,
+      "title": "The stake is recorded",
+      "text": "userLiquidity and totalLiquidity both increase. Later claims still use this balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+      "line": 153,
+      "title": "The first notify still uses the grief duration",
+      "text": "The exploit mints 1 wei and calls depositRewards with a duration of uint32 max minus one minus now, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61557-reward-distribution-can-be-blocked-by-an-initial-distributio.sol",
+      "line": 83,
+      "title": "Fix: the duration above 4 weeks is rejected",
+      "text": "depositRewards requires duration <= 4 weeks. The grief duration fails that check, so endTimestamp stays 0, the later 100 RWD notify never runs, and run() reverts with duration."
+    }
+  ]
+}

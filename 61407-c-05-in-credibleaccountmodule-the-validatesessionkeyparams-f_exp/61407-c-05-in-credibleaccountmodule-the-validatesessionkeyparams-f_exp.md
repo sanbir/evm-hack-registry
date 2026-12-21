@@ -104,3 +104,41 @@ Compare `amount` to `sessionLimit` inside `_validateSingleCall` and revert when 
 
 - `severity/high`
 - `vuln/access-control/missing-auth` · `vuln/logic/missing-check` · `vuln/access-control/missing-modifier`
+
+## Fix
+
+**Make validateSessionKeyParams internal.** `validateSessionKeyParams` is renamed to `_validateSessionKeyParams` and made `internal`, the visibility change Etherspot shipped for this finding ([commit bbbbf946](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)). Only the module's own code can now run the session-parameter check. Storage layout and `_validateSingleCall` are unchanged. `CredibleAccountModuleFixed` is left as the original control.
+
+```diff
+-    function validateSessionKeyParams(address _sessionKey, PackedUserOperation calldata userOp) public returns (bool) {
++    function _validateSessionKeyParams(address _sessionKey, PackedUserOperation calldata userOp) internal returns (bool) {
+         if (isSessionClaimed[_sessionKey]) return false;
+         return _validateSingleCall(_sessionKey, userOp.sender, userOp.amount);
+     }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `validateSessionKeyParams(address,(address,uint256,bytes))` calldata. It goes through a one-function interface, because the patched contract no longer declares that function:
+
+```diff
+-        bool ok = module.validateSessionKeyParams(sessionKey, op);
++        bool ok = ICredibleAccountModuleV1(address(module)).validateSessionKeyParams(sessionKey, op);
+```
+
+**Why it stops the exploit.** The attack relies on any caller being able to invoke `validateSessionKeyParams` and pull `amount` out of the wallet. With the fix, the module has no external function for that selector and no fallback. The call reverts with empty data and `run()` reverts with it. The mint, the approval and `enableSession` inside `run()` are rolled back with the revert. After the same setup is replayed against the patched module, a direct call of the old selector still fails: the wallet keeps 1000 GLUE, the caller holds 0, and `sessionSpent` stays 0.
+
+**Provenance.** Shieldify recommended making `validateSessionKeyParams` internal instead of public. Etherspot shipped that change in the first round of audit fixes: the function is renamed `_validateSessionKeyParams`, made `internal`, and `validateUserOp` calls the internal helper. The patch applies that shipped visibility change. The write-up Remediation also asks for a `sessionLimit` comparison inside `_validateSingleCall`; that check is not C-05 and is not the protocol's fix for this finding. `CredibleAccountModuleFixed` already models a public validator that rejects an over-limit amount, and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f.sol](patch/src/test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f.sol); [test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f_patch.sol](test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_key_spends_past_limit` (control, original code) | PASS: caller receives 1000 GLUE, wallet balance 0, `sessionSpent` 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; after the same setup the old selector still fails, the wallet keeps 1000 GLUE, the caller holds 0 |
+| `test_patched_internalValidationStillSpends` (honest flow) | PASS: a harness standing in for `validateUserOp` spends 100 GLUE; wallet 900, caller 100, session claimed |
+| `test_patched_untrustedCallerCannotValidate` | PASS: a direct call of the old selector by an outside account fails; wallet keeps 1000 GLUE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `validateSessionKeyParams` call that now reverts because the function is internal.

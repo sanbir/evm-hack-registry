@@ -78,6 +78,57 @@ The later LP receives 1 HYPE that was redeemed into a 10 HYPE fill opened for th
 
 Store a cumulative requested amount on the request, and allow `claim` only when the claimable cumulative has reached that request's own cursor. A later request's cursor must sit strictly after the earlier request's amount.
 
+## Fix
+
+**Checkpoint each request on the cumulative amount already requested.** Each request now stores `cumulativeWithdrawn`, then that cursor grows by the request size. `claim` still requires `cumulativeClaimable >= checkpoint + amount`. Storage of the original fields is unchanged; `cumulativeWithdrawn` and `nextId` are appended. This is the checkpoint Valantis shipped on `stHYPEWithdrawalModule` ([`cumulativeAmountToken1LPWithdrawal`](https://github.com/ValantisLabs/valantis-stex/blob/main/src/withdrawal-modules/stHYPEWithdrawalModule.sol)): `burnToken0AfterWithdraw` stores that cursor, then adds the new amount, and `claim` still compares the claimable cumulative to `checkpoint + amount`.
+
+```diff
+     bool public user1Claimed;
++    uint256 public cumulativeWithdrawn;
++    uint256 public nextId;
+ 
+     function run() external {
+-        requests[0] = Request({recipient: FIRST, amount: 10 ether, checkpoint: cumulativeClaimable});
++        requests[0] = Request({recipient: FIRST, amount: 10 ether, checkpoint: cumulativeWithdrawn});
++        cumulativeWithdrawn += 10 ether;
+         firstCheckpoint = requests[0].checkpoint;
+-        requests[1] = Request({recipient: LATER, amount: 1 ether, checkpoint: cumulativeClaimable});
++        requests[1] = Request({recipient: LATER, amount: 1 ether, checkpoint: cumulativeWithdrawn});
++        cumulativeWithdrawn += 1 ether;
+         laterCheckpoint = requests[1].checkpoint;
+         uint256 bal = address(this).balance;
+         received = bal - claimable;
+         claimable = bal;
+         cumulativeClaimable += received;
+         laterNeed = requests[1].checkpoint + requests[1].amount;
+-        // @> VULN: shared claimable checkpoint lets the later 1 HYPE request clear on the earlier fill
++        // FIX: later checkpoint is the earlier requested 10, so 10 < 10 + 1
+         if (cumulativeClaimable < laterNeed) revert("cannotYetClaim");
+```
+
+**Why it stops the exploit.** The later request used to store checkpoint 0, so after the 10 HYPE fill `10 >= 0 + 1` and the later LP took 1 HYPE. The later request now stores 10, so `laterNeed` is 11. `10 < 11` is true and `run()` reverts `cannotYetClaim`. The later LP receives 0, the first LP receives 0 in that reverting call, and the module keeps 10 HYPE. With the same 10 HYPE fill, `open` / `update` / `claim(0)` still pays the first LP 10 and leaves the later LP waiting. After an 11 HYPE fill, `claim(0)` then `claim(1)` pays 10 and 1.
+
+**Provenance.** Hexens recommended checkpointing a cumulative withdrawn amount so `claim` follows request order ([VLTS3-9](https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2025-03-17-Valantis.md), status Fixed). The public module stores `cumulativeAmountToken1LPWithdrawal` on the request before adding the new amount. This patch applies that encoding. `QueueFixed`, the control already in the PoC, stores the cursor after adding and is left unchanged. `open`, `update`, and `claim` were appended on the patched `Exploit` so an honest first-LP payout can still be shown.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol](patch/src/test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol);
+[test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant_patch.sol](test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_later_request_takes_fill` (control, original code) | PASS: later LP receives 1 HYPE, first LP receives 0, 9 HYPE remains |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cannotYetClaim`; later LP 0, first LP 0, module keeps 10 HYPE |
+| `test_patched_firstLpPaidAfterFill` (functionality) | PASS: after a 10 HYPE fill the later claim reverts and the first LP receives 10 |
+| `test_patched_laterLpPaidAfterFullQueueFill` (functionality) | PASS: after an 11 HYPE fill the first LP receives 10 and the later LP receives 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed queue. "Go to the fix" stops on the `cannotYetClaim` check that now sees `laterNeed` 11.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count an unwinding position only after its fromEpoch",
+  "summary": "`balanceOf` returns 0 for every epoch at or before `fromEpoch`, instead of starting one epoch earlier. A position that calls `startUnwinding` in epoch 5 is absent from that epoch's split, so the 100 pot is not divided with the earlier position.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/InfiniFi-Labs/infinifi-protocol/blob/master/src/locking/UnwindingModule.sol#L130",
+    "note": "Spearbit 5.1.2 records the fix as d683c30 (https://github.com/InfiniFi-Labs/infinifi-contracts/commit/d683c302965e07c559cbb29e7c12637b7cc33d82). That repository is gone and the SHA is not in infinifi-protocol history. The shipped UnwindingModule stores fromEpoch as nextEpoch and adds reward shares only when epoch >= fromEpoch, so the call epoch is not paid. This model stores the call epoch in fromEpoch; its control path already returns 0 when epoch <= fromEpoch. The patch makes that bound unconditional in place of epoch < fromEpoch - 1. Storage layout and the constructor are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol",
+      "patched": "patch/src/test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol"
+    }
+  ],
+  "test": "test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "counted",
+    "label": "Reverts with counted: balanceOf for epoch 5 is 0, so the 100 pot is never split"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 55,
+    "title": "Fix: epoch 5 is still inside fromEpoch",
+    "text": "balanceOf returns 0 while epoch <= fromEpoch. The position's fromEpoch is 5, so the epoch-5 read is 0 shares instead of 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same run: the locking allocation is recorded",
+      "text": "run() starts as before and stores the 100 locking allocation for epoch 5."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Bob is seeded at epoch 1",
+      "text": "The earlier position is 100 shares with fromEpoch 1, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "startUnwinding sets fromEpoch to 5",
+      "text": "The caller stores 100 shares with fromEpoch 5, the epoch just recorded on the locking side."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "Fix: the arrival epoch returns 0",
+      "text": "balanceOf(caller, 5) hits epoch <= fromEpoch and returns 0. The position is not part of the epoch-5 split."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The run requires 100 shares and reverts",
+      "text": "counted is 0, not 100 ether, so require reverts with counted. distribute is not reached: Bob's balance stays 0 and the caller receives 0."
+    }
+  ]
+}

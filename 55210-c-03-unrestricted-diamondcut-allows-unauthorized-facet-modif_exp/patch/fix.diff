@@ -1,0 +1,28 @@
+--- a/test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol
++++ b/test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol
+@@ -63,7 +63,7 @@
+     }
+ }
+ 
+-/// @notice Minimal EIP-2535 diamond. diamondCut has NO access control — the vuln.
++/// @notice Minimal EIP-2535 diamond. diamondCut is restricted to CUT_ADMIN.
+ contract SimplexDiamond {
+     // selector => facet implementation
+     mapping(bytes4 => address) public facets;
+@@ -81,11 +81,13 @@
+         facets[selector] = facet;
+     }
+ 
+-    /// @dev Blamed API — mirrors DiamondCutFacet.diamondCut with no permission check.
++    address internal constant CUT_ADMIN = 0x000000000000000000000000000000000000AD01; // AdminLib owner; not diamondOwner
++
++    /// @dev DiamondCutFacet.diamondCut, restricted to the protocol admin.
+     function diamondCut(bytes4 selector, address newFacet) external {
+-        // FIX: require(msg.sender == diamondOwner, "not owner"); // AdminLib.validateOwner()
++        require(msg.sender == CUT_ADMIN, "not owner"); // AdminLib.validateOwner()
+         address old = facets[selector];
+-        facets[selector] = newFacet; // @> VULN: unrestricted diamondCut — any caller can replace facets
++        facets[selector] = newFacet;
+         emit DiamondCut(selector, old, newFacet);
+     }
+ 

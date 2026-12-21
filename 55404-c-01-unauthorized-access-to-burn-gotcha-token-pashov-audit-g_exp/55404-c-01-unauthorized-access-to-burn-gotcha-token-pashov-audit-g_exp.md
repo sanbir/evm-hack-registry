@@ -80,6 +80,52 @@ Anyone can destroy another user's Gotcha tokens. In this run the holder loses al
 
 Delete `burnFrom`. Change `burn` so it calls `_burn(msg.sender, from, id, amount)`.
 
+## Fix
+
+**Delete `burnFrom` and pass `msg.sender` into `burn`.** `burnFrom` is removed, and `burn` now calls `_burn(msg.sender, from, id, amount)`. Storage layout, `mint`, and the internal `_burn` helpers are unchanged. This is the change on the deployed GachaToken ([verified source](https://explorer.mainnet.abs.xyz/address/0xb5ec907d0e80f9a1ca9c1942d69fb558e01140d4)): that contract has no `burnFrom`, and its `burn` passes `msg.sender`.
+
+```diff
+-    /// @dev `by` is caller-controlled.
+-    /// - If `by` is not the zero address, it must be either `from`,
+-    ///   or approved to manage the tokens of `from`.
+-    function burnFrom(address by, address from, uint256 id, uint256 amount) external {
+-        _burn(by, from, id, amount);
+-    }
+-
+     function burn(address from, uint256 id, uint256 amount) external {
+-        _burn(from, id, amount);
++        _burn(msg.sender, from, id, amount);
+     }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `burnFrom(address,address,uint256,uint256)` calldata. It goes through a one-function interface, because the patched token no longer declares that function:
+
+```diff
+-        token.burnFrom(address(0), VICTIM, ID, AMOUNT);
++        IGachaTokenV1(address(token)).burnFrom(address(0), VICTIM, ID, AMOUNT);
+```
+
+**Why it stops the exploit.** The attack credits the holder with 100 of id 1, then calls `burnFrom(address(0), holder, 1, 100)`. On the patched token that selector matches no function and there is no fallback, so the call reverts with empty data and `run()` reverts with it. Replaying the same calldata after a mint leaves the holder's balance at 100 and `burned` at 0. A stranger calling the remaining `burn(holder, 1, 100)` reverts with `NotOwnerNorApproved` and the balance stays 100. The holder can still burn their own tokens.
+
+**Provenance.** Pashov C-01 recommended deleting `burnFrom` and changing `burn` to `_burn(msg.sender, from, id, amount)` ([report](https://github.com/pashov/audits/blob/master/team/md/OnchainHeroes-security-review_2025-01-13.md)). The PDF marks C-01 Resolved after the fixes-review commit `beb094fca6d90dccb810ecc5ad0eafc42a3cec5d` in the private `onchain-heroes/och-contracts` repo. The public evidence of the shipped fix is the verified GachaToken at `0xb5ec907d0e80f9a1ca9c1942d69fb558e01140d4`: `burnFrom` is absent, `burn` passes `msg.sender`, a stranger's `burn` reverts `NotOwnerNorApproved`, and a `burnFrom` call reverts with empty data. The Sources link to abscan.org is stale (that explorer is discontinued); the live source is on the Abstract explorer URL above. The patch applies the shipped change to this reduction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol](patch/src/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol);
+[test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g_patch.sol](test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_burns_holder_balance_to_zero` (control, original code) | PASS: holder balance of id 1 goes from 100 to 0; `burned` is 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; replaying `burnFrom` after a mint leaves the holder at 100 and `burned` at 0 |
+| `test_patched_holderBurnAndMintStillWork` (functionality) | PASS: Endgame still mints 100; a stranger's `burn` reverts `NotOwnerNorApproved`; the holder burns 40 then 60 and `burned` ends at 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the `burnFrom` call, which now reverts.
+
 ## How to reproduce
 
 ```bash

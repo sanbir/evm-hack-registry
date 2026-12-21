@@ -60,6 +60,35 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Scale the staked price by ten to the power of the decimal counts.** `price()` now multiplies by `10 ** capTokenDecimals` and divides by `10 ** stakedTokenDecimals`. Storage layout and the external interface stay the same; `correctedPrice` is unchanged. This is the fix CAP Labs shipped ([PR #105](https://github.com/cap-labs-dev/cap-contracts/pull/105), commit [c5e4518](https://github.com/cap-labs-dev/cap-contracts/commit/c5e4518293362a6dc15002480c36418d0d39aee8)): `StakedCapAdapter.price` sets `capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals()`.
+
+```diff
+-        // @> VULN: decimal counts are used instead of 10 ** decimal scaling factors.
+-        return rawPrice * capTokenDecimals / stakedTokenDecimals;
++        // FIX: scale by 10 ** decimals, as CAP Labs did in PR #105.
++        return rawPrice * (10 ** capTokenDecimals) / (10 ** stakedTokenDecimals);
+```
+
+**Why it stops the exploit.** The run asks `price(2e18, 6, 18)`. The original code returns `2e18 * 6 / 18 = 666666666666666666`. The patched code returns `2e18 * 10**6 / 10**18 = 2e6`, matching `correctedPrice`. `run()` then requires the two prices to differ, so it reverts with `decimal mismatch not reproduced` and `confirmed` stays false. Honest quotes still work: 18/18 and 6/6 leave the raw `2e18`, and a 6-decimal raw `2e6` quoted at 18 decimals returns `2e18`.
+
+**Provenance.** Trail of Bits (TOB-CAP-17) recommended using the proper scaling factors instead of the decimal counts. CAP Labs shipped that in PR #105. The reduced model has no ERC-4626 vault; it takes the two decimal counts as arguments and already records the intended formula in `correctedPrice`. The patch applies `10 **` to both counts in `price()`, matching that formula. The write-up's Remediation section is generic and does not describe this decimal change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61540-stakedcap-decimals-price.sol](patch/src/test/61540-stakedcap-decimals-price.sol); [test/61540-stakedcap-decimals-price_patch.sol](test/61540-stakedcap-decimals-price_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: `price(2e18, 6, 18)` returns `666666666666666666`; `correctedPrice` returns `2e6`; `confirmed` is true |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `decimal mismatch not reproduced`; `confirmed` stays false; `price(2e18, 6, 18)` returns `2e6` |
+| `test_patched_priceNormalizesHonestQuotes` (functionality) | PASS: 18/18 and 6/6 leave `2e18`; 6/18 of `2e18` is `2e6`; 18/6 of `2e6` is `2e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed adapter. "Go to the fix" stops on the `price` call that now returns `2e6`.
+
 ## How to reproduce
 
 ```bash

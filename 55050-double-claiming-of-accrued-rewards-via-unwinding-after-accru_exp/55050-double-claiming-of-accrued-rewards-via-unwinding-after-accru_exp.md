@@ -62,6 +62,43 @@ Bob loses 50 of the epoch's unwinding rewards. Skipping the arrival epoch pays h
 
 Do not count a position for epochs at or before the epoch in which it started unwinding.
 
+## Fix
+
+**Count an unwinding position only after its fromEpoch.** `balanceOf` returns 0 for every epoch at or before `fromEpoch`. The previous bound started at `fromEpoch - 1`, so the call epoch was included. Storage layout and the constructor are unchanged. This is the exclusion infiniFi shipped in `UnwindingModule` ([source](https://github.com/InfiniFi-Labs/infinifi-protocol/blob/master/src/locking/UnwindingModule.sol#L130)): reward shares are added only when `epoch >= fromEpoch`, and `fromEpoch` is stored as the next epoch.
+
+```diff
+         if (skipArrival) {
+             if (epoch <= p.fromEpoch) return 0;
+         }
+-        // @> VULN: fromEpoch - 1 includes the arrival epoch
+-        if (epoch < p.fromEpoch - 1) return 0;
++        // Ineligible through fromEpoch; counting starts the following epoch.
++        if (epoch <= p.fromEpoch) return 0;
+         return p.shares;
+```
+
+**Why it stops the exploit.** `run()` reads `balanceOf` for epoch 5 and requires 100 shares. That read is now 0, so `require` reverts with `counted` before `distribute`. The call pays 0 and the caller's reward-token balance stays 0. A later `distribute` of the same 100 pot pays the epoch-1 position 100 and the epoch-5 position 0.
+
+**Provenance.** Spearbit 5.1.2 records the fix as `d683c30` on `InfiniFi-Labs/infinifi-contracts`. That repository is no longer public and the SHA is not in `infinifi-protocol` history. The shipped module stores `fromEpoch` as `nextEpoch` and credits shares only for `epoch >= fromEpoch`, so the call epoch is not paid. This model stores the call epoch in `fromEpoch`, and its control path already returned 0 for `epoch <= fromEpoch`. The patch makes that bound unconditional. The recommendation was to revise the `fromEpoch - 1` start; the sample was not copied verbatim because this file has no reward loop.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol](patch/src/test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru.sol);
+[test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru_patch.sol](test/55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55050-double-claiming-of-accrued-rewards-via-unwinding-after-accru_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_arrival_epoch_takes_50_from_bob` (control, original code) | PASS: caller receives 50 ether, Bob receives 50 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `counted`; a direct distribute then pays Bob 100 ether and the caller 0 |
+| `test_patched_countsFromTheFollowingEpoch` (functionality) | PASS: start-epoch balance is 0 and the next epoch is 100 ether; two earlier positions split epoch 5 50/50; epoch 6 splits 50/50 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `balanceOf`. "Go to the fix" stops on the `epoch <= fromEpoch` return.
+
 ## How to reproduce
 
 ```bash

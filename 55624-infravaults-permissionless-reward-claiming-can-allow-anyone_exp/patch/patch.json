@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward the MetaVault's reward-token balance after claiming",
+  "summary": "`claim()` now calls `getRewardForUser` first, then forwards `token.balanceOf(address(this))` instead of the pre-claim `earned` amount. Tokens a stranger already pushed onto the vault are paid to the owner, so they no longer sit unclaimable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/dolomite-exchange/dolomite-margin-modules/commit/d0a638aefdda72925329b2da60f405cd4450f78a",
+    "note": "Dolomite commit d0a638a changed InfraredBGTMetaVault._getReward to claim first, then deposit/forward IERC20.balanceOf(address(this)) rather than the pre-claim getAllRewardsForUser amount. Cyfrin's sample `_amount += balanceOf` would double-count a normal claim in this reduction (earned is captured before getRewardForUser pays the vault), so the patch applies the shipped balance-after-claim behavior to claim()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol",
+      "patched": "patch/src/test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol"
+    }
+  ],
+  "test": "test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rewards not stuck in the metavault",
+    "label": "run() reverts: the owner received the 1000 rewards, so they are not stuck on the MetaVault"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol",
+    "line": 70,
+    "title": "Fix: claim forwards the vault's current token balance",
+    "text": "After getRewardForUser, claim() reads token.balanceOf(address(this)). The stranger already paid 1000 onto the MetaVault, so amount is 1000 even though earned is 0. The owner receives those 1000 tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: the MetaVault has accrued 1000 rewards",
+      "text": "run() seeds Infrared with 1000 reward tokens credited to the MetaVault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "A stranger still calls getRewardForUser on the MetaVault",
+      "text": "The caller is not the MetaVault and not the owner. Infrared still pays the 1000 to the MetaVault and clears rewards[meta]."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol",
+      "line": 50,
+      "title": "Infrared still pays 1000 to the MetaVault",
+      "text": "getRewardForUser is unchanged. token.transfer(metaVault, 1000) runs and rewards[metaVault] is set to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The owner claims through the MetaVault",
+      "text": "claim() no longer trusts the pre-claim earned value. It claims from Infrared, then reads the vault's token balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55624-infravaults-permissionless-reward-claiming-can-allow-anyone.sol",
+      "line": 70,
+      "title": "Fix: the vault balance is 1000, so the forwarder pays the owner",
+      "text": "token.balanceOf(address(this)) returns 1000. _performDepositRewardByRewardType transfers those 1000 to the owner instead of returning on a zero earned amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "run() reverts: the 1000 are not stuck",
+      "text": "stuck is 0 and the owner holds 1000, so require(stuck == N) fails with \"rewards not stuck in the metavault\"."
+    }
+  ]
+}

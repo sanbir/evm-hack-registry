@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store rewardPerTokenStored as uint256 and drop the uint96 cast",
+  "summary": "`RewardData.rewardPerTokenStored` is widened from `uint96` to `uint256`, and `_updateRewardState` assigns `_newRewardPerToken()` without `toUint96()`. The scaled accumulator 1e29 now stores, so `claim` pays the LP the 10 RWD instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/6bb56b53e885734b389274b8a8d0419db39de514",
+    "note": "Cyfrin recommended storing rewardPerTokenStored as uint256 and dropping the toUint96() assignment. Paladin shipped that widening in commit 6bb56b5 (RewardData packing updated for the wider field) and removed the remaining downcasts in d7275a2; Cyfrin verified both. The Valkyrie repository is not publicly reachable, so the shipped change is taken from the finding's retest notes. The patch applies the same widening and removes the cast on this PoC's IncentiveLogic. IncentiveLogicFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "patched": "patch/src/test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol"
+    }
+  ],
+  "test": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim did not revert",
+    "label": "Reverts with claim did not revert: claim stores 1e29 and pays the LP 10 RWD, so the run's lock check fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+    "line": 98,
+    "title": "Fix: the accumulator is stored as uint256",
+    "text": "_updateRewardState assigns _newRewardPerToken() without toUint96(). The value is 1e29, which now fits in the uint256 field, so claim continues and pays the LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 172,
+      "title": "Same run: liquidity is recorded as 100000000",
+      "text": "run() starts as before. This is the 6-decimal full-range liquidity from the report."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 81,
+      "title": "The deposit pulls 10 RWD into the logic contract",
+      "text": "depositRewards transfers 10 ether of RWD in. These tokens are what claim is supposed to pay the LP."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 93,
+      "title": "The scaled accumulator is still 1e29",
+      "text": "1 * 10 ether * 1e18 / 100000000 = 1e29, which is above uint96 max. The formula is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 98,
+      "title": "Fix: the accumulator is stored as uint256",
+      "text": "claim no longer casts through toUint96. 1e29 is written to rewardPerTokenStored and updated is set."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 106,
+      "title": "The LP is paid 10 RWD",
+      "text": "earned is userLiquidity * rewardPerTokenStored / 1e18 = 10 ether. The transfer moves the full deposit to the LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61553-reward-tokens-can-become-inaccessible-due-to-revert-when-rew.sol",
+      "line": 179,
+      "title": "The logic contract holds 0 RWD, so the run reverts",
+      "text": "stuck is the logic contract's RWD balance after claim. It is 0, not 10 ether: the LP was paid. The next check requires the claim to have reverted; it did not, so run() reverts with claim did not revert and the whole run is rolled back."
+    }
+  ]
+}

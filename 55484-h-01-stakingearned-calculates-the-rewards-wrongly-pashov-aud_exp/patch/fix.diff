@@ -1,0 +1,11 @@
+--- a/test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol
++++ b/test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol
+@@ -54,7 +54,7 @@
+         lastShare = userShare;
+         if (totalTokenBalance < totalStaked) {
+             inDeficit = true;
+-            return userShare; // @> VULN: a loss still pays the user their share of the remaining balance
++            return 0; // FIX: a deficit pays no reward
+         }
+         uint256 staked = stakedBalances[user];
+         return userShare > staked ? userShare - staked : 0;

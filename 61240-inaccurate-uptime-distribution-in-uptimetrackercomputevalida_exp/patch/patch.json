@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit uptime only to epochs the validator was active in",
+  "summary": "`computeValidatorUptime` now counts only epochs marked active, divides `uptimeToDistribute` by that count, and writes 0 on every inactive epoch. The 100 seconds earned in the high-rate epoch stay there, so payout is 900 instead of 500.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.md",
+    "note": "Cyfrin H-10 recommended attributing uptime only to epochs where the validator was confirmed active. The report records Suzaku as Acknowledged, and current suzaku-core UptimeTracker still divides by elapsedEpochs. This PoC has no middleware; the control already models activity with a per-epoch flag. The patch adds `activeInEpoch` and the same skip-and-divide-by-active-count rule the control uses. Exploit records the scenario's active epoch at deploy so the unchanged run() can read it. UptimeTrackerFixed in the original file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "patched": "patch/src/test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol"
+    }
+  ],
+  "test": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "low uptime",
+    "label": "Reverts with low uptime: the inactive epoch stays 0, the active epoch holds 100 seconds, and the 50/50 check fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+    "line": 92,
+    "occurrence": 1,
+    "title": "Fix: the inactive epoch is stored as 0",
+    "text": "The first elapsed epoch is not marked active, so uptimeOf[lowEpoch] is written as 0 instead of 50. The 100 seconds are reserved for the active epoch."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 227,
+      "title": "The low epoch is two epochs behind the clock",
+      "text": "The checkpoint will sit at the start of that epoch. The validator was only active in the following epoch."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 232,
+      "title": "The rewards contract is funded with 900 RWD",
+      "text": "900 is the fair amount. The even split would have paid only 500 of it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 66,
+      "title": "The uptime message reports 100 seconds",
+      "text": "This local reader stands in for the warp uptime message. The validator earned those 100 seconds in the high-rate epoch only."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 82,
+      "occurrence": 1,
+      "title": "Fix: the inactive epoch is not counted",
+      "text": "activeInEpoch is false for the low epoch, so activeCount stays 0 on this first pass. The later active epoch is the only one that increments the count."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 92,
+      "occurrence": 1,
+      "title": "Fix: the inactive epoch is stored as 0",
+      "text": "uptimeOf[lowEpoch] is written as 0. The even split would have stored 50 here."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 92,
+      "occurrence": 4,
+      "title": "The active epoch receives all 100 seconds",
+      "text": "activeCount is 1, so uptimePerEpoch is 100. uptimeOf[highEpoch] is written as 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61240-inaccurate-uptime-distribution-in-uptimetrackercomputevalida.sol",
+      "line": 236,
+      "title": "The 50-second check reverts",
+      "text": "The low epoch holds 0, not 50, so require(..., \"low uptime\") reverts. The mint, compute, and payout are rolled back, and the validator is not paid the short 500."
+    }
+  ]
+}

@@ -67,6 +67,44 @@ The liquidated borrower cannot collect surplus collateral. 6 tokens remain in th
 
 Withdraw the surplus from the staker, then send it to the borrower. Do not transfer it from the trove manager.
 
+## Fix
+
+**Withdraw surplus collateral from the Staker in claimCollateral.** `claimCollateral` calls `staker.onWithdrawal(receiver, claimableColl)` instead of `collateralToken.transfer`. That is the only change: the storage layout and the external interface stay as they are. `claimFixed` is unchanged. This is the call the deployed TroveManager uses ([0x72f65566C379c10B854031EdDc34731Ccf2189A4](https://berascan.com/address/0x72f65566C379c10B854031EdDc34731Ccf2189A4#code)).
+
+```diff
+     function claimCollateral(address receiver) external {
+         uint256 claimableColl = surplusBalances[msg.sender];
+         require(claimableColl > 0, "No collateral available to claim");
+         surplusBalances[msg.sender] = 0;
+-        // @> VULN: the collateral is staked, so this transfer pulls from the TroveManager and reverts.
+-        collateralToken.transfer(receiver, claimableColl);
++        // FIX: the collateral is in the Staker, so withdraw it from there.
++        staker.onWithdrawal(receiver, claimableColl);
+     }
+```
+
+**Why it stops the exploit.** `run()` mints 6 collateral to the staker and records a surplus of 6. On the original code `collateralToken.transfer` pulls from the trove manager, whose balance is 0, so the claim reverts, `stuck` stays 6, and `paid` stays 0. With the withdrawal the staker sends those 6 to the caller, so `claimed` is true. `run()` then hits `require(claimed == false, "claim should revert")`. That revert rolls the call back: the staker's balance is 0 and the caller's balance is 0. A direct `claimCollateral` of the same 6, without that check, pays the receiver 6 and leaves the trove manager at 0.
+
+**Provenance.** The verified TroveManager at `0x72f65566C379c10B854031EdDc34731Ccf2189A4` on Berachain ([source](https://berascan.com/address/0x72f65566C379c10B854031EdDc34731Ccf2189A4#code)) zeroes `surplusBalances[msg.sender]` and then calls `staker.onWithdrawal(_receiver, claimableColl)`. `addCollateralSurplus` still only records the surplus. Pashov H-04's recommendation sentence says to withdraw the surplus when a position is liquidated ([Roots security review, 2025-02-09](https://github.com/pashov/audits/blob/master/team/md/Roots-security-review_2025-02-09.md)); the deployed function does it at claim time, which is the change this patch copies. The report's fixes-review commit `ce3f41d9d96211fdcd6fb4a68510fa8195c90637` is on `roots-fi/roots-core`, which is not public. The synthetic token uses `transfer` rather than `safeTransfer`, and the call uses this file's parameter name `receiver`.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol](patch/src/test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.sol);
+[test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov_patch.sol](test/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_surplus_claim_reverts_and_6_stays` (control, original code) | PASS: `stuck` 6e18, `paid` 0, `claimed` false |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claim should revert`; staker balance 0 and caller balance 0 after rollback |
+| `test_patched_claimPaysRecordedSurplusFromStaker` (functionality) | PASS: a recorded 6e18 is paid from the staker and the trove manager stays at 0; a second claim reverts; of 10e18 staked, 6e18 is paid and 4e18 stays; `claimFixed` then pays the remaining 4e18; an uncredited caller moves nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed trove manager. "Go to the fix" stops on `staker.onWithdrawal(receiver, claimableColl)`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55114-h-04-borrowers-fail-to-claim-their-surplus-collateral-pashov.md

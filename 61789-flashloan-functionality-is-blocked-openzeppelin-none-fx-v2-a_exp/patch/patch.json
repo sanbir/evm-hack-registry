@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sample prevBalance after the principal transfer",
+  "summary": "`flashLoan` now records `prevBalance` after it sends the principal, as f(x) shipped in pull request 17. `returnedAmount` is then principal plus fee, so an honest repayment of 100100 fxUSD passes `returnedAmount < amount + fee` and the 100 fxUSD fee is collected.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AladdinDAO/fx-protocol-contracts/pull/17",
+    "note": "OpenZeppelin recommended changing the check to returnedAmount < fee. AladdinDAO instead moved prevBalance to after the transfer (commit 42ca06f, merged in PR 17) and kept returnedAmount < amount + fee. The patch applies that shipped reorder to the PoC's FlashLoans. FixedFlashLoans is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "patched": "patch/src/test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol"
+    }
+  ],
+  "test": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "loan should revert",
+    "label": "Reverts with loan should revert: the honest repayment succeeds, the borrower keeps 1000 fxUSD, and the run's check that the loan failed is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+    "line": 92,
+    "title": "Fix: prevBalance is sampled after the principal leaves",
+    "text": "flashLoan sends 100000 fxUSD, then stores the pool's remaining balance as prevBalance. After the callback returns 100100, returnedAmount is 100100, not the 100 fee alone, so the check at amount + fee passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 171,
+      "title": "Same run: seed the pool with 1000000 fxUSD",
+      "text": "run() starts as before. The lender holds the liquidity the borrower will flash."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 175,
+      "title": "Call flashLoan for 100000 fxUSD",
+      "text": "The borrower is prefunded with the 100 fee. The desk still holds 1000 fxUSD of arbitrage."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 91,
+      "title": "The principal still leaves first",
+      "text": "flashLoan transfers 100000 fxUSD to the borrower. The fee is 100."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 92,
+      "title": "Fix: prevBalance is taken after the transfer",
+      "text": "The pool now records its post-transfer balance. The later surplus is measured from this snapshot, so the returned principal counts."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 100,
+      "title": "The repayment check now sees principal plus fee",
+      "text": "returnedAmount is 100100, which is not less than 100100. The loan continues and the treasury receives the 100 fee."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61789-flashloan-functionality-is-blocked-openzeppelin-none-fx-v2-a.sol",
+      "line": 178,
+      "title": "The outer call records that the loan succeeded",
+      "text": "ok is true, so loanReverted is false. The next require(loanReverted, \"loan should revert\") fails and the run is rolled back: the 900 fxUSD net is no longer treated as missed."
+    }
+  ]
+}

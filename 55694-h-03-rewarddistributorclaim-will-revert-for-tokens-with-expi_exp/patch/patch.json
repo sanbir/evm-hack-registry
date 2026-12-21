@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay an expired lock's owner instead of calling deposit_for",
+  "summary": "`claim` reads `locked.end` and, when the lock is not still open (`end > block.timestamp`), transfers the reward PEG to `ownerOf(_tokenId)`. A lock whose `end` equals this block's timestamp is paid out, so the 1000 PEG no longer stays in the distributor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/hyperstable/audits/blob/main/2025/0x52/02-21/report.md",
+    "note": "0x52 H-03 recommended transferring rewards to the lock owner when the lock has expired; Hyperstable recorded that as fixed in 3012a71. Pashov's 26 Feb 2025 review quotes the shipped claim as paying the owner only when `block.timestamp > ve.locked(_tokenId).end`, which still calls deposit_for when `end == block.timestamp` (Pashov L-01). This PoC creates the expired lock with `end == block.timestamp`. By the 19 Mar 2025 Pashov review the protocol's claim used `locked.end > block.timestamp` (plus a perpetual-lock flag this model does not have) and transferred to `ve.ownerOf`. The patch applies that later condition. The reduced VotingEscrow had no ownerOf, so create_lock records msg.sender and claim reads it, matching vePeg. PegToken.transfer stands in for safeTransfer."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "patched": "patch/src/test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol"
+    }
+  ],
+  "test": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expired claim must revert",
+    "label": "Reverts with expired claim must revert: the expired lock's 1000 PEG is paid to its owner, so the exploit's check that the claim failed does not hold"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+    "line": 137,
+    "title": "Fix: an expired lock is paid in PEG, not deposited",
+    "text": "claim reads locked.end. The expired lock's end equals this block's timestamp, so end > block.timestamp is false and claim transfers 1000 PEG to the lock owner instead of calling deposit_for."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 116,
+      "title": "Reward PEG is pulled into the distributor",
+      "text": "notifyReward transferFroms 1000 PEG for each lock. Both amounts sit here before any claim."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 124,
+      "title": "The expired lock's claim starts",
+      "text": "claimsAttempted increments. The lock's end is already this block's timestamp."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 132,
+      "title": "The 1000 PEG claim amount is staged",
+      "text": "lastClaimedAmount is the expired lock's claimable balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 137,
+      "title": "Fix: the lock is treated as expired",
+      "text": "end > block.timestamp is false because locked.end equals now. claim does not call deposit_for."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 140,
+      "title": "The owner receives the 1000 PEG",
+      "text": "claim transfers the reward to ownerOf(1). The expired claim succeeds, so the distributor does not keep the tokens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55694-h-03-rewarddistributorclaim-will-revert-for-tokens-with-expi.sol",
+      "line": 223,
+      "title": "The live lock still compounds, then the run reverts",
+      "text": "The live lock's claim still deposits 1000 PEG. The exploit then reads that lock and hits require(!expiredClaimed), which fails because the expired claim succeeded. The run reverts with expired claim must revert."
+    }
+  ]
+}

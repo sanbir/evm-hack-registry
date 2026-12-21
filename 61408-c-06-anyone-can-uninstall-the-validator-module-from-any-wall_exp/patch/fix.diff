@@ -1,0 +1,20 @@
+--- a/test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol
++++ b/test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol
+@@ -51,6 +51,7 @@
+     error CredibleAccountModule_HookMultiplexerIsNotInstalled();
+     error CredibleAccountModule_NotAddedToHookMultiplexer();
+     error CredibleAccountModule_InvalidModuleType();
++    error CredibleAccountModule_SenderMismatch(address sender, address caller);
+ 
+     HookMultiPlexer public immutable hookMultiPlexer;
+     mapping(address => InitFlag) public moduleInitialized;
+@@ -89,6 +90,9 @@
+         }
+         // @> VULN: sender is taken from calldata and never compared to msg.sender
+         assembly { sender := calldataload(add(data.offset, 32)) }
++        if (sender != msg.sender && msg.sender != address(hookMultiPlexer)) {
++            revert CredibleAccountModule_SenderMismatch(sender, msg.sender);
++        }
+         if (moduleType == MODULE_TYPE_VALIDATOR) {
+             address active = IHookLens(sender).getActiveHook();
+             if (active != address(hookMultiPlexer)) {

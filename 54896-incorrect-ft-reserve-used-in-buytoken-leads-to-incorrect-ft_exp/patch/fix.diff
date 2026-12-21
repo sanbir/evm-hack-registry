@@ -1,0 +1,13 @@
+--- a/test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft.sol
++++ b/test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft.sol
+@@ -109,8 +109,8 @@
+         debtToken.approve(address(market), debtTokenAmtIn);
+         market.mint(address(this), debtTokenAmtIn);
+         if (address(ft) == address(ft)) {
+-            uint256 ftReserve = getTransientFtReserve();
+-            // @> VULN: ftReserve ignores the FT minted on the line above, so extra GT debt is issued
++            uint256 ftReserve = getTransientFtReserve() + debtTokenAmtIn;
++            // FIX: market.mint added debtTokenAmtIn of FT; measure the shortfall against that balance
+             if (ftReserve < netOut + feeAmt) _issueFtToSelf(ftReserve, netOut + feeAmt);
+         }
+         ft.transfer(recipient, netOut);

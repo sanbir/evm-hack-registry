@@ -47,6 +47,36 @@ forge test -vv
 
 Require `staked[tokenId]` before computing the reward, and size the reward from the stake rather than from days held alone.
 
+## Fix
+
+**Require the NFT to be staked before claimReward mints Arkouda.** `claimReward` now checks `staked[tokenId]` after the holder check. Storage layout and the external interface are unchanged. The shipped Arkouda gates `claimRewards` with `isTokenOwner`, which requires `tokenOwner[id] == msg.sender` ([verified source](https://etherscan.io/address/0xaB84Ad4586EaE34B1849d790B51eF4Cd0CA58e65#code)). This reduction records the stake as `staked[tokenId]` and leaves `ownerOf` with the holder, so the same gate is `require(staked[tokenId], "not staked")`.
+
+```diff
+     function claimReward(uint256 tokenId) external {
+         require(ownerOf[tokenId] == msg.sender, "holder");
++        require(staked[tokenId], "not staked");
+         require(rewardGenerationStartTime != 0, "not started");
+         require(block.timestamp >= rewardGenerationStartTime, "before start");
+```
+
+**Why it stops the exploit.** Token 1 is minted and never staked. `claimReward(1)` still passes the holder check, then reverts with `not staked`. The `10 * 10 ARK` mint does not run, `run()` reverts, and the holder is paid 0 ARK instead of 100 ARK. A holder who calls `stakeCBWC` still mints 100 ARK after 10 days.
+
+**Provenance.** Zokyo recommended adding a staking contract and reimplementing Arkouda minting ([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-02-27-CWBC.md)). The verified deployment uses staking as the claim gate and starts `lastUpdate` at `stakeCBWC`. This patch adopts that gate on the reduction's `staked` flag. Accrual stays `daysHeld * BASE_REWARD`, which is the formula the PoC's staked path already uses. The existing `ArkoudaFixed` control uses the same `not staked` check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol](patch/src/test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward.sol); [test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward_patch.sol](test/56420-staking-is-not-used-to-calculate-arkouda-tokens-to-be-reward_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unstaked_holder_is_paid` (control, original code) | PASS: unstaked mint 100 ARK, staked mint the same 100 ARK |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not staked`; holder balance 0, `totalSupply` 0 |
+| `test_patched_stakedHolderStillPaid` (functionality) | PASS: unstaked claim reverts; after `stakeCBWC`, claim mints 100 ARK |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `staked[tokenId]` check that now reverts.
+
 ## References
 
 - AuditVault finding 56420

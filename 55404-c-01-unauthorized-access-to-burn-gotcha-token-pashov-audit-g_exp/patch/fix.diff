@@ -1,0 +1,39 @@
+--- a/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol
++++ b/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol
+@@ -36,15 +36,8 @@
+         balanceOf[to][id] = bal + amount;
+     }
+ 
+-    /// @dev `by` is caller-controlled.
+-    /// - If `by` is not the zero address, it must be either `from`,
+-    ///   or approved to manage the tokens of `from`.
+-    function burnFrom(address by, address from, uint256 id, uint256 amount) external {
+-        _burn(by, from, id, amount);
+-    }
+-
+     function burn(address from, uint256 id, uint256 amount) external {
+-        _burn(from, id, amount);
++        _burn(msg.sender, from, id, amount);
+     }
+ 
+     /// @dev Equivalent to `_burn(address(0), from, id, amount)`.
+@@ -86,7 +79,7 @@
+         beforeMint = token.balanceOf(VICTIM, ID);
+         endgame.mint(token, VICTIM, ID, AMOUNT);
+         afterMint = token.balanceOf(VICTIM, ID);
+-        token.burnFrom(address(0), VICTIM, ID, AMOUNT);
++        IGachaTokenV1(address(token)).burnFrom(address(0), VICTIM, ID, AMOUNT);
+         afterBurn = token.balanceOf(VICTIM, ID);
+         require(beforeMint == 0, "holder started empty");
+         require(afterMint == AMOUNT, "holder was not credited 100");
+@@ -94,3 +87,10 @@
+         require(token.burned() == AMOUNT, "100 tokens not burned");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched GachaToken no
++// longer exposes it.
++interface IGachaTokenV1 {
++    function burnFrom(address by, address from, uint256 id, uint256 amount) external;
++}

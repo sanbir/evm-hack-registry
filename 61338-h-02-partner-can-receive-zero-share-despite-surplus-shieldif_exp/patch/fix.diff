@@ -1,0 +1,20 @@
+--- a/test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol
++++ b/test/61338-h-02-partner-can-receive-zero-share-despite-surplus-shieldif.sol
+@@ -59,6 +59,7 @@
+ contract GluexRouter {
+     Token public token;
+     uint256 public lastPartnerShare;
++    uint256 public constant MIN_SHARE = 1;
+ 
+     constructor(Token token_) {
+         token = token_;
+@@ -75,7 +76,8 @@
+         slippage = 0;
+         if (quoted > 0) token.transfer(msg.sender, quoted);
+         if (surplus > 0 || slippage > 0) {
+-            // @> VULN: partnerSurplusShare may be 0, so this product is 0 and the partner is skipped
++            // FIX: reject a partner share below MIN_SHARE before the product
++            require(desc.partnerSurplusShare >= MIN_SHARE && desc.partnerSlippageShare >= MIN_SHARE, "partner share too low");
+             uint256 partnerSurplus = (surplus * desc.partnerSurplusShare) / 10000;
+             uint256 partnerSlippage = (slippage * desc.partnerSlippageShare) / 10000;
+             uint256 partnerShare = partnerSurplus + partnerSlippage;

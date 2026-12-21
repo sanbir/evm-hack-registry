@@ -76,6 +76,41 @@ The bidder pays 100 ether that a passive post_only order is not supposed to pay.
 
 Return 0 when `post_only` and `price_id <= askTree.best_offer()`, before the aggressive fee is computed.
 
+## Fix
+
+**Return 0 for a post_only bid priced at or below the best ask.** `placeOrder` now sets `reject` with `price_id <= best` instead of `price_id >= best`. The storage layout and the function signature are unchanged, and an order the guard does not reject still pays the aggressive commission. This is the comparison MixBytes records as fixed in [commit 70b15ec](https://github.com/longgammalabs/hanji-contracts/commit/70b15ec4d9e7578248141604503843716a67d875).
+
+```diff
+    function placeOrder(uint256 price_id, uint256 quantity, bool post_only) external returns (uint64) {
+        uint256 best = askTree.best_offer(); // S:best
+-        // @> VULN: inverted. Auditors require `if (price_id <= best) return 0`.
+-        bool reject = price_id >= best; // S:vuln
++        // Fixed: post_only returns 0 when price_id <= best.
++        bool reject = price_id <= best; // S:vuln
+        if (post_only && reject) { // S:gate
+            return 0;
+        }
+```
+
+**Why it stops the exploit.** `run()` still calls `placeOrder(90, 10_000, true)` while the best ask is 100. `90 <= 100` is true, so the call returns 0 before the notional or the fee is computed. The order id is 0, `feesTaken` stays 0, and the book’s quote balance stays 0. The bidder keeps the 100 ether.
+
+**Provenance.** MixBytes recommended `if (price_id <= askTree.best_offer()) return 0x0` and marks the finding Fixed in commit 70b15ec. That commit is not publicly readable. This model only has the inverted operator, so the patch is that comparison. `LOBFixed`, which the existing control test already uses, is left unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji.sol](patch/src/test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji.sol). [test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji_patch.sol](test/55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55168-incorrect-condition-for-post-only-orders-mixbytes-none-hanji_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_postOnlyBidPaysAggressiveCommission` (control, original code) | PASS: order id 1, fee 100 ether, book balance 100 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: order id 0, fee 0, book balance 0, bidder keeps 100 ether |
+| `test_patched_aggressiveFillStillCharges` (functionality) | PASS: a non-post_only order at 90 returns 1 and pulls 100 ether; a post_only bid at 100 returns 0 and adds no fee; a post_only bid at 101 returns 1 and pulls another 100 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `price_id <= best`, which is true for the bid at 90, so the order returns 0.
+
 ## How to reproduce
 
 ```bash

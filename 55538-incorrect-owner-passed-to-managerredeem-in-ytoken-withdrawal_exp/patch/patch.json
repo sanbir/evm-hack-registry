@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass owner, not msg.sender, to Manager.redeem",
+  "summary": "`YToken._withdraw` now calls `manager.redeem` with the ERC-4626 `owner` whose allowance was spent. The Manager burns that owner's shares, so a delegated redeem no longer debits the caller.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://sourcify.dev/#/lookup/1/0x5bf44d32260aee6b807c490e92ef0481d15ab493",
+    "note": "Cyfrin recommended passing `owner` to `manager.redeem` in YToken._withdraw and YTokenL2._withdraw. The finding records YieldFi fix commit adbb6fb (audited YieldFiLabs/contracts repo is gone; the commit URL 404s) and Cyfrin verified that `owner` is now passed. The live Ethereum YToken implementation 0x5bf44d32260aee6b807c490e92ef0481d15ab493 calls `IManager(manager).redeem(owner, address(this), asset(), shares, receiver, address(0), \"\")`. The patch applies that one-argument change to this PoC's synthetic YToken._withdraw; layout and interface are unchanged. YTokenL2 is not in this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "patched": "patch/src/test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol"
+    }
+  ],
+  "test": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected u1 shares wrongly burned to 0",
+    "label": "Reverts: delegated redeem burns the owner's 50 shares, so the run's check that u1's shares fell to 0 fails and the whole run is rolled back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+    "line": 85,
+    "title": "Fix: Manager.redeem is told the owner",
+    "text": "_withdraw still spends victim's allowance, then calls manager.redeem with owner (victim) instead of msg.sender (u1). The Manager is now asked to redeem the account that authorised the withdrawal."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "line": 141,
+      "title": "Same attack: victim approves u1 for 50 shares",
+      "text": "run() starts as before. The owner (victim) authorises u1 to redeem 50 of the victim's shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "line": 144,
+      "title": "u1 redeems on the victim's behalf",
+      "text": "u1 calls redeem(50, receiver, owner=victim), the same ERC-4626 delegated redemption as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "line": 85,
+      "title": "Fix: owner is passed to Manager.redeem",
+      "text": "_withdraw spends victim's allowance and now passes owner (victim), not msg.sender (u1), as the redeemer."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "line": 103,
+      "title": "Manager burns the owner's shares",
+      "text": "The Manager burns the account it was told: victim. Victim's 100 shares become 50; u1 still holds 50."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55538-incorrect-owner-passed-to-managerredeem-in-ytoken-withdrawal.sol",
+      "line": 154,
+      "title": "The wrong-account check reverts",
+      "text": "run() requires u1's shares to have fallen to 0. They are still 50, so the require reverts with \"expected u1 shares wrongly burned to 0\" and the whole run is rolled back: victim still holds 100, u1 still holds 50."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol
++++ b/test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol
+@@ -118,9 +118,10 @@
+         if (duration >= maxDuration) return maxEarned;
+ 
+         uint256 lastUpdateTs = checkpointTimestamp[account];
+-        // @> VULN: timeDiff is not capped at endTimestamp, so waiting past the end raises the payout
+-        uint256 timeDiff = nowTs - lastUpdateTs;
+-        // FIX: timeDiff = min(nowTs, endTimestamp) - lastUpdateTs
++        // FIX: timeDiff stops at endTimestamp so waiting past the end cannot raise the payout
++        uint256 timeDiffEnd = endTimestamp;
++        if (timeDiffEnd > nowTs) timeDiffEnd = nowTs;
++        uint256 timeDiff = timeDiffEnd - lastUpdateTs;
+         uint256 newDuration = duration + timeDiff;
+         if (newDuration >= maxDuration) newDuration = maxDuration;
+         uint256 ratio;

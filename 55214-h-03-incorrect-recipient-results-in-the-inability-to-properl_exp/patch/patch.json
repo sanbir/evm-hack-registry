@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint island shares to the Burve so redeem can burn them",
+  "summary": "The zero-tick range now calls `island.mint` with `address(this)`, matching the Uniswap range branch. `redeem` burns the Burve, which holds the shares, so the 1000 underlying can be paid back instead of staying in the island.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/e89ebff2c7daafc98e94c66e4273e4c366949c76",
+    "note": "Fixes-review commit e89ebff changes mintIsland from island.mint(shares, recipient) to island.mint(mintShares, address(this)), then deposits those shares with the station proxy for the recipient. This reduction has no station proxy and redeem already burns address(this), so the patch is only that recipient change. The audit recommendation was the same call. The reduction's mintToSelf flag no longer chooses the recipient; the constructor argument stays so the existing Exploit still deploys both Burves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55214-h-03-incorrect-recipient-results-in-the-inability-to-properl.sol",
+      "patched": "patch/src/test/55214-h-03-incorrect-recipient-results-in-the-inability-to-properl.sol"
+    }
+  ],
+  "test": "test/55214-h-03-incorrect-recipient-results-in-the-inability-to-properl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares went to the user",
+    "label": "Reverts with shares went to the user: the Burve holds the shares, and the island is not left holding 1000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 85,
+    "title": "Fix: island shares are minted to the Burve",
+    "text": "island.mint(mintShares, address(this)) credits the 1000 shares to the Burve. The user who called mint holds 0 island shares. The exploit then requires that balance to be 1000 and reverts, so the mint is rolled back and the island does not keep the 1000 underlying."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: mint 1000 on the island range",
+      "text": "run() calls burve.mint for 1000 on range (0, 0). That range is the island branch."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "The Burve pulls 1000 underlying from the caller",
+      "text": "transferFrom moves 1000 underlying from the exploit to the Burve. This pull is unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "Fix: the shares are minted to the Burve",
+      "text": "island.mint is called with address(this) and 1000 shares. The recipient argument is not the share holder."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "The island takes the 1000 and credits the Burve",
+      "text": "The island pulls 1000 underlying from the Burve and adds 1000 shares to the Burve. The user's island balance stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The user holds 0 island shares",
+      "text": "userShares reads island.balanceOf of the exploit. It is 0, because the 1000 shares sit on the Burve."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The exploit requires the user to hold the shares",
+      "text": "require(userShares == 1000) reverts with shares went to the user. The mint rolls back, so the island keeps 0 underlying and the caller still holds the 2000 seed."
+    }
+  ]
+}

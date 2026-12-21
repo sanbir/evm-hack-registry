@@ -1,0 +1,11 @@
+--- a/test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol
++++ b/test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol
+@@ -1863,7 +1863,7 @@
+ 
+         emit ReceivedCall(sender, key);
+ 
+-        IOracleTrigger(oracleTriggerAddress).dispatch(_origin, sender, key);
++        IOracleTrigger(oracleTriggerAddress).dispatch{value: msg.value}(_origin, sender, key);
+     }
+ 
+      function addToWhitelist(uint32 _origin, bytes32 _sender) onlyOwner external {

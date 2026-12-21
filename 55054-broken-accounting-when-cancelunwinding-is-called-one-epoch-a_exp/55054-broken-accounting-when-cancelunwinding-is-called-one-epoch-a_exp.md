@@ -75,3 +75,43 @@ Require `currentEpoch > position.fromEpoch` before cancelling, so the slope has 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.md
 - Spearbit report (infiniFi, March 2025, R0bert): https://github.com/spearbit/portfolio/blob/master/pdfs/InfiniFi-Spearbit-Security-Review-March-2025.pdf
 - Vulnerable function: `InfiniFi-Labs/infinifi-protocol` `src/locking/UnwindingModule.sol` `cancelUnwinding` (fixed in commit a765744). The blamed update is `point.totalRewardWeightDecrease -= position.rewardWeightDecrease` after `_getLastGlobalPoint`, which does not process `fromEpoch`.
+
+## Fix
+
+**Clear the pending slope when cancelling on fromEpoch.** `cancelUnwinding` still allows a cancel when `currentEpoch == fromEpoch`. On that epoch it subtracts `rewardWeightDecrease` from `rewardWeightDecreases[currentEpoch]` and leaves the global point's decrease alone. After `fromEpoch`, it still subtracts from the point. Storage layout and the external interface are unchanged. This is the branch in the launched [`UnwindingModule`](https://github.com/InfiniFi-Labs/infinifi-protocol/blob/a18ac868e08c2b7af110c325ad64ebb466e31878/src/locking/UnwindingModule.sol#L215-L223).
+
+```diff
+         GlobalPoint memory point = _getLastGlobalPoint();
+-        // @> VULN: fromEpoch has not been rolled in, but its slope is subtracted anyway.
+-        point.totalRewardWeightDecrease -= pos.rewardWeightDecrease;
++        if (currentEpoch == pos.fromEpoch) {
++            // if cancelling unwinding on the first epoch, the reward weight has not started
++            // decreasing yet, so we do not need to update the global point's slope
++            // instead, we cancel the slope change that will happen in the next epoch
++            rewardWeightDecreases[currentEpoch] -= pos.rewardWeightDecrease;
++        } else {
++            // if cancelling unwinding after the first epoch, we correct the global point's slope
++            point.totalRewardWeightDecrease -= pos.rewardWeightDecrease;
++        }
+         point.totalRewardWeight -= userRewardWeight;
+```
+
+**Why it stops the exploit.** The attack cancels when `currentEpoch` is 2, equal to `fromEpoch`, before that epoch is rolled in. The pending decrease of 100 is cleared and `totalRewardWeightDecrease` stays 200. The next roll is 200 - 150, so `settle` transfers the 800 instead of underflowing. `Exploit.run` then fails its own `require(settleReverted)`, and the run rolls back. The module's receipt balance stays 0.
+
+**Provenance.** Spearbit recommended `require(currentEpoch > position.fromEpoch)` and the report records that as fixed in `infinifi-contracts` commit `a765744` (that repository is no longer public). The launched source, from the first public commit [a18ac868](https://github.com/InfiniFi-Labs/infinifi-protocol/commit/a18ac868e08c2b7af110c325ad64ebb466e31878) and still on master, keeps the `>=` check and removes `rewardWeightDecreases[currentEpoch]` when `currentEpoch == fromEpoch`. The patch is that branch, including the protocol's comments. A later `rewardShares` decrement on master is not part of this bug and is not included. The Remediation section above quotes the recommendation, not this shipped branch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol](patch/src/test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a.sol); [test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a_patch.sol](test/55054-broken-accounting-when-cancelunwinding-is-called-one-epoch-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_next_epoch_locks_800` (control, original code) | PASS: 800 locked in the module, caller received 0, settle reverted |
+| `test_control_same_epoch_cancel_pays_800` (control, original code) | PASS: same-epoch cancel pays 800 and the module is empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `settle did not revert`; module balance 0, epoch stays 1, decrease stays 200e18 |
+| `test_patched_cancelOnFromEpochPays800` (cancel on fromEpoch) | PASS: global decrease kept at 200e18, caller paid 800e18, module empty |
+| `test_patched_cancelAfterFromEpochPays800` (cancel after fromEpoch) | PASS: global decrease 50e18, caller paid 800e18, module empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the subtraction from `rewardWeightDecreases[currentEpoch]`.

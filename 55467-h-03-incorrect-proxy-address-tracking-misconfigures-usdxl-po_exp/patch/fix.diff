@@ -1,0 +1,13 @@
+--- a/test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol
++++ b/test/55467-h-03-incorrect-proxy-address-tracking-misconfigures-usdxl-po.sol
+@@ -48,8 +48,8 @@
+     }
+ 
+     function _getUsdxlATokenProxy() public virtual returns (address) {
+-        // @> VULN: returns the implementation. Callers treat this as the aToken proxy.
+-        trackedProxy = address(usdxlAToken);
++        // FIX: store the aToken proxy the pool uses, not the implementation.
++        trackedProxy = address(usdxlATokenProxy);
+         return trackedProxy;
+     }
+ 

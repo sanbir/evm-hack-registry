@@ -101,3 +101,33 @@ Require `liquidity > 0` at the start of `beforeSwap`, which is what Valkyrie com
 
 - `severity/high`
 - `vuln/dos/frozen-funds` · `vuln/logic/missing-check` · `vuln/logic/incorrect-state-transition`
+
+## Fix
+
+**Reject swaps in `beforeSwap` while the position has no liquidity.** `beforeSwap` now requires `liquidity > 0` before it can set `hasAccruedFees`. Storage layout and the external interface are unchanged; `addLiquidity`, `_rebalance`, and `FullRangeHookFixed` are untouched. Paladin shipped this check ([Valkyrie commit 46fa611](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/46fa6111e3aee74913a05f2de72120fc70d4f032)); Cyfrin verified that `beforeSwap` now prevents swaps against zero liquidity.
+
+```diff
+     function beforeSwap() external {
+-        // @> VULN: liquidity is not checked, so a zero-liquidity swap still sets the flag
++        require(liquidity > 0); // FIX: reject a swap while the position has no liquidity
+         if (!hasAccruedFees) hasAccruedFees = true;
+     }
+```
+
+**Why it stops the exploit.** The run mints 1000 LP, approves the hook, then calls `beforeSwap` while `liquidity` is still 0. The new require fails, so `hasAccruedFees` stays false and `addLiquidity` is never reached. `run()` reverts with empty data and is rolled back: the depositor holds 0 LP, the hook holds 0, and `liquidity` stays 0. On the same patched hook, the empty `beforeSwap` still reverts, and `addLiquidity(1000 ether)` then credits the hook with 1000 LP.
+
+**Provenance.** Cyfrin recommended `require(poolManager.getLiquidity(poolId) > 0)` at the start of `beforeSwap`. Paladin fixed the finding in commit `46fa611`; Cyfrin verified that `FullRangeHook::beforeSwap` now prevents swaps against zero liquidity. The Valkyrie repository is not publicly reachable, so the shipped change is taken from those retest notes. This PoC stores the same quantity as `liquidity`, so the patch uses `require(liquidity > 0)` with no reason string, matching the recommendation. The write-up's earlier "report's fix" snippet adds the reason `"zero liquidity"`; the auditor's sample has no reason string. `FullRangeHookFixed` still uses that string and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol](patch/src/test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol); [test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com_patch.sol](test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_liq_swap_bricks_the_deposit` (control, original code) | PASS: empty swap sets `hasAccruedFees`; `addLiquidity` reverts; 1000 LP stays with the depositor; hook holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with empty data; after rollback the hook still rejects the empty swap and then accepts `addLiquidity(1000 ether)` |
+| `test_patched_depositAndSwapStillWork` (functionality) | PASS: first deposit of 1000 LP lands, a later swap sets the flag, and a second deposit of 500 LP rebalances and credits the hook with 1500 LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed hook. "Go to the fix" stops on the `require(liquidity > 0)` that now reverts the empty swap.

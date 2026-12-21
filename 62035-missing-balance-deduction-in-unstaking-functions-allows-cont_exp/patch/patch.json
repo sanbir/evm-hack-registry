@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct the staked amount and close the position on unstake",
+  "summary": "`unstake` now subtracts the paid amount from `StakingInfo.amount` and sets `isActive` from the remaining balance, as Sapien shipped in commit f647099. A second unstake of the same order sees an inactive position and reverts `inactive`, so the 100 SAPIEN stake is paid once and the other depositors' 900 stays in the pool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Sapien-io/sapien-contracts/commit/f647099b7988fa4d01fac6a9f3481d25e748527a",
+    "note": "Quantstamp SAP-1 recommended updating the staking position on unstake. The client first deducted in 4a45a4a, then shipped `info.amount -= amount; info.isActive = info.amount > 0` in f647099. This PoC unstakes the full recorded amount in one call, so those two writes close the position. The commit also added lock-period and amount checks that this reduction does not model. The shipped unstake wrote state after the transfer; the patch writes it first (checks-effects-interactions). Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "patched": "patch/src/test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol"
+    }
+  ],
+  "test": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inactive",
+    "label": "Reverts with inactive: the 100 SAPIEN stake is paid once, then the whole run rolls back and the pool keeps the other 900"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+    "line": 62,
+    "occurrence": 4,
+    "title": "Fix: the second unstake sees an inactive position and reverts",
+    "text": "The first unstake already subtracted 100 from the recorded amount and set isActive to false. The second call to the same orderId hits require(info.isActive) and reverts inactive. The revert unwinds the stake and the first payout, so the attacker still holds 100 SAPIEN and the pool still holds the other depositors' 900."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 108,
+      "title": "Same attack: the attacker approves a 100 SAPIEN stake",
+      "text": "run() starts exactly as before. Other depositors already have 900 SAPIEN sitting in the staking contract."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 109,
+      "title": "One staking position of 100 is opened",
+      "text": "stake() records order 1 as active for 100 and pulls the tokens in. The pool holds 1,000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 112,
+      "title": "The first unstake is submitted for the same order",
+      "text": "unstake still pays the recorded 100. What changes is that the position is closed before the transfer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 64,
+      "title": "The recorded amount is still 100, so the payout check passes",
+      "text": "require(amount > 0) succeeds on the first unstake. The next two lines then subtract 100 from the position and clear isActive before any tokens move."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 67,
+      "title": "The 100 SAPIEN is transferred once, after the position is closed",
+      "text": "The recorded amount is already 0 and isActive is already false when the 100 SAPIEN leaves. The original code paid here and left the position live."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 113,
+      "title": "The same order is unstaked a second time",
+      "text": "The original run paid another 100 here. The patched position is already closed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol",
+      "line": 62,
+      "occurrence": 4,
+      "title": "Fix: the second unstake reverts inactive",
+      "text": "require(info.isActive) fails. The revert unwinds the first payout and the stake. The attacker still holds 100 SAPIEN and the other depositors' 900 stays in the pool."
+    }
+  ]
+}

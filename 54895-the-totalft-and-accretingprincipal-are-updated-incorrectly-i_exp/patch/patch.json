@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract each withdrawal from totalFt once",
+  "summary": "`withdrawAssets` no longer subtracts `amount` inside the cash branch and again after the branch. A 50 FT withdrawal cuts `_totalFt` and `_accretingPrincipal` by 50, so the remaining 150 shares can be withdrawn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-structure/termmax-contract/blob/88a88597948ca1aca216986ec73de5e37a57de7b/contracts/v1/vault/OrderManager.sol#L180-L235",
+    "note": "Contest OrderManager.withdrawAssets subtracted amount inside the assetBalance >= amount branch and again after the if/else. The published OrderManager removes the in-branch subtraction and subtracts once after the branch (scaled by DECIMAL_BASE_SQ, a later 1e18 accounting change this 1:1 model does not use). Cantina's recommendation instead deleted the trailing lines and kept the in-branch ones; Cantina records that as PR 4 and PR 5, which are not in the public contest snapshot. This patch follows the published function: one subtraction after the branch. The model's else branch also subtracted before the trailing lines, which the contest OrderManager never did; those lines are removed so that path cannot subtract twice. It still reverts InsufficientFunds when cash is short, before the subtraction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54895-the-totalft-and-accretingprincipal-are-updated-incorrectly-i.sol",
+      "patched": "patch/src/test/54895-the-totalft-and-accretingprincipal-are-updated-incorrectly-i.sol"
+    }
+  ],
+  "test": "test/54895-the-totalft-and-accretingprincipal-are-updated-incorrectly-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ft",
+    "label": "Reverts with ft: totalFt is 150 after the 50 FT withdrawal, so the run's check that it fell to 100 fails and nothing stays locked"
+  },
+  "fix": {
+    "contract": "0x46ae57e279d78a0d7827faa7ce170b321ea32bf9",
+    "line": 106,
+    "title": "Fix: the withdrawal is subtracted once",
+    "text": "The cash branch transferred 50 and did not subtract. This is the only update, so totalFt and accretingPrincipal go from 200 to 150. The second subtraction, which used to take them to 100, is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "200 FT is deposited",
+      "text": "totalFt, accretingPrincipal, and the share supply all start at 200, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "50 shares are withdrawn",
+      "text": "The vault holds 200, so withdrawAssets takes the branch that pays the assets immediately."
+    },
+    {
+      "contract": "0x46ae57e279d78a0d7827faa7ce170b321ea32bf9",
+      "line": 96,
+      "title": "The vault already holds enough FT",
+      "text": "assetBalance is 200 and amount is 50, so the immediate-pay branch transfers 50 and does not touch the totals."
+    },
+    {
+      "contract": "0x46ae57e279d78a0d7827faa7ce170b321ea32bf9",
+      "line": 106,
+      "title": "Fix: the 50 is subtracted once",
+      "text": "totalFt and accretingPrincipal fall by 50, to 150, which matches the 150 FT still in the contract."
+    },
+    {
+      "contract": "0x46ae57e279d78a0d7827faa7ce170b321ea32bf9",
+      "line": 106,
+      "occurrence": 5,
+      "title": "The remaining 150 is subtracted once",
+      "text": "The second withdrawal pays 150. This same line runs again and takes totalFt and accretingPrincipal from 150 to 0. The call returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The short-total check fails",
+      "text": "The run requires totalFt after the first withdrawal to be 100. It is 150, so require reverts with ft and the whole run rolls back. The vault keeps no locked balance."
+    }
+  ]
+}

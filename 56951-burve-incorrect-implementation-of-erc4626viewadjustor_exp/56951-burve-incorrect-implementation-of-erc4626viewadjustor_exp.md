@@ -78,3 +78,39 @@ cd 56951-burve-incorrect-implementation-of-erc4626viewadjustor_exp && forge test
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **add 100e18 of nominal value, get charged the inflated 110e18 shares instead of the fair ~90.9e18, overpaying ~19e18 shares stuck in the pool**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Swap `toNominal` and `toReal` back to the ERC4626 conversion directions.** `toNominal` now returns `convertToAssets` and `toReal` returns `convertToShares`. Storage layout and the external interface are unchanged. This is the fix Burve shipped ([commit c14995d](https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c)).
+
+```diff
+     function toNominal(address token, uint256 real, bool) external view returns (uint256 nominal) {
+         IERC4626 vault = getVault(token);
+-        return vault.convertToShares(real); // reversed: real->nominal should use convertToAssets
++        return vault.convertToAssets(real);
+     }
+
+     function toReal(address token, uint256 nominal, bool) external view returns (uint256 real) {
+         IERC4626 vault = getVault(token);
+-        return vault.convertToAssets(nominal); // @> VULN: nominal->real must use convertToShares; convertToAssets inflates the required token amount ~1.1x -> user overpays
++        return vault.convertToShares(nominal);
+     }
+```
+
+**Why it stops the exploit.** `addValueSingle` still asks `toReal(100e18)` for the share amount to pull. With the 1.1x peg that now returns `convertToShares(100e18) = 90909090909090909090` instead of `110e18`. The PoC then requires `userPaid == 110e18` and reverts with `toReal did not return the inflated convertToAssets amount`, so the `19090909090909090910`-share overpayment is never credited. An honest deposit of the same `100e18` nominal value charges `90909090909090909090` shares.
+
+**Provenance.** Sherlock issue 113 recommended reversing the two helpers. Burve shipped that swap in commit `c14995d` for both the `uint256` and `int256` overloads. This PoC only reproduces the `uint256` overloads, so the patch applies the same two-line swap there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol](patch/src/test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol); [test/56951-burve-incorrect-implementation-of-erc4626viewadjustor_patch.sol](test/56951-burve-incorrect-implementation-of-erc4626viewadjustor_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reversedAdjustor_overpays` (control, original code) | PASS: user paid 110e18 shares, fair 90909090909090909090, overpaid 19090909090909090910 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `toReal did not return the inflated convertToAssets amount`; a direct `addValueSingle(100e18)` charges 90909090909090909090 shares |
+| `test_patched_conversionsAndDepositStillWork` (functionality) | PASS: `toNominal(100e18)` = 110e18, `toReal(100e18)` = 90909090909090909090, honest deposit charges that fair amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed adjustor. "Go to the fix" stops on `toReal`'s `convertToShares` return.

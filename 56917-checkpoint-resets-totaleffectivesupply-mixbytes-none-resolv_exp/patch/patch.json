@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the current totalEffectiveSupply for the zero address",
+  "summary": "`updateEffectiveBalance` returns the passed-in `total` when the user is `address(0)`, and computes `total + newEffectiveBalance - oldEffectiveBalance`. Checkpointing the zero address leaves `totalEffectiveSupply` at 1,000, so Alice's later checkpoint credits her 1,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x253c6e08db15e2912cf3afe5a89f2a7a4d8f2784#code",
+    "note": "MixBytes recommended returning the current totalEffectiveSupply for the zero address and adding before subtracting (https://github.com/mixbytes/audits_public/blob/master/Resolv/Staking/README.md#1-checkpoint-resets-totaleffectivesupply). The client commentary names resolv-contracts commit 56f2fe95; that GitHub repo currently 404s. The verified deployed library ResolvStakingCheckpoints at 0x253c6e08db15e2912cf3afe5a89f2a7a4d8f2784 returns _params.totalEffectiveSupply for address(0) and sets newTotalEffectiveSupply = _params.totalEffectiveSupply + newEffectiveBalance - oldEffectiveBalance. This patch applies those two lines to the PoC reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "patched": "patch/src/test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol"
+    }
+  ],
+  "test": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw checkpoint should revert",
+    "label": "Reverts with withdraw checkpoint should revert: totalEffectiveSupply stays 1,000, Alice's checkpoint succeeds and her claimable is 1,000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+    "line": 69,
+    "title": "Fix: the zero address returns the current total",
+    "text": "updateEffectiveBalance returns total (1,000) instead of 0. checkpoint stores that as totalEffectiveSupply, so the recorded supply stays equal to Alice's 1,000 of effective balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "line": 148,
+      "title": "Same run: Alice is seeded with 1,000 of effective stake",
+      "text": "run() starts as before. totalEffectiveSupply and her effective balance are both 1,000. lastUpdate is 0, so this block's timestamp of 1 is the whole reward window."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "line": 49,
+      "title": "The true supply is 1,000",
+      "text": "This is the denominator a fair reward accrual uses."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "line": 150,
+      "title": "Anyone checkpoints the zero address",
+      "text": "updateCheckpoint is permissionless and accepts address(0), as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "line": 69,
+      "title": "Fix: the zero address returns the current total",
+      "text": "The function returns 1,000. checkpoint stores 1,000 as totalEffectiveSupply. The reward index for the window is advanced against that same 1,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol",
+      "line": 80,
+      "title": "Alice's checkpoint updates the supply without underflow",
+      "text": "1,000 plus 1,000 minus 1,000 stays 1,000. Her claimable is credited 1,000. The run then requires that this checkpoint reverted, so it reverts with withdraw checkpoint should revert and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject enableSessionKey when the session key is already mapped to a wallet",
+  "summary": "enableSessionKey() now reverts with `SessionKeyAlreadyExists` when `sessionKeyToWallet[sessionKey]` is already set, before `sessionData` is overwritten or another lock is pushed. A second enable of the same key can no longer replace the first window or authorize a 1000 spend.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify recommended reverting when sessionData[sessionKey][wallet].live is true. Etherspot instead shipped a uniqueness check in enableSessionKey: if sessionKeyToWallet[sessionKey] != address(0) revert SessionKeyAlreadyExists (commit bbbbf946, first round of audit fixes). The patch applies that shipped check to this PoC's CredibleAccountModule, using the reduced error name SessionKeyAlreadyExists. via-IR records four entries into the check per enableSessionKey call, so the reverting second call is occurrence 5."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "patched": "patch/src/test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol"
+    }
+  ],
+  "test": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SessionKeyAlreadyExists(0x3333333333333333333333333333333333333333)",
+    "label": "Second enable reverts with SessionKeyAlreadyExists: the 1000 lock is never added and the wallet is not spent"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+    "line": 78,
+    "occurrence": 5,
+    "title": "Fix: the second enable reverts because the key is already mapped",
+    "text": "enableSessionKey now requires sessionKeyToWallet[sessionKey] to be empty. The first enable stored this wallet, so the second call reverts with SessionKeyAlreadyExists before sessionData is overwritten and before the 1000 lock is pushed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "line": 169,
+      "title": "Same attack: the wallet is funded with 1000",
+      "text": "run() still mints 1000 to the smart wallet and approves the module, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "line": 171,
+      "title": "The session key is enabled for the first time",
+      "text": "validUntil is the first window and the lock is 100. sessionKeyToWallet is still empty, so this call is allowed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "line": 78,
+      "occurrence": 1,
+      "title": "The new uniqueness check passes on the first enable",
+      "text": "sessionKeyToWallet[sessionKey] is address(0), so enableSessionKey stores the first session and maps the key to this wallet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "line": 174,
+      "title": "The same key is enabled again",
+      "text": "The second call still uses a later validUntil and a lock of 1000. In the vulnerable run this overwrote the first session."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol",
+      "line": 78,
+      "occurrence": 5,
+      "title": "Fix: the duplicate enable reverts",
+      "text": "sessionKeyToWallet[sessionKey] is already this wallet, so the call reverts with SessionKeyAlreadyExists. The 1000 lock is never pushed, validUntil stays the first window, and spend of 1000 never runs."
+    }
+  ]
+}

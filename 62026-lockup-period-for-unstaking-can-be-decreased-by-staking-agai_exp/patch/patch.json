@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Floor the combined unlock at the existing unlock and the new unlock",
+  "summary": "On a top-up, `stake` still computes the amount-weighted average of the two unlock times, then raises that average to at least the position's current unlock and the new stake's unlock. A larger shorter deposit can no longer pull the stored unlock earlier.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Sapien-io/sapien-contracts/commit/c926eed4e5d707a63f34736158bd79873b8e0411",
+    "note": "Quantstamp recommended rejecting any additional stake whose lockup is shorter than the current one. Sapien instead kept the weighted average and floored it at the remaining existing lockup and the new stake's lockup (commit c926eed, SAP-2). The second cited commit 3427950 only adds a review summary. This PoC stores an absolute unlock timestamp rather than a lockup duration, so the same floor is applied to those timestamps: unlock = max(weighted average, current unlock, new unlock)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "patched": "patch/src/test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol"
+    }
+  ],
+  "test": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unlock moved earlier",
+    "label": "Reverts with unlock moved earlier: the 30-day top-up is accepted, the 365-day unlock stays, and 11000 tokens are not pulled forward"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+    "line": 70,
+    "title": "Fix: the average is raised back to the 365-day unlock",
+    "text": "The weighted average of the 365-day unlock and the 30-day unlock is earlier than the stored unlock. The floor sets averaged back to p.unlock, so the 1000-token commitment is not shortened."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "line": 93,
+      "title": "Same attack: mint 11000 staking tokens",
+      "text": "run() starts exactly as before. The whole position will be pulled into the vault."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "line": 95,
+      "title": "Stake 1000 for 365 days",
+      "text": "The first stake sets the unlock. The average path is not used yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "line": 99,
+      "title": "Stake 10000 for 30 days",
+      "text": "The vault still mixes the two unlock times by amount, then applies the new floor."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "line": 70,
+      "title": "Fix: the earlier average is raised to the stored unlock",
+      "text": "averaged is earlier than p.unlock, so it is replaced with the original 365-day timestamp. The 30-day deposit cannot pull the unlock forward."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol",
+      "line": 104,
+      "title": "The run reverts: the unlock did not move earlier",
+      "text": "unlockAfter equals unlockBefore, so require(unlockAfter < unlockBefore) reverts with unlock moved earlier. The whole run is rolled back and the vault holds no tokens."
+    }
+  ]
+}

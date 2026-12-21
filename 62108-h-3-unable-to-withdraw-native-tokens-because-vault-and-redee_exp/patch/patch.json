@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the vault ETH balance when the asset is the native sentinel",
+  "summary": "`Vault.getLiquidAssets` and `BasicRedeemHook.getLiquidAssets` now return the account's ETH balance when `asset` is `0xEeee…eEEeE`, matching Mellow's `TransferLibrary.balanceOf`. ERC-20 assets still use `balanceOf`. Native redeem queries no longer revert, so `processWithdraw` can pay deposited ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/pull/10",
+    "note": "Sherlock recorded the fix as PR #10. The first protocol commits added the native branch (ShareModule 9f10630: if asset == ETH return address(this).balance; BasicRedeemHook 1ab63c56: the same for vault and subvault balances). PR #10 then moved that branch into TransferLibrary.balanceOf, which returns account.balance for ETH and IERC20.balanceOf otherwise. This reduced PoC has no TransferLibrary, so the patch applies the same native-vs-ERC20 branch at the two getLiquidAssets call sites. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol",
+      "patched": "patch/src/test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol"
+    }
+  ],
+  "test": "test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "getLiquidAssets must revert for native",
+    "label": "Reverts with getLiquidAssets must revert for native: the query returns the vault ETH balance, so the PoC's brick assertion fails and the 1 ETH is not stuck"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol",
+    "line": 56,
+    "title": "Fix: native getLiquidAssets returns the vault ETH balance",
+    "text": "When asset is the native sentinel, the no-hook path returns address(this).balance instead of calling IERC20.balanceOf on 0xEeee…eEEeE. The query succeeds and reports the deposited ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same run: redeem path queries getLiquidAssets",
+      "text": "run() deposits the exploit's ETH into the native vault and calls vault.getLiquidAssets(), as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol",
+      "line": 56,
+      "title": "Fix: the query returns the vault ETH balance",
+      "text": "asset is the native sentinel, so getLiquidAssets returns address(this).balance instead of calling balanceOf on 0xEeee…eEEeE. The call succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "getLiquidAssets no longer reverts",
+      "text": "The low-level call succeeds, so getLiquidAssetsReverted is false. The redeem queue can read the liquid native balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The brick assertion reverts the run",
+      "text": "require(getLiquidAssetsReverted) fails with \"getLiquidAssets must revert for native\". The run is rolled back; the native withdraw path is no longer bricked."
+    }
+  ]
+}

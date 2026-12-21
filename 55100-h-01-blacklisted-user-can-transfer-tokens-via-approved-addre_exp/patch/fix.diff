@@ -1,0 +1,10 @@
+--- a/test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol
++++ b/test/55100-h-01-blacklisted-user-can-transfer-tokens-via-approved-addre.sol
+@@ -44,6 +44,7 @@
+     }
+ 
+     function transferFrom(address from, address to, uint256 amount) public virtual notBlacklisted returns (bool) {
++        if (isBlacklisted[from]) revert AccountIsBlacklisted();
+         uint256 allowed = allowance[from][msg.sender];
+         require(allowed >= amount, "allow");
+         if (allowed != type(uint256).max) allowance[from][msg.sender] = allowed - amount;

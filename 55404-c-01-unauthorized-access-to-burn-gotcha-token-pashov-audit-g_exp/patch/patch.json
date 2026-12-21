@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete burnFrom and pass msg.sender into burn",
+  "summary": "`burnFrom` is removed and `burn` calls `_burn(msg.sender, from, id, amount)`, matching the deployed GachaToken. A caller who is not the holder and was never approved can no longer burn another account's Gotcha tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0xb5ec907d0e80f9a1ca9c1942d69fb558e01140d4",
+    "note": "Pashov C-01 recommended deleting burnFrom and changing burn to _burn(msg.sender, from, id, amount). The report marks C-01 Resolved after reviewing fix commit beb094fca6d90dccb810ecc5ad0eafc42a3cec5d in the private onchain-heroes/och-contracts repo. The verified deployed GachaToken has no burnFrom; its burn passes msg.sender. A stranger's burn(holder, ...) reverts NotOwnerNorApproved. The patch applies that shipped change to this reduction. Because burnFrom is gone, the patched Exploit reaches the old selector through IGachaTokenV1 so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "patched": "patch/src/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol"
+    }
+  ],
+  "test": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data on burnFrom: the holder keeps 100 of id 1 and burned stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+    "line": 82,
+    "title": "Fix: burnFrom is gone, so the burn call reverts",
+    "text": "The exploit still sends burnFrom(address(0), holder, 1, 100). The patched GachaToken has no function for that selector and no fallback, so the call reverts with empty data. The holder's balance stays 100 and burned stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 79,
+      "title": "Holder starts with no Gotcha tokens",
+      "text": "balanceOf(holder, id 1) is 0 before Endgame credits the holder."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 80,
+      "title": "Endgame mints 100 of id 1 to the holder",
+      "text": "The authorized minter credits the holder. The caller of the later burn is not that holder and has no approval."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 16,
+      "title": "The minter forwards the credit",
+      "text": "Endgame is the only address GachaToken.mint accepts. This call is the legitimate credit of 100 tokens."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 36,
+      "title": "The holder's balance becomes 100",
+      "text": "id 1 is credited only because msg.sender is Endgame. The later burn call is a separate path."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 82,
+      "title": "The same burnFrom calldata is sent",
+      "text": "run() still calls burnFrom(address(0), holder, 1, 100) through IGachaTokenV1, the same selector and arguments as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol",
+      "line": 82,
+      "title": "Fix: the call reverts",
+      "text": "burnFrom is no longer on GachaToken, so the call reverts with empty data. The holder still has 100 of id 1 and burned is still 0."
+    }
+  ]
+}

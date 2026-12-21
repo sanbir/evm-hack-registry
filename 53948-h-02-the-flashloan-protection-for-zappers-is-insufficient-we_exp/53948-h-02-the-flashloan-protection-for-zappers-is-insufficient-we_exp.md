@@ -93,3 +93,54 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.md
 - Recon report (Bold, 2025-03-23): https://github.com/solodit/solodit_content/blob/main/reports/Recon%20Audits/2025-03-23-bold-report.md
 - Upstream: https://github.com/liquity/bold/blob/57c2f13fe78f914cab3d9736f73b4e0ffc58e022/contracts/src/Zappers/LeverageWETHZapper.sol
+
+## Fix
+
+**Call back only the contract that started the flash loan.** `FlashLoanProvider` stores `msg.sender` in `receiver` and reverts with `Flash loan not properly initiated` unless the named recipient is that caller. It then calls the cached receiver and clears the slot. `flashLoan` keeps the same arguments. `Zapper` gains `leverDown`, which only the trove owner can call; that call is what makes the provider call the zapper back. `ZapperFixed` is unchanged.
+
+```diff
+ contract FlashLoanProvider {
++    // Initiator of the in-flight loan. Cleared before the callback (CEI).
++    address public receiver;
++
+     function flashLoan(address recipient, uint256 amount, bytes calldata userData) external {
++        // FIX: call back the initiator, never a caller-chosen recipient
++        receiver = msg.sender;
++        require(recipient == receiver, "Flash loan not properly initiated");
+         LeverDownTroveParams memory params = abi.decode(userData, (LeverDownTroveParams));
+-        ILever(recipient).receiveFlashLoanOnLeverDownTrove(params, amount);
++        address receiverCached = receiver;
++        receiver = address(0);
++        ILever(receiverCached).receiveFlashLoanOnLeverDownTrove(params, amount);
+     }
+ }
+
++    // Owner entry. The provider then calls back this contract, because msg.sender is the zapper.
++    function leverDown(address troveOwner, address to) external {
++        require(msg.sender == troveOwner, "LZ: Caller not trove owner");
++        flashLoanProvider.flashLoan(address(this), 40, abi.encode(LeverDownTroveParams(troveOwner, to)));
++    }
++
+     function receiveFlashLoanOnLeverDownTrove(LeverDownTroveParams memory _params, uint256 _effectiveFlashLoanAmount)
+         external
+     {
+```
+
+**Why it stops the exploit.** `run()` still calls `flashLoan` with the zapper as recipient and a payload that names the victim and the attacker. `receiver` is the exploit, so `recipient == receiver` fails and the call reverts with `Flash loan not properly initiated` before `receiveFlashLoanOnLeverDownTrove`. The trove stays at 100 collateral and 40 debt. The attacker's COLL balance stays 0.
+
+**Provenance.** This is the fix Liquity shipped in `BalancerFlashLoan` ([commit d72dcb1](https://github.com/liquity/bold/commit/d72dcb1bb2c8cbefd5ea37350d921d1bb7736da1)), which ChainSecurity records as CS-BOLD-002 corrected in Version 2. [Version 4](https://github.com/liquity/bold/commit/ce0128a31922b4f7f5d79efb57ca6d1cfe6616d0) clears `receiver` before the callback. Recon's recommended sample is an operation id on the zapper callback (`callback was started by this contract`); that sample stays in `ZapperFixed`. This provider has no separate vault callback, so the recipient argument the exploit already passes is rejected when it is not the initiator. The synthetic zapper had no owner entry. Shipped `leverDownTrove` checks the caller with `_requireSenderIsOwnerOrRemoveManagerAndGetReceiver` before `makeFlashLoan`. Here that check is `msg.sender == troveOwner`, because this model has no trove NFT. The Impact section's revert string is the report's sample. The patched run reverts with `Flash loan not properly initiated`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol](patch/src/test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol). [test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we_patch.sol](test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unsolicited_flash_loan_extracts_equity` (control, original code) | PASS: 60 COLL extracted, caller balance 60, victim collateral 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Flash loan not properly initiated`; collateral stays 100, debt stays 40, attacker balance 0 |
+| `test_patched_ownerLeverDownPaysEquity` (owner lever-down) | PASS: a stranger reverts `LZ: Caller not trove owner`; the owner receives 60 COLL and the trove is cleared |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed provider. "Go to the fix" stops on the `require` that rejects the zapper as recipient.

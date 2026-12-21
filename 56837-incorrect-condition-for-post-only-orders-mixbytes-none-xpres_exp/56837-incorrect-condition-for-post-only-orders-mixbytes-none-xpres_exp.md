@@ -76,6 +76,41 @@ The bidder pays 100 ether that a passive post_only order is not supposed to pay.
 
 Return 0 when `post_only` and `price_id <= askTree.best_offer()`, before the aggressive fee is computed.
 
+## Fix
+
+**Reject a post_only bid when price_id <= the best ask.** `placeOrder` now sets the reject flag with `price_id <= best`. A post_only bid at 90 against a best ask of 100 returns 0 before the aggressive fee is computed. Storage layout and the external interface are unchanged. This is the comparison MixBytes recommended, and the live OnchainCLOB uses `price_id <= askTrie.best_offer()` for bids.
+
+```diff
+         uint256 best = askTree.best_offer(); // S:best
+-        // @> VULN: inverted. Auditors require `if (price_id <= best) return 0`.
+-        bool reject = price_id >= best; // S:vuln
++        // FIX: reject a post_only bid when price_id <= best, as MixBytes recommended.
++        bool reject = price_id <= best; // S:vuln
+         if (post_only && reject) { // S:gate
+             return 0;
+         }
+```
+
+**Why it stops the exploit.** The attack places a post_only bid at price_id 90 while the best ask is 100. On the original code `90 >= 100` is false, so the order is treated as a match and 100 ether of aggressive commission is pulled. With the fix `90 <= 100` is true, `placeOrder` returns 0, `feesTaken` stays 0, the LOB's QUOTE balance stays 0, and the bidder keeps 100 ether. The run completes with 0 profit.
+
+**Provenance.** MixBytes recommended flipping the sign to `if (price_id <= askTree.best_offer()) return 0x0` ([XPress OnchainCLOB report](https://github.com/mixbytes/audits_public/blob/master/XPress/OnchainCLOB/README.md#2-incorrect-condition-for-post_only-orders); the same finding is in the [Hanji OnchainCLOB report](https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md#2-incorrect-condition-for-post_only-orders)). The report marks it Fixed in hanji-contracts commit `70b15ec4`. That repository is private. The verified OnchainCLOB implementation on Sonic (`0xEd50C171F85A9C8b8F875079b256F7B9123d295F`) uses `price_id <= askTrie.best_offer()` for bids. Bid `price_id`s are inverted in `_genPriceId`, so `<=` is the crossing check. The patch applies that comparison to this PoC's `LOB.placeOrder`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol](patch/src/test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol); [test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres_patch.sol](test/56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 56837-incorrect-condition-for-post-only-orders-mixbytes-none-xpres_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_postOnlyBidPaysAggressiveCommission` (control, original code) | PASS: post_only bid matched, 100 ether aggressive commission pulled |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `orderId` 0, `feeCharged` 0, bidder keeps 100 ether, LOB QUOTE balance 0 |
+| `test_patched_aggressiveOrderStillPaysFee` (functionality) | PASS: a non-post_only order still matches and pays the 100 ether fee |
+| `test_patched_postOnlyBidPaysNothing` (functionality) | PASS: a post_only bid at 90 returns 0 and charges nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed LOB. "Go to the fix" stops on `price_id <= best`, which now rejects the post_only bid.
+
 ## How to reproduce
 
 ```bash

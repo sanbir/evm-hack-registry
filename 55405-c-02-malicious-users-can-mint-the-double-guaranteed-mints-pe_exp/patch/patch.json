@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "OR the free-mint flag into the full aux word",
+  "summary": "`_ogMint` now reads the full aux word and writes `_aux | (numOfRings << 3)`, so the paid-mint count in bits 24-63 survives the free mint. The second guaranteed batch then sees `already == 10` and reverts with `CapReached`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/OnchainHeroes-security-review_2025-01-13.md",
+    "note": "Pashov Audit Group C-02 recommends reading the full aux word once and ORing the free-mint flag into it. The report names a fixes-review commit on the private onchain-heroes/och-contracts repo; that source is not public, so the recommendation is applied to this PoC's HeroERC721A. Layout and the external ogMint interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "patched": "patch/src/test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol"
+    }
+  ],
+  "test": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CapReached()",
+    "label": "Reverts with CapReached: the free mint keeps the paid count of 10, so the second batch of 10 is refused and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+    "line": 66,
+    "occurrence": 1,
+    "title": "Fix: the free mint writes the full aux word",
+    "text": "_ogMint now ORs the free-mint flag into the aux word it just read. After the first batch that word already holds 10 in bits 24-63, so the write keeps those bits and only sets the free-mint field to 5."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 99,
+      "title": "Same attack: first guaranteed batch of 10",
+      "text": "run() starts as before. ogMint(free=false, qty=10, rings=5) is within the cap of 10."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 56,
+      "title": "The paid count is stored in aux bits 24-63",
+      "text": "next is 10. Those bits are the only memory of how many guaranteed mints were already taken."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 101,
+      "title": "The holder takes the free mint",
+      "text": "ogMint(free=true, qty=0, rings=5) is the allowed one-time free mint. It still rewrites aux."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 66,
+      "occurrence": 1,
+      "title": "Fix: the paid bits survive the free-mint write",
+      "text": "The write is _aux | (5 << 3). Bits 24-63 still hold 10, so the cap does not look unused."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 103,
+      "title": "The same guaranteed batch is requested again",
+      "text": "ogMint(free=false, qty=10, rings=5) now reads a paid count of 10, not 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 52,
+      "occurrence": 3,
+      "title": "The paid count is still 10",
+      "text": "already is _getAux >> 24. The free-mint write left bits 24-63 intact, so this read returns 10."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/55405-c-02-malicious-users-can-mint-the-double-guaranteed-mints-pe.sol",
+      "line": 54,
+      "occurrence": 4,
+      "title": "The second batch reverts with CapReached",
+      "text": "already is 10 and next is 20, past 5 * 2. The call reverts with CapReached, so the second batch of 10 is not minted."
+    }
+  ]
+}

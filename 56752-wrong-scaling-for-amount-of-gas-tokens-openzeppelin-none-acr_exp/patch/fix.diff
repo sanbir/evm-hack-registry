@@ -1,0 +1,17 @@
+--- a/test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol
++++ b/test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol
+@@ -44,10 +44,10 @@
+         gasTerm = L2_GAS_PRICE * l2GasLimit;
+         requiredL1CallValue = submissionCost + gasTerm;
+         fair = requiredL1CallValue / SCALE;
+-        // @> VULN: 18-decimal getL1CallValue is withdrawn in the token's own decimals
+-        balanceOf[FUNDER] -= requiredL1CallValue;
+-        balanceOf[INBOX] += requiredL1CallValue;
+-        pulled = requiredL1CallValue;
++        // FIX: scale the 18-decimal call value to the 6-decimal token (ceil, as Across PR #589)
++        balanceOf[FUNDER] -= (requiredL1CallValue + SCALE - 1) / SCALE;
++        balanceOf[INBOX] += (requiredL1CallValue + SCALE - 1) / SCALE;
++        pulled = (requiredL1CallValue + SCALE - 1) / SCALE;
+         overcharge = pulled - fair;
+         require(gasTerm == 1e16, "gas term");
+         require(submissionCost == 1e16, "submission");

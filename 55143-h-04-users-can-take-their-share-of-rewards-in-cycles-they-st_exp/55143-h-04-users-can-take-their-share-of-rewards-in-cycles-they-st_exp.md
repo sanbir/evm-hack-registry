@@ -85,6 +85,70 @@ The claimant receives 1000 reward tokens for cycle 2 even though every one of th
 
 Snapshot the user's share of `_rewardPoolRewards` at unstake and pay only that snapshot. Do not pay the live balance of a cycle the user has already left.
 
+## Fix
+
+**Freeze the caller's share of the open cycle at unstake.** `closeCycle` records `reward * r.shares / poolShares` for the cycle being closed, subtracts that share from the cycle, and `claimRewardsToOwed` adds the snapshot instead of reading the closing cycle's live balance. Completed cycles are still paid from the balance they already held. The storage addition is one mapping appended after `_rewardPoolRewards`. The function signatures are unchanged.
+
+```diff
+     mapping(uint256 => mapping(uint256 => uint256)) public _rewardPoolRewards;
++    // Share of the open cycle frozen at unstake. Appended; earlier slots stay put.
++    mapping(address => uint256) internal frozenCycleReward;
+```
+
+```diff
+     function closeCycle(address user, uint256 cycleId) external {
+         require(msg.sender == address(this), "vault");
+         ClaimableReward storage r = _userRewardPoolClaimableReward[user][POOL];
+-        // @> VULN: cycleEnd is the in-progress cycle, so rewards funded after this unstake stay inside the claim window.
++        uint256 poolShares = _rewardPoolShares[POOL][cycleId];
++        uint256 reward = _rewardPoolRewards[POOL][cycleId];
++        // FIX: freeze this user's share of the open cycle and take it out of the pool.
++        uint256 owed = reward * r.shares / poolShares;
++        frozenCycleReward[user] = owed;
++        _rewardPoolRewards[POOL][cycleId] = reward - owed;
++        _rewardPoolShares[POOL][cycleId] = poolShares - r.shares;
+         r.cycleEnd = cycleId;
+         require(r.cycleEnd == cycleId, "cycle not closed");
+     }
+```
+
+```diff
+         uint256 c = r.cycleStart;
+-        while (c <= r.cycleEnd) {
++        // Completed cycles only. The closing cycle was frozen in closeCycle.
++        while (c < r.cycleEnd) {
+             uint256 reward = _rewardPoolRewards[POOL][c];
+             uint256 shares = _rewardPoolShares[POOL][c];
+             uint256 slice = reward * r.shares / shares;
+             paid += slice;
+             _rewardPoolRewards[POOL][c] = reward - slice;
+             c += 1;
+         }
++        paid += frozenCycleReward[msg.sender];
++        frozenCycleReward[msg.sender] = 0;
+         rewardsToken.transfer(msg.sender, paid);
+```
+
+**Why it stops the exploit.** The run stakes 100, rolls those shares onto cycle 2, and unstakes while cycle 2's reward balance is 0, so the snapshot is 0. `acceptPositionManagerRewards(1000)` then adds 1000 to cycle 2. The claim pays the snapshot, not that 1000, and `require(paid == 1000)` reverts with `did not take 1000`. The run rolls back. The same calls without that require return `paid` 0 and leave the 1000 in cycle 2; the vault's token balance is 1000.
+
+**Provenance.** Shieldify H-04 recommends distributing rewards more fairly ([Surge security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md)). The report has no sample code, and the team response is Acknowledged, with no fix commit. The snapshot is that recommendation applied to this reduction. Removing the caller's shares from the cycle keeps a staker who is still in it whole: Alice, who leaves a 1000-token cycle, receives 500, and Bob receives 900 after a further 400 is accepted. The report also describes a partial cycle on entry. This run stakes before any reward is accepted, so `stake` is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol](patch/src/test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol). [test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st_patch.sol](test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_takes_rewards_funded_after_unstake` (control, original code) | PASS: attacker balance 1000, cycle 2 emptied |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `did not take 1000`; the same calls without that require pay 0 and leave 1000 in cycle 2 |
+| `test_patched_accruedShareIsPaidAndLaterDepositsStay` (functionality) | PASS: 650 paid (250 from the completed cycle + 400 frozen at unstake); the later 1000 stays in cycle 2 |
+| `test_patched_twoStakersKeepTheirOwnAccrual` (functionality) | PASS: Alice receives 500, Bob receives 900 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed vault. "Go to the fix" stops on the snapshot stored in `closeCycle`.
+
 ## How to reproduce
 
 ```bash

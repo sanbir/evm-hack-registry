@@ -1,0 +1,11 @@
+--- a/test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol
++++ b/test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol
+@@ -6,7 +6,7 @@
+     mapping(address=>mapping(uint256=>uint256)) internal _score;
+     mapping(uint256=>uint256) public totalProposals;
+     function _getMaxScore(uint256 virtualId) internal view returns(uint256) { return totalProposals[virtualId]; }
+-    function _initValidatorScore(uint256 virtualId,address validator) internal { _baseValidatorScore[validator][virtualId] = _getMaxScore(virtualId); // @> VULN: new validators inherit every historical proposal as engagement
++    function _initValidatorScore(uint256 virtualId,address validator) internal { _baseValidatorScore[validator][virtualId] = 0; // FIX: base score starts at zero; only actual votes count
+         // FIX: initialize the base score to zero and account only for actual votes.
+     }
+     function addProposal(uint256 id) external { totalProposals[id]++; }

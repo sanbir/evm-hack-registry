@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert unless the book receives the full credited amount",
+  "summary": "`receiveTokens` measures the token balance before and after `transferFrom` and reverts unless the increase equals `amount`. A 5000 pull that delivers 4500 is rejected, so no credit is booked and the later withdraw cannot take tokens the book never received.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/XPress/OnchainCLOB/README.md#1-incorrect-handling-of-fee-on-transfer-tokens",
+    "note": "MixBytes marks the finding Fixed in longgammalabs/hanji-contracts commit 70b15ec4d9e7578248141604503843716a67d875. That repository returns 404, so the commit diff could not be copied. The report says the revised LOB adds _safeTransferFromWithBalanceCheck (spelled _safeTansferFromWithBalanceCheck in the summary) and reverts when the balance change is not the expected amount; fee-on-transfer tokens are unsupported. This patch adds that check to LOB.receiveTokens. The PoC's existing LOBFixed contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "patched": "patch/src/test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol"
+    }
+  ],
+  "test": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee-on-transfer",
+    "label": "Reverts with fee-on-transfer: the 5000 victim pull delivered 4500, so no credit is booked and the attacker never withdraws 1000 extra FEE"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+    "line": 60,
+    "title": "Fix: revert unless the full amount arrived",
+    "text": "The victim's 5000 pull delivered 4500. require(got == amount) reverts with fee-on-transfer, so the nominal 5000 credit is never booked. The rest of run() never executes, and the attacker does not withdraw 1000 FEE the book never received."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "line": 125,
+      "title": "Victim deposits 5000 nominal",
+      "text": "run() starts as before. The victim deposits 5000 of the fee token. The book is about to pull that amount."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "line": 57,
+      "title": "Snapshot the book balance",
+      "text": "receiveTokens records the book's token balance before the pull."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "line": 58,
+      "title": "The pull delivers 4500",
+      "text": "transferFrom of 5000 sends 4500 to the book. The 10 percent fee never arrives."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "line": 59,
+      "title": "got is 4500",
+      "text": "got is the balance delta, 4500, not the requested 5000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56840-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-x.sol",
+      "line": 60,
+      "title": "Fix: the short delivery reverts",
+      "text": "require(got == amount) fails. The revert undoes the pull, so no credit is booked and the attacker never withdraws tokens the book did not receive."
+    }
+  ]
+}

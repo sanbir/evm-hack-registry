@@ -1,0 +1,26 @@
+--- a/test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol
++++ b/test/55537-all-ccip-messages-reverts-when-decoded-cyfrin-none-yieldfi-m.sol
+@@ -19,7 +19,7 @@
+ }
+ 
+ struct BridgeSendPayload {
+-    uint32 dstId; // @audit BUG: Chainlink selectors are uint64 and exceed uint32.max
++    uint64 dstId; // FIX: Chainlink selectors are uint64
+     address to;
+     address token;
+     uint256 amount;
+@@ -35,10 +35,10 @@
+ 
+     function decodeBridgeSendPayload(bytes memory _data) internal view returns (BridgeSendPayload memory) {
+         if (_data.length != DATA_LENGTH) revert WrongDataLength();
+-        // @audit reverts here: a uint64 chain selector has bits above bit 32, so
+-        // abi.decode into uint32 fails the high-bit validation.
+-        (uint32 dstId, address to, address token, uint256 amount, bytes32 trxnType) =
+-            abi.decode(_data, (uint32, address, address, uint256, bytes32));
++        // FIX: a uint64 chain selector has bits above bit 32, so
++        // abi.decode into uint64 keeps those high bits.
++        (uint64 dstId, address to, address token, uint256 amount, bytes32 trxnType) =
++            abi.decode(_data, (uint64, address, address, uint256, bytes32));
+         if (trxnType != Constants.BRIDGE_SEND_HASH) revert WrongData();
+         if (dstId == 0) revert WrongData();
+         if (to == address(0)) revert WrongAddressEncoding();

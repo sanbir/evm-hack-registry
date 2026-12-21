@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem the full locked amount to the options contract on exercise",
+  "summary": "On exercise, `_exercise` now calls `pool.send` with `option.lockedAmount` to the options contract, pays `profit` to the user, and returns any remainder to the pool. `send()` therefore unlocks the full option size, so a partial early payout no longer leaves `lockedAmount - profit` counted as locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/7",
+    "note": "0x52 recommended that BufferBinaryPool.send always unlock the entire option amount. Buffer shipped PR #7 instead: _exercise redeems option.lockedAmount to the options contract, sends profit to the user, and returns the remainder to the pool. The patch applies that payout path. The same PR also moved LpProfit/LpLoss onto the options contract and reformatted BufferBinaryPool; those unrelated changes are omitted. The patched Options copy re-points relative imports at the unchanged originals so it compiles from patch/src. The Playground exploit copy re-points its imports so Exploit deploys the patched Options."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/core/BufferBinaryOptions.sol",
+      "patched": "patch/src/src/core/BufferBinaryOptions.sol",
+      "exploitContractName": "BufferBinaryOptions"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol",
+      "patched": "patch/src/test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol"
+    }
+  ],
+  "test": "test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no funds locked",
+    "label": "Reverts with no funds locked: lockedAmount returns to 0 after the partial early exercise, so the Playground check that 50.14 USDC stayed locked fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "src/core/BufferBinaryPool.sol",
+    "line": 206,
+    "occurrence": 2,
+    "title": "Fix: send() unlocks the full 100 USDC option size",
+    "text": "Exercise now asks the pool to send option.lockedAmount (100 USDC) to the options contract. send() still subtracts the amount sent, so lockedAmount falls by 100 and returns to 0. The user is paid the partial profit afterwards, and the remainder returns to the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol",
+      "line": 113,
+      "title": "Same run: the option still locks 100 USDC",
+      "text": "createFromRouter still locks the full 100 USDC option size against LP liquidity."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol",
+      "line": 118,
+      "title": "Early exercise still pays a partial profit",
+      "text": "unlock still takes the early-exercise path, so the Black-Scholes payout is a partial 49.86 USDC, below the 100 USDC locked size."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "src/core/BufferBinaryPool.sol",
+      "line": 206,
+      "occurrence": 2,
+      "title": "Fix: lockedAmount falls by the full 100 USDC",
+      "text": "send() still subtracts the amount sent. That amount is now 100 USDC, so lockedAmount returns to 0 even though the user received only 49.86 USDC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55634-h-02-bufferbinarypool-can-permanently-lock-funds-on-early-ex.sol",
+      "line": 124,
+      "title": "The stuck-lock check reverts",
+      "text": "run() still requires lockedAmount == amount - profit and lockedAmount > 0. lockedAmount is 0, so require(..., \"no funds locked\") reverts and the LP's full-share withdrawal is never blocked."
+    }
+  ]
+}

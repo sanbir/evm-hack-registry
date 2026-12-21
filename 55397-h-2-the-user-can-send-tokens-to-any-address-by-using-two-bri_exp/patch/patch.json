@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the bridge recipient to be the burned holder while transfers are locked",
+  "summary": "`bridgeSend` now requires `to == from` while `isBridgedTokensTransferLocked` is set. This reduction burns the `from` argument, so the check is the stand-in for THORWallet's `Titn._send` rule that the destination must be the sender. A locked holder can still bridge to their own address, but tokens cannot be credited to anyone else. Storage layout and the rest of the interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/THORWallet/TGT-TITN-merge-contracts/commit/059afd5d9e87d0deb4fcd7f18c4f1cc53060703d",
+    "note": "Code4rena recommended disabling send while locked, or adding _validateTransfer to mint/burn. THORWallet instead restricted the OFT send recipient (PR #4, commits 8b65b79 and 059afd5): while isBridgedTokensTransferLocked, _sendParam.to must be msg.sender, and _debit burns msg.sender. This reduction's bridgeSend burns the from argument the caller chooses, so the equivalent check is to == from, with the shipped revert string. _credit / bridgeCredit is left unchanged, as in the protocol fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55397-h-2-the-user-can-send-tokens-to-any-address-by-using-two-bri.sol",
+      "patched": "patch/src/test/55397-h-2-the-user-can-send-tokens-to-any-address-by-using-two-bri.sol"
+    }
+  ],
+  "test": "test/55397-h-2-the-user-can-send-tokens-to-any-address-by-using-two-bri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Must bridge to your own address",
+    "label": "Reverts with Must bridge to your own address: USER2 stays at 0, user1 keeps 1e18 TITN"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 103,
+    "title": "Fix: bridgeSend rejects a recipient other than the burned holder",
+    "text": "While isBridgedTokensTransferLocked is true, bridgeSend requires to == from. user1's bridge to USER2 reverts with Must bridge to your own address, so bridgeCredit never runs and USER2 stays at 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Direct transfer still reverts under the lock",
+      "text": "run() starts as before. user1's ordinary transfer to USER2 still fails, and USER2's balance is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same bridge call to USER2",
+      "text": "user1 calls bridgeTo(USER2, 1e18), the same path that used to credit USER2."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 103,
+      "title": "Fix: the recipient must be the burned holder",
+      "text": "bridgeSend checks to == from because transfers are locked. USER2 is not the burned holder, so the call reverts with Must bridge to your own address. USER2 receives nothing and user1 keeps 1e18."
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Key utilization data by vault and asset",
+  "summary": "`rate` now stores `index`, `lastUpdate`, and the utilization multiplier under `utilizationData[vault][asset]`, the mapping CAP Labs shipped in PR #100. `accrue` reads the vault configured for that asset, so a caller-supplied vault can no longer overwrite the slot that charges the borrower.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/100",
+    "note": "Trail of Bits TOB-CAP-12 recommended access control or a vault allowlist. CAP Labs instead refactored utilizationData to vault => asset => UtilizationData (PR #100, merge b48cd1a). RateOracle still calls rate(vault, asset) with the vault in the admin-set utilization payload. This reduction has no oracle, so accrue reads vaultOf[asset], set by the constructor deployer. The Exploit getter is updated from utilizationData(asset) to utilizationData(vault, asset) so the nested mapping compiles; run() still calls rate(evil) then accrue(asset, lender)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "patched": "patch/src/test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol"
+    }
+  ],
+  "test": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "charged",
+    "label": "Reverts with charged: accrue reads the unset configured vault, charges 0, and the adapter keeps all 6000 collateral"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+    "line": 102,
+    "title": "Fix: accrue reads the configured vault, not the caller-supplied one",
+    "text": "rate(evil) still stores utilization 5, but only under utilizationData[evil][asset]. accrue now reads utilizationData[vaultOf[asset]][asset]. vaultOf is unset, so the multiplier is 0, interest is 0, and run() reverts on require(charged == 5000)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 130,
+      "title": "Same attack: rate is called with the attacker's vault",
+      "text": "run() still calls adapter.rate(evil, ASSET). The vault address is not allowlisted; what changed is where the return values are stored."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 80,
+      "title": "The vault still reports an index of 9",
+      "text": "currentUtilizationIndex is still an external call on the address that was passed. It returns 9e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 85,
+      "title": "Utilization is still read from the same vault",
+      "text": "lastUpdate for this vault-asset pair is 0, so elapsed equals the block timestamp and utilization() returns 5e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 89,
+      "title": "Fix: index and lastUpdate are stored under this vault",
+      "text": "The writes go to utilizationData[evil][ASSET], not a shared asset slot. A later reader that uses the configured vault does not see index 9."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 131,
+      "title": "accrue still runs for the same asset",
+      "text": "run() calls accrue(ASSET, exploit), as before. The charge now comes from the vault configured for ASSET."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61535-unvalidated-vault-address-in-vaultadapter-allows-interest-r.sol",
+      "line": 102,
+      "title": "Fix: the configured vault's multiplier is 0",
+      "text": "vaultOf[ASSET] is unset, so the stored multiplier is 0. Interest is 0, the adapter keeps 6000 collateral, and require(charged == 5000) reverts with charged."
+    }
+  ]
+}

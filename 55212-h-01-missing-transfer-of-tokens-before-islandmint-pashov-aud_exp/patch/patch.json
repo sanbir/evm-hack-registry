@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the caller's underlying onto the island before minting shares",
+  "summary": "`Burve.mint` now `transferFrom`s `uint256(liq)` underlying from the caller onto the island before `island.mint`. The island balance `mintRange` reads is that payment. A caller who has not approved the pull reverts, and no shares are minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/0bd8da31e1c65a3b67e1b68c852c4074b84458ac",
+    "note": "Commit 0bd8da3 (H-01, #19) adds mintIsland: it pulls token0 and token1 from msg.sender onto Burve, approves the island, then calls island.mint. Kodiak's mint spends that approval. This reduction's Island.mint does not pull; it reads its own underlying balance and then mints liq. The same intent, in this model, is the transfer already used by BurveFixed: transferFrom the caller onto the island for uint256(liq) before island.mint. Approving the island would not move tokens here. The recipient argument is unchanged; the later recipient change is H-04, a different commit. BurveFixed in the same file is the existing control and is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol",
+      "patched": "patch/src/test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud.sol"
+    }
+  ],
+  "test": "test/55212-h-01-missing-transfer-of-tokens-before-islandmint-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowance",
+    "label": "Reverts with allowance: the caller never approved a pull, so no ILP is minted and the island holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 108,
+    "title": "Fix: the mint pulls underlying before shares are minted",
+    "text": "transferFrom pulls uint256(liq) underlying from the caller onto the island. The exploit contract is the caller and has neither the tokens nor an approval, so the pull reverts with allowance. island.mint does not run, and the attacker receives no ILP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same run: 1000 underlying is minted to the attacker",
+      "text": "run() starts as before. fundAttacker mints 1000 underlying to the attacker. That balance is what a paying mint would pull, and this caller never approves it."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The attacker holds 1000 before the mint",
+      "text": "readBefore stores the attacker's underlying balance, 1000. Burve still has no allowance from that balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "mintFree calls Burve.mint for 1000 shares",
+      "text": "The recipient is the attacker. The caller of Burve.mint is the exploit contract, which holds 0 underlying."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Burve.mint is invoked with the attacker as recipient",
+      "text": "burve.mint(ATTACKER, 1000) is the same call as before. The pull is from msg.sender, the exploit, not from the recipient."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 108,
+      "title": "Fix: the pull reverts",
+      "text": "transferFrom asks for 1000 underlying from the exploit. Its allowance is 0, so the token reverts with allowance. island.mint never runs. The revert rolls the run back: the attacker holds 0 ILP and the island holds 0 underlying."
+    }
+  ]
+}

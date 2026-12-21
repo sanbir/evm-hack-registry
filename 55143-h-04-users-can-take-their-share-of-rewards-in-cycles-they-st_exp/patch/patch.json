@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Freeze the caller's share of the open cycle at unstake",
+  "summary": "`closeCycle` freezes the caller's share of the open cycle and removes it from the pool. `claimRewardsToOwed` pays that snapshot for the closing cycle, so the 1000 accepted after unstake stays in the cycle and `require(paid == 1000)` reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md",
+    "note": "Shieldify H-04 recommends a fairer reward distribution. The report has no sample code and the team response is Acknowledged, with no fix commit. The patch is that intent for this reduction: snapshot the caller's share of the open cycle in closeCycle, remove that share from the pool, and pay the snapshot instead of the live balance. Rewards accepted while the user was still staked are still paid. The report also describes a partial cycle on entry; this run stakes before any reward is accepted, so the patch does not change stake."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol",
+      "patched": "patch/src/test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol"
+    }
+  ],
+  "test": "test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not take 1000",
+    "label": "Reverts with did not take 1000: the claim pays the unstake snapshot, which is 0, so the run does not receive the 1000 accepted after unstake"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 73,
+    "title": "Fix: the open cycle's share is frozen",
+    "text": "frozenCycleReward[user] stores reward * r.shares / poolShares for the cycle being closed. Here that is 0. The same share is subtracted from the cycle, so a later acceptPositionManagerRewards is not part of this claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Stake 100 shares in cycle 1",
+      "text": "cycleStart is set to cycle 1 and the pool records 100 shares. No rewards have been accepted."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Cycle 1 ends and the shares roll forward",
+      "text": "endCycleIfNeeded copies the 100 shares onto cycle 2 and advances currentCycleId to 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Unstake at the start of cycle 2",
+      "text": "The user leaves before any reward is accepted for cycle 2. closeCycle runs on that open cycle."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "Fix: the open cycle's share is frozen at 0",
+      "text": "The cycle's reward balance is 0, so owed is 0. That snapshot is stored and the user's 100 shares are removed from cycle 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "1000 rewards are accepted after the unstake",
+      "text": "acceptPositionManagerRewards mints 1000 into the vault and adds them to cycle 2. The user is no longer in the cycle."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 112,
+      "title": "The claim pays the snapshot, not the live 1000",
+      "text": "Completed cycles contribute 0. paid then adds frozenCycleReward, which is 0. Cycle 2's 1000 is not included."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The run required 1000 and reverts",
+      "text": "require(paid == 1000) fails with did not take 1000. The run rolls back, so the 1000 is not taken."
+    }
+  ]
+}

@@ -73,3 +73,36 @@ cd 56956-burve-noopvault-donation-attack-drains-assets-from-a-closure_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: the attacker front-runs with 1 wei, donates 2e18, and the honest 1e18 Closure deposit mints **zero shares** and redeems nothing. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Give NoopVault a decimals offset of 2.** `NoopVault` now overrides `_decimalsOffset()` to return `2`, so ERC4626 share math uses `10 ** 2 = 100` virtual shares instead of the default `1`. Storage layout and the external interface are unchanged.
+
+This is the fix Burve shipped ([commit 2460f2b](https://github.com/itos-finance/Burve/commit/2460f2bbaf59cf4fd294f9bcc69b573f81ef6aa5), [PR 79](https://github.com/itos-finance/Burve/pull/79)).
+
+```diff
+     ) ERC20(name, symbol) ERC4626(asset) {}
++
++    function _decimalsOffset() internal view override returns (uint8) {
++        return 2;
++    }
+ }
+```
+
+**Why it stops the exploit.** The original vault minted 1 share for the attacker's 1-wei first deposit. After a 2e18 donation, `previewDeposit(1e18)` computed `floor(1e18 * 2 / (2e18 + 2)) = 0`, so the honest deposit transferred 1e18 in and minted nothing. With offset 2 the same 1-wei deposit mints 100 shares. The exploit's `require(attackerShares == 1, "front-run did not mint the first share")` then reverts, the donation and the honest deposit never run, and the sink holds 0 BGT. Replaying those same amounts against a fresh patched vault without that require, the honest 1e18 deposit mints 99 shares and redeems 993311036789297659 assets instead of 0.
+
+**Provenance.** Sherlock H-7 recommended virtual assets/shares. Burve implemented that as `_decimalsOffset() == 2` on `NoopVault`. The patch adds that override verbatim. The PoC's ERC4626 double already converts with `totalSupply + 10 ** _decimalsOffset()`, matching OpenZeppelin.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol](patch/src/test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure.sol); [test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure_patch.sol](test/56956-burve-noopvault-donation-attack-drains-assets-from-a-closure_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_noopVaultDonationAttack_drainsClosure` (control, original code) | PASS: 1-wei deposit mints 1 share; honest 1e18 deposit mints 0 shares and redeems 0; sink holds 1e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `front-run did not mint the first share`; vault empty, sink holds 0 |
+| `test_patched_depositRedeemAndDonationLeaveShares` (functionality) | PASS: 1e18 deposit/redeem round-trips; after the same donation the honest deposit mints 99 shares and redeems 993311036789297659 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on `_decimalsOffset()` returning 2.

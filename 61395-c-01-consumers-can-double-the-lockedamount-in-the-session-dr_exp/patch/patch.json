@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require claimedAmount to be zero before consuming a lock",
+  "summary": "`_validateTokenData` now accepts a token only when `claimedAmount` is still 0, as Etherspot shipped in commit 1fd7c99. A second batch item for the same lock fails validation, so the wallet loses the 1000 lock once and `claim` can settle the session.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/1fd7c99c9e9f33b54e77dea06b547cb99b9866e2",
+    "note": "Shieldify recommended adding tokens[i].claimedAmount == 0 to the condition in _validateTokenData. Etherspot shipped that check in commit 1fd7c99 (Second round of audit fixes, 9 July 2025). The patch applies that condition to this PoC's CredibleAccountModule; CredibleAccountModuleFixed, storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "patched": "patch/src/test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol"
+    }
+  ],
+  "test": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock was counted twice",
+    "label": "Reverts with lock was counted twice: claimedAmount stays 1000, the caller takes no extra, the wallet keeps 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+    "line": 86,
+    "occurrence": 4,
+    "title": "Fix: the second item fails because claimedAmount is no longer zero",
+    "text": "The first item set claimedAmount to 1000. The second item still matches the lock amount and the wallet still holds 2000, but claimedAmount == 0 is now false, so validation returns false and the second pull never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 217,
+      "title": "Same attack: the wallet is funded and approves the module",
+      "text": "run() starts as before. The smart wallet receives 2000 SES. The next statement approves the module so the session can pull the lock."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 219,
+      "title": "A session locks 1000",
+      "text": "enableSession records lockedAmount 1000 and claimedAmount 0 for this session key."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 220,
+      "title": "The two-item batch is submitted",
+      "text": "executeBatch still validates both items for the same locked amount before either transfer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 88,
+      "occurrence": 1,
+      "title": "The first item consumes the lock once",
+      "text": "claimedAmount is 0, so the first item passes and claimedAmount becomes 1000. That is the one consumption the lock allows."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 86,
+      "occurrence": 4,
+      "title": "Fix: the second item is rejected",
+      "text": "The second validation requires claimedAmount == 0. It is already 1000, so the item fails. claimedAmount stays 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 107,
+      "title": "Only the invoice receives the lock",
+      "text": "The first item still pulls 1000 from the wallet to the invoice. The second pull is skipped, so the caller receives nothing and the wallet keeps 1000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol",
+      "line": 222,
+      "title": "The double-count check reverts",
+      "text": "run() requires claimedAmount to be 2000. It is 1000, so the require reverts with lock was counted twice and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol
++++ b/test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol
+@@ -72,16 +72,20 @@
+         }
+ 
+         uint256 totalRewards = 0;
++        uint48 newLast = lastClaimedEpoch;
+         for (uint48 epoch = lastClaimedEpoch + 1; epoch < currentEpoch; ++epoch) {
+             uint256 rewardsAmount = epochRewards[epoch];
+-            if (rewardsAmount == 0) continue;
++            // FIX: stop at the first epoch that has not been distributed yet
++            if (rewardsAmount == 0) break;
+             uint256 share = operatorShares[epoch][msg.sender];
+-            if (share == 0) continue;
+-            totalRewards += rewardsAmount * share / BPS;
++            if (share > 0) {
++                totalRewards += rewardsAmount * share / BPS;
++            }
++            newLast = epoch;
+         }
+ 
+         if (totalRewards == 0) revert NoRewardsToClaim(msg.sender);
+-        lastEpochClaimedOperator[msg.sender][rewardsToken] = currentEpoch - 1; // @> VULN: skips epochs not yet distributed
++        lastEpochClaimedOperator[msg.sender][rewardsToken] = newLast; // FIX: store the last distributed epoch paid
+         Token(rewardsToken).transfer(recipient, totalRewards);
+     }
+ }

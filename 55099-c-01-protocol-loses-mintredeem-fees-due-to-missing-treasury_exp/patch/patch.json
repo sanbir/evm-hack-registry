@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit mint and redeem fees to the token treasury",
+  "summary": "`custodianMint` mints the fee to `treasury`, and `redeem` transfers the fee there before burning only the net. `treasury` is the token itself, so a 1,000 mint and a 1,000 redeem at 10% leave 200 beraBTC on the token instead of destroying it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Terplayer-BeraBTC-Security-Review.md",
+    "note": "Shieldify C-01 says to add a treasury address and credit mint and redeem fees to it. The report's fixes commit 4e6ba26757bed822416a51de3feba96ad469c158 is recorded as Fixed, but github.com/batoshidao/bera-bitcoin returns 404, so the patch follows the recommendation and the accounting already in this file's BeraBitcoinFixed (mint the fee, transfer the redeem fee, burn only the net). The Exploit still deploys `new BeraBitcoin()` with no argument and is otherwise unchanged, so `treasury` is set to the token in the constructor. BeraBitcoinFixed is left as the external-treasury control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol",
+      "patched": "patch/src/test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol"
+    }
+  ],
+  "test": "test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee sitting in token contract",
+    "label": "Reverts with fee sitting in token contract: the token holds both 100 beraBTC fees, so the run's check that nothing was retained fails and the 200 is rolled back"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 64,
+    "title": "Fix: the redeem fee is transferred, not burned",
+    "text": "redeem computes the 100 beraBTC fee, transfers it to treasury (the token), and burns only the remaining 900. The 100 is no longer inside the burn."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Same run: seed the user with 1,000 beraBTC",
+      "text": "run() starts as before. seed is fee-free and gives the user 1,000 beraBTC to redeem."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The user redeems the full 1,000",
+      "text": "doRedeem calls redeem(1000). The fee is 100 beraBTC at the 10% rate."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 64,
+      "title": "Fix: the redeem fee is transferred to the token",
+      "text": "The 100 beraBTC fee moves to treasury, which is the token itself. Only the 900 net is burned afterwards. The token's balance is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Custodian mints a gross 1,000",
+      "text": "doMint calls custodianMint for 1,000. The user should receive 900 and the treasury the other 100."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 53,
+      "title": "Fix: the mint fee is minted to the token",
+      "text": "After 900 is minted to the user, the 100 fee is minted to treasury. The token's balance is now 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "The token holds 200 beraBTC",
+      "text": "contractBalance reads balanceOf(token), which is 200. The empty Treasury contract the exploit created is still at 0; it was never passed in."
+    },
+    {
+      "contract": "exploit",
+      "line": 227,
+      "title": "The run reverts because the fee was retained",
+      "text": "assertHarm requires contractBalance == 0. It is 200, so the require reverts with fee sitting in token contract and the whole run rolls back."
+    }
+  ]
+}

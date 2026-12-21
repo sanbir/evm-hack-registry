@@ -1,0 +1,19 @@
+--- a/test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol
++++ b/test/61239-division-by-zero-in-rewards-distribution-can-cause-permane.sol
+@@ -139,12 +139,14 @@
+     function _calculateOperatorShare(uint48 epoch, address operator) internal {
+         uint96[] memory assetClasses = l1Middleware.getAssetClassIds(); // Gets CURRENT asset classes
+         for (uint256 i = 0; i < assetClasses.length; i++) {
+-            uint256 operatorStake = l1Middleware.getOperatorUsedStakeCachedPerEpoch(epoch, operator, assetClasses[i]);
+             uint256 totalStake = l1Middleware.totalStakeCache(epoch, assetClasses[i]); // past epoch
+             uint16 assetClassShare = rewardsSharePerAssetClass[assetClasses[i]];
++            if (totalStake == 0 || assetClassShare == 0) continue; // FIX: skip zero historical stake
+ 
++            uint256 operatorStake = l1Middleware.getOperatorUsedStakeCachedPerEpoch(epoch, operator, assetClasses[i]);
++
+             uint256 shareForClass = Math.mulDiv(
+-                Math.mulDiv(operatorStake, BASIS_POINTS_DENOMINATOR, totalStake), // @> DIVISION BY ZERO: totalStake == 0 for historical epoch
++                Math.mulDiv(operatorStake, BASIS_POINTS_DENOMINATOR, totalStake),
+                 assetClassShare,
+                 BASIS_POINTS_DENOMINATOR
+             );

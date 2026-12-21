@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a sqrt price outside the FullRangeHook ticks",
+  "summary": "`movePrice` now requires the new sqrt price to sit strictly inside `TickMath.getSqrtPriceAtTick(MIN_TICK)` and `TickMath.getSqrtPriceAtTick(MAX_TICK)`, the same bound Paladin added in `afterSwap`. A move to Uniswap tick 887272 reverts with `Outside tick range`, so the first mint still quotes inside the hook range.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/abbb673014b77f46119eb24a62f4d0fef2c9ff1d",
+    "note": "Cyfrin recommended rejecting a slot0 sqrt price outside the hook ticks in afterSwap (require sqrtPriceX96 > getSqrtPriceAtTick(MIN_TICK) && sqrtPriceX96 < getSqrtPriceAtTick(MAX_TICK), \"Outside tick range\"). Paladin shipped commit abbb673; Cyfrin verified that FullRangeHook::afterSwap now prevents the square root price from exiting the intended tick range. The Valkyrie repository is not publicly reachable, so the shipped change is taken from that retest note and the recommendation's check. This PoC has no afterSwap: movePrice is the stand-in for a swap that writes slot0, so the same bound is applied there. quote, mint, and the tick constants are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+      "patched": "patch/src/test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol"
+    }
+  ],
+  "test": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Outside tick range",
+    "label": "Reverts with Outside tick range: price stays at 1:1, the 100+100 first mint still works"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+    "line": 207,
+    "title": "Fix: movePrice rejects a sqrt price outside the hook ticks",
+    "text": "movePrice now requires nextPrice to be strictly above getSqrtPriceAtTick(-887220) and strictly below getSqrtPriceAtTick(887220). The run asks for getSqrtPriceAtTick(887272), so the require fails with Outside tick range and sqrtPriceX96 stays at the 1:1 price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+      "line": 252,
+      "title": "Same attack: the depositor is funded with 100 token0",
+      "text": "run() starts as before. The same 100 is minted for token1. These are the amounts the first mint will try to deposit."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+      "line": 255,
+      "title": "The depositor approves the hook for both tokens",
+      "text": "token0 and token1 allowances are set to max, as in the vulnerable run. The first mint would pull 100 of each if it were reached."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+      "line": 258,
+      "title": "movePrice is called with that out-of-range price",
+      "text": "The call is the stand-in for an empty-pool swap that would set slot0 past the hook range."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61556-manipulation-of-price-outside-of-the-fullrangehook-liquidity.sol",
+      "line": 207,
+      "title": "Fix: the out-of-range price is rejected",
+      "text": "The new bound fails: getSqrtPriceAtTick(887272) is not below getSqrtPriceAtTick(887220). movePrice reverts with Outside tick range. The price stays at 1:1, quote is never asked for liquidity 5, and the first mint is not driven into MintUnderflow."
+    }
+  ]
+}

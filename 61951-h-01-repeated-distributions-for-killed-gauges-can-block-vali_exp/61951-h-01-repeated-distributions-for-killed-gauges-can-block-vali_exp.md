@@ -83,3 +83,42 @@ cd 61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **one honest distribution leaves 90e18 owed to the live gauges, then nine killed-gauge replays drain the Voter back to the minter, so the live gauge's valid distribution reverts**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Record one killed-gauge clawback per period with `es.killedDistributed`.** The killed-gauge branch of `_distribute` now sets `es.killedDistributed` on the first call and returns early on a replay, so the 10e18 share is sent to the minter only once. `es.distributed` stays false, which keeps the revival path open. Storage of the other `Voter` fields and the external `distribute` interface are unchanged; the `Emissions` record gains the extra flag the recommendation names.
+
+```diff
+     struct Emissions {
+         uint256 amount;
+         bool distributed;
++        bool killedDistributed;
+     }
+...
+         if (gauge[_pool].isAlive == false) {
+-            kitten.transfer(address(minter), emissions); // @> VULN: killed branch routes emissions back to minter but never sets es.distributed=true, so distribute(killedGauge) can be replayed every call and drain the Voter
++            // FIX: one killed-gauge clawback per period. es.distributed stays false so a revived gauge can still be paid.
++            if (es.killedDistributed) return;
++            es.killedDistributed = true;
++            kitten.transfer(address(minter), emissions);
+             emissions = 0;
+         } else {
+```
+
+**Why it stops the exploit.** The first `distribute(gauge_c)` still routes 10e18 back to the minter and leaves 90e18 in the Voter. Each of the nine replays now hits `es.killedDistributed` and returns, so the Voter stays at 90e18 and `distribute(gauge_a)` can still pay the live gauge. The exploit then requires `improperlyDrained == 90e18`; that check fails with `killed-gauge replay did not drain the Voter`, `run()` reverts, and the SINK marker stays at 0.
+
+**Provenance.** Pashov Audit Group recommended this flag in [H-01 of the KittenSwap review](https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md): if `es.killedDistributed` is already set, return early without transferring; otherwise perform the single killed-gauge distribution and set the flag. The finding is marked Resolved and the report lists fixes-review commit `e9a0af4` of the private `Kittenswap/contracts-v2` repository. That source is not public, and the live HyperEVM Voter implementation is unverified, so this patch follows the written recommendation rather than a visible shipped diff. The flag is written before the minter transfer.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol](patch/src/test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali.sol); [test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali_patch.sol](test/61951-h-01-repeated-distributions-for-killed-gauges-can-block-vali_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_killedGaugeReplay_blocksValidDistributions` (control, original code) | PASS: replay drains 90e18, valid distribution blocked, SINK marker 90e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `killed-gauge replay did not drain the Voter`; minter still holds 100e18, SINK is 0 |
+| `test_patched_killedReplayBlockedAndLiveDistributeWorks` (Voter still works) | PASS: one 10e18 clawback, replay leaves 90e18, `gauge_a` receives 45e18, revived `gauge_c` receives 10e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Voter. "Go to the fix" stops on the replay where `es.killedDistributed` is already set and `_distribute` returns.

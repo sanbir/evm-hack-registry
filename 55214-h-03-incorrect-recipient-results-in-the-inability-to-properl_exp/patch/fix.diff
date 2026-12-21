@@ -1,0 +1,14 @@
+--- a/test/55214-h-03-incorrect-recipient-results-in-the-inability-to-properl.sol
++++ b/test/55214-h-03-incorrect-recipient-results-in-the-inability-to-properl.sol
+@@ -81,9 +81,8 @@
+         underlying.approve(address(island), liq);
+         if (range.lower == 0 && range.upper == 0) {
+             uint256 mintShares = liq;
+-            address shareTo = mintToSelf ? address(this) : recipient;
+-            // @> VULN: island shares are minted to the user; redeem burns this contract, which has none
+-            island.mint(mintShares, shareTo);
++            // Island shares are minted to this contract; redeem burns address(this).
++            island.mint(mintShares, address(this));
+         } else {
+             island.mint(liq, address(this));
+         }

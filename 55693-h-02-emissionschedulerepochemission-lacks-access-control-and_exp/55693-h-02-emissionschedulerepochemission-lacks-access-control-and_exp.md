@@ -69,6 +69,54 @@ Stakers receive 0 emission tokens for the epoch instead of 200. The 200 is not p
 
 Require `msg.sender == minter` before writing `lastEpoch`.
 
+## Fix
+
+**Restrict `epochEmission` to the minter.** `epochEmission` now calls `_onlyMinter` before it writes `lastEpoch`. A caller that is not `minter` reverts with `OnlyMinter`. Storage layout, the constructor, and the external interface are unchanged. The reduction's `gated` flag stays in storage and is no longer consulted. This is the fix Hyperstable shipped ([commit 7866674](https://github.com/hyperstable/contracts/commit/786667407e84ff76111aa0a8213b698f791f532d)): `_onlyMinter` on `EmissionScheduler#epochEmission`. The verified HyperEVM deployment at `0x0c063Cee3715737Eb6Ac6a45783b9323d05c6F1F` uses the same check and reverts `OnlyMinter` when `msg.sender != minter`.
+
+```diff
+     function epochEmission(uint256 _pegSupply, uint256 _veSupply) external returns (uint256, uint256, uint256) {
+-        if (gated) {
+-            require(msg.sender == minter, "only minter");
+-        }
++        _onlyMinter();
+         uint256 currentEpoch = _currentEpoch();
+         if (currentEpoch == lastEpoch) {
+             return (0, 0, 0);
+         }
+-        // @> VULN: any caller writes lastEpoch, so the minter's later call returns zero
+         lastEpoch = currentEpoch;
+         uint256 toEmit = (_pegSupply - _veSupply) * 2 / EMISSION_PRECISION;
+         lastEpochEmission = toEmit;
+         uint256 rebase = toEmit / 2;
+         uint256 teamEmission = toEmit / 4;
+         return (toEmit, rebase, teamEmission);
+     }
++
++    function _onlyMinter() internal view {
++        if (msg.sender != minter) {
++            revert OnlyMinter();
++        }
++    }
+```
+
+**Why it stops the exploit.** The stranger's `epochEmission(1_000_000 ether, 0)` now hits `_onlyMinter` and reverts `OnlyMinter` before `lastEpoch` is written. `run()` reverts with it, `lastEpoch` stays at the sentinel, and no wiped-emission receipt is minted. The minter's later `pull` still returns 200 and mints 200 to stakers.
+
+**Provenance.** Protocol fix in [hyperstable/contracts 7866674](https://github.com/hyperstable/contracts/commit/786667407e84ff76111aa0a8213b698f791f532d), recorded in the [0x52 fix review](https://github.com/hyperstable/audits/blob/main/2025/0x52/02-21/report.md). The contracts repository is private; the patch follows the verified deployed `EmissionScheduler`, which declares `error OnlyMinter()` and implements `_onlyMinter` as `if (msg.sender != minter) revert OnlyMinter()`. The reduction previously gated that check behind `gated`; the shipped contract always requires the minter.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol](patch/src/test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol); [test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and_patch.sol](test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_harm_and_control` (control, original code) | PASS: stranger call returns 200, minter mint is 0, gated scheduler still mints 200 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OnlyMinter`; `lastEpoch` stays unset; the minter then mints 200 to stakers |
+| `test_patched_minterStillSettlesEpoch` (honest minter path) | PASS: stranger call reverts; minter mints 200; a second call in the same epoch returns 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed scheduler. "Go to the fix" stops on the `OnlyMinter` revert inside `_onlyMinter`.
+
 ## How to reproduce
 
 ```bash

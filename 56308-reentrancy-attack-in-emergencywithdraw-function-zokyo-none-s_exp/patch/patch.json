@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the stake before emergencyWithdraw transfers the LP",
+  "summary": "`emergencyWithdraw` now copies `user.amount`, writes `user.amount = 0` and `user.rewardDebt = 0`, and only then transfers the cached amount. A callback during the LP transfer re-enters against a zero stake, so the second payment is 0 and the victim's 1000 LP stays in the contract.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stargate-protocol/stargate/blob/main/contracts/LPStaking.sol",
+    "note": "Zokyo recommended caching the balance, zeroing it, then transferring, and optionally gating the function on an emergency flag. Stargate shipped the CEI reorder in LPStaking.emergencyWithdraw (cache userAmount, set amount and rewardDebt to 0, then safeTransfer). The public repo already contains that order; emergencyWithdraw is still callable without an emergency flag, matching MasterChef-style exits. This patch applies only the shipped CEI reorder to the PoC's LPStaking. Layout and the external interface are unchanged. LPStakingFixed in the same file is left as the PoC's control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "patched": "patch/src/test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol"
+    }
+  ],
+  "test": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "double withdraw",
+    "label": "Reverts with double withdraw: the re-entry pays 0, the attacker keeps only 100 LP, and the victim's 1000 LP stays in staking"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+    "line": 106,
+    "title": "Fix: the stake is cleared before the LP leaves",
+    "text": "emergencyWithdraw writes user.amount = 0 and user.rewardDebt = 0 before transfer. Via-IR records those stores on this line. The cached userAmount is still 100, but any re-entry now reads a zero stake."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 92,
+      "title": "The victim's LP is pulled in",
+      "text": "deposit transferFroms 1000 LP from the victim into LPStaking, same as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 100,
+      "title": "emergencyWithdraw loads the pool",
+      "text": "The attacker calls emergencyWithdraw on pid 0 after staking 100 LP. The function is still open in every state."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 103,
+      "title": "The live user.amount is snapshotted",
+      "text": "lastUserAmount stores 100, the attacker's full stake, before any token leaves."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 106,
+      "title": "Fix: the stake is cleared first",
+      "text": "user.amount and user.rewardDebt are written to 0 before the transfer. From this point a callback cannot withdraw the same 100 LP again."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 107,
+      "title": "The LP transfer still notifies the attacker",
+      "text": "transfer sends the cached 100 LP and the token calls back. The re-entered emergencyWithdraw now sees amount 0 and pays 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56308-reentrancy-attack-in-emergencywithdraw-function-zokyo-none-s.sol",
+      "line": 205,
+      "title": "The double-withdraw check reverts",
+      "text": "run() requires received == 200. The attacker holds only the original 100 LP, so the require fails with double withdraw and the extra 100 LP never leaves the victim's stake."
+    }
+  ]
+}

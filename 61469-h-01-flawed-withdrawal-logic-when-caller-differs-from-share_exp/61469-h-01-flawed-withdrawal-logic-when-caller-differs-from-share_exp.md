@@ -76,3 +76,44 @@ cd 61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share_exp && forg
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **the attacker redeems the owner's `100e18`-worth shares for `300e18`, a `200e18` theft that drains the pooled liquidity of honest depositors**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Allow withdraw and redeem only when the caller is the share owner.** `HyperEvmVault` now overrides `_withdraw` and requires `caller == owner`, reverting `OnlyOwnerCanWithdraw` otherwise. Storage layout is unchanged. The ABI of `withdraw` / `redeem` is unchanged; those calls now revert when the caller is not the share owner. `previewWithdraw` and `previewRedeem` still read `redeemRequests[msg.sender]`, as in the shipped vault: once only the owner can withdraw, that caller is the owner. This is the fix Blueberry shipped ([PR #23](https://github.com/Blueberryfi/blueberry-v2-contracts/pull/23), [commit 032f7cd](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/032f7cd6dc27f159697b84d962af3b18ccb33dd2)).
+
+```diff
+     function redeemRequestOf(address user) external view returns (uint256 shares_, uint256 assets_) {
+         RedeemRequest memory r = _v1.redeemRequests[user];
+         return (r.shares, r.assets);
+     }
++
++    /// @notice Protocol fix (Blueberry PR #23): only the share owner may withdraw or redeem.
++    ///         previewWithdraw/previewRedeem still key redeemRequests by msg.sender; with
++    ///         caller == owner that is the share owner, so conversion uses the owner's snapshot.
++    function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares)
++        internal
++        override
++    {
++        require(caller == owner, "OnlyOwnerCanWithdraw");
++        super._withdraw(caller, receiver, owner, assets, shares);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs `redeem(100e18, attacker, owner)` so `_withdraw` burns the owner's shares while `previewRedeem` converts on the attacker's 3x request and pays `300e18`. With the fix, `redeem` still computes that preview, then `_withdraw` sees `caller != owner` and reverts `OnlyOwnerCanWithdraw`. The whole `run()` rolls back: the attacker receives `0`, the vault pays out `0`, and the `200e18` theft does not happen. The share owner can still redeem their own request and receive the `100e18` that request recorded.
+
+**Provenance.** Pashov's recommendation was to override `withdraw()` and `redeem()` so conversion uses `$.redeemRequests[owner]`. Blueberry instead merged PR #23: `_withdraw` requires `caller == owner` (`OnlyOwnerCanWithdraw`). The patch applies that shipped check. The reduction uses the string `"OnlyOwnerCanWithdraw"` rather than the protocol's custom error, matching this file's other `require` strings.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol](patch/src/test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share.sol); [test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share_patch.sol](test/61469-h-01-flawed-withdrawal-logic-when-caller-differs-from-share_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_callerRequestConversion_drainsPool` (control, original code) | PASS: attacker paid `300e18` for a request worth `100e18`; net theft `200e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OnlyOwnerCanWithdraw`; attacker balance `0`, vault payout `0` |
+| `test_patched_ownerRedeemPaysOwnRequest` (functionality) | PASS: spender redeem reverts and the vault keeps both `100e18` deposits; the owner then redeems and receives `100e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `caller == owner` check in `_withdraw`, which reverts `OnlyOwnerCanWithdraw`.

@@ -1,0 +1,13 @@
+--- a/test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol
++++ b/test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol
+@@ -21,8 +21,8 @@
+ 
+     function getPrice(address asset, uint256 nowTs) external view returns (uint256) {
+         Feed memory f = feeds[asset];
+-        // @> VULN: all assets share one staleness period, ignoring feed heartbeat.
+-        require(nowTs - f.updatedAt <= staleness, "stale price");
++        // FIX: validate freshness against this feed's heartbeat (per-asset staleness).
++        require(nowTs - f.updatedAt <= f.heartbeat, "stale price");
+         return f.price;
+     }
+ }

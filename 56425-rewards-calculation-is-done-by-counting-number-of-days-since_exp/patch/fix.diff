@@ -1,0 +1,33 @@
+--- a/test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol
++++ b/test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol
+@@ -32,9 +32,9 @@
+         require(block.timestamp == BLOCK_TIME, "clock");
+         lastTransferTime = LAST_TRANSFER;
+         elapsedSeconds = block.timestamp - lastTransferTime;
+-        // @> VULN: whole days since the last transfer, not seconds
++        // FIX: pay the daily tier for every elapsed second, as Arkouda shipped
++        paid = (REWARD_PER_DAY * elapsedSeconds) / 1 days;
+         daysHeld = elapsedSeconds / 1 days;
+-        paid = daysHeld * REWARD_PER_DAY;
+         fair = elapsedSeconds * REWARD_PER_DAY / 1 days;
+         shortfall = fair - paid;
+         balanceOf[msg.sender] = paid;
+@@ -46,6 +46,18 @@
+         require(balanceOf[msg.sender] == paid, "mint");
+         require(paid < fair, "underpaid");
+     }
++
++    /// Honest claim: same last-transfer clock as run(), seconds-based mint, no PoC checks.
++    function claim() external {
++        require(block.timestamp >= LAST_TRANSFER, "clock");
++        lastTransferTime = LAST_TRANSFER;
++        elapsedSeconds = block.timestamp - lastTransferTime;
++        paid = (REWARD_PER_DAY * elapsedSeconds) / 1 days;
++        daysHeld = elapsedSeconds / 1 days;
++        fair = paid;
++        shortfall = 0;
++        balanceOf[msg.sender] = paid;
++    }
+ }
+ 
+ contract RewardSeconds {

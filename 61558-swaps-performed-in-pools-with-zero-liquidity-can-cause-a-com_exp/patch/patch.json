@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject swaps in beforeSwap while the position has no liquidity",
+  "summary": "`beforeSwap` now requires `liquidity > 0` before it can set `hasAccruedFees`, matching the check Cyfrin recommended and Paladin shipped. A swap on an empty position reverts, the flag stays false, and the next `addLiquidity(1000 ether)` can land.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/46fa6111e3aee74913a05f2de72120fc70d4f032",
+    "note": "Cyfrin recommended `require(poolManager.getLiquidity(poolId) > 0)` at the start of `beforeSwap`. Paladin fixed the finding in commit 46fa611; Cyfrin verified that `FullRangeHook::beforeSwap` now prevents swaps against zero liquidity. The Valkyrie repository is not publicly reachable, so the shipped change is taken from those retest notes. This PoC stores the same quantity as `liquidity`, so the patch adds `require(liquidity > 0)` with no reason string, matching the recommendation. `FullRangeHookFixed` is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "patched": "patch/src/test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol"
+    }
+  ],
+  "test": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the empty-position swap: hasAccruedFees stays false and the 1000 LP never leaves the depositor because the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+    "line": 59,
+    "title": "Fix: beforeSwap reverts while liquidity is 0",
+    "text": "beforeSwap now requires liquidity > 0. The position is still empty, so the call reverts before hasAccruedFees can be set. The flag stays false and the later addLiquidity never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "line": 131,
+      "title": "Same run: the depositor receives 1000 LP",
+      "text": "run() starts as before. N = 1000 LP is minted to the depositor, who will try to add it after the swap."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "line": 28,
+      "title": "1000 LP is credited to the depositor",
+      "text": "The hook's position liquidity is still 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "line": 132,
+      "title": "Approve the hook to pull the 1000 LP",
+      "text": "A successful addLiquidity would transferFrom this allowance. The empty swap never gets that far."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "line": 133,
+      "title": "Swap against the empty position",
+      "text": "The run calls beforeSwap while liquidity is still 0, the same call that used to set hasAccruedFees."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol",
+      "line": 59,
+      "title": "Fix: the empty swap reverts",
+      "text": "require(liquidity > 0) fails. hasAccruedFees stays false, addLiquidity is never reached, and the whole run is rolled back. The hook still holds 0 LP and liquidity is still 0."
+    }
+  ]
+}

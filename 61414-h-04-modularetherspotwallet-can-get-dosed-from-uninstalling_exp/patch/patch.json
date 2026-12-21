@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow only the multiplexer to install the module as a hook",
+  "summary": "`onInstall` for module type hook now reverts with `CredibleAccountModule_InvalidCaller` unless `msg.sender` is the multiplexer. After the multiplexer is cleared, the same hook install reverts, so the wallet never becomes both hook and validator and `execute` can still move the 1000 GLUE.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/a233fcf226b3095a61fbb5244a8472e3f704f5f5",
+    "note": "Shieldify H-04 recommended rejecting a hook install when the module is already a validator. Etherspot instead shipped commit a233fcf: when installing as a hook, `msg.sender` must be the HookMultiPlexer (`CredibleAccountModule_InvalidCaller`). The patch applies that shipped caller check and error to this PoC's `onInstall`. The same commit's `postCheck` caller check, `HookNotInitialized` check, and unrelated CAM/RLV edits address other findings and are left out. The PoC's existing `CredibleAccountModuleFixed` (the audit recommendation) is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "patched": "patch/src/test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol"
+    }
+  ],
+  "test": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CredibleAccountModule_InvalidCaller",
+    "label": "Reverts with CredibleAccountModule_InvalidCaller: the hook install fails, the wallet is not stuck, and a later execute can still pay the 1000 GLUE"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+    "line": 69,
+    "title": "Fix: a hook install whose caller is not the multiplexer reverts",
+    "text": "onInstall as a hook now requires msg.sender to be the multiplexer. The exploit calls onInstall itself after clearing the multiplexer, so the check reverts with CredibleAccountModule_InvalidCaller. hookInitialized stays false and the wallet is never both hook and validator."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "line": 175,
+      "title": "Same attack: mint 1000 GLUE into the wallet",
+      "text": "run() starts exactly as before. N = 1000 GLUE is credited to the wallet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "line": 177,
+      "title": "Install the module as the validator",
+      "text": "The multiplexer is the active hook, so the validator install still succeeds and validatorInitialized is set."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "line": 178,
+      "title": "The multiplexer is removed",
+      "text": "activeHook is cleared, the same step that left the original validator uninstall path blocked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "line": 179,
+      "title": "The module is installed as the hook",
+      "text": "The exploit still calls onInstall(wallet, 2). On the original module this set hookInitialized with no caller check."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61414-h-04-modularetherspotwallet-can-get-dosed-from-uninstalling.sol",
+      "line": 69,
+      "title": "Fix: the hook install reverts",
+      "text": "msg.sender is the exploit, not the multiplexer, so onInstall reverts with CredibleAccountModule_InvalidCaller. The hook flag is never set and run() reverts with it."
+    }
+  ]
+}

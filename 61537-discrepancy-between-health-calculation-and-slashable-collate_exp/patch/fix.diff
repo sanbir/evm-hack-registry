@@ -1,0 +1,22 @@
+--- a/test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol
++++ b/test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol
+@@ -12,6 +12,10 @@
+     function max(uint256 a, uint256 b) internal pure returns (uint256) {
+         return a > b ? a : b;
+     }
++
++    function min(uint256 a, uint256 b) internal pure returns (uint256) {
++        return a < b ? a : b;
++    }
+ }
+ 
+ contract MockToken {
+@@ -98,6 +102,8 @@
+         for (uint256 i = 0; i < vaults.length; i++) {
+             if (vaults[i].timestamp <= _timestamp) delegation += vaults[i].amount;
+         }
++        // FIX: CAP PR #115 — health is the min of slashable collateral and current delegation.
++        delegation = Math.min(slashableCollateral(_agent), delegation);
+     }
+ 
+     function slashableCollateral(address _agent) public view returns (uint256 amount) {

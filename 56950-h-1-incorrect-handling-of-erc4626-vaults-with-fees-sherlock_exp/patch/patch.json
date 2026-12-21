@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit only the shares the fee vault actually minted",
+  "summary": "`addValue` still deposits the tokens it pulled, then credits `minted` shares instead of the pre-fee `value`. A 100 deposit into the 1% vault mints 99 shares and books 99 value, so a later withdraw cannot take residual inventory.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-04-burve-judging/issues/70",
+    "note": "The finding's mitigation is to transfer more tokens from users to cover ERC4626 fees. Burve instead shipped a highWaterMark lock (itos-finance/Burve PR 71, commit b9917e9) that refuses later deposits after a loss; removeValue still succeeds, so the first deposit-then-withdraw round trip in this reduction would still socialize the fee. Pulling extra tokens would also break this PoC's Depositor, which only approves `value`. The patch applies the other accounting fix named in the write-up: credit only the shares the vault minted. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "patched": "patch/src/test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol"
+    }
+  ],
+  "test": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice credit",
+    "label": "Reverts with alice credit: Alice is booked 99e18 for 99 minted shares, so the run never withdraws 100e18 from residual inventory"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+    "line": 128,
+    "title": "Fix: credit the 99 shares the vault minted",
+    "text": "addValue reads the 99 shares minted for Alice's 100 deposit and books 99 value, not 100. totalValue becomes 1099e18, matching vault assets, so the 1e18 fee is paid by Alice rather than by residual LPs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 195,
+      "title": "Same attack: seed 1000 assets = 1000 value",
+      "text": "run() starts as before. The fee-free seed still leaves the residual holder with 1000e18 assets and 1000e18 credited value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 203,
+      "title": "Alice deposits 100 assets",
+      "text": "Alice still deposits 100e18. The pool pulls 100e18 and sends it to the 1% fee vault."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 125,
+      "title": "The vault still takes the 1% fee",
+      "text": "vault.deposit(100e18) mints 99e18 shares. That part of addValue is unchanged."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 127,
+      "title": "minted is 99e18",
+      "text": "The pool measures the share increase: 99e18, not the 100e18 it pulled."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 128,
+      "title": "Fix: Alice is credited 99e18",
+      "text": "valueOf[Alice] increases by minted (99e18). The pool no longer books the pre-fee 100e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56950-h-1-incorrect-handling-of-erc4626-vaults-with-fees-sherlock.sol",
+      "line": 204,
+      "title": "The run requires the old 100e18 credit and reverts",
+      "text": "require(valueOf[Alice] == 100e18) fails with alice credit. The withdraw never runs, residual inventory stays 1000e18, and the 1e18 hole is never opened."
+    }
+  ]
+}

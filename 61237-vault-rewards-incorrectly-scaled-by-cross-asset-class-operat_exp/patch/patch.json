@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale each vault by its own asset-class operator share",
+  "summary": "`_calculateAndStoreVaultShares` now reads `operatorClassShares[epoch][operator][vaultAssetClass]` and multiplies the vault's stake fraction by that class share. Vault 2 is stored at 2000 bp and paid 20,000 RWD; the 3,000 RWD cross-asset dilution no longer appears.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/f9bfdf7faa7023a0e662280a34cb41be145ba7ab",
+    "note": "Cyfrin recommended per-asset-class operator shares. Suzaku shipped that in commit f9bfdf7: `_calculateOperatorShare` writes `operatorBeneficiariesSharesPerAssetClass`, and `_calculateAndStoreVaultShares` scales each vault by that class share instead of the cross-asset `operatorBeneficiariesShares` total. The class share already includes `rewardsSharePerAssetClass`, so the extra class-weight mulDiv is dropped. This PoC already stores the per-class value in `operatorClassShares`; the patch uses that mapping. `operatorBeneficiariesShares` stays as the cross-asset total. `RewardsFixed` in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "patched": "patch/src/test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol"
+    }
+  ],
+  "test": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault2 share",
+    "label": "Reverts with vault2 share: vault 2 is stored at 2000 bp and would be paid 20,000 RWD, so the 17,000 RWD check fails and the 3,000 RWD reclaim is rolled back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+    "line": 202,
+    "occurrence": 1,
+    "title": "Fix: vault 2 is scaled by the class-2 share",
+    "text": "Vault 2 belongs to class 2. `operatorShare` is now `operatorClassShares[1][operator B][2]`, 2000 bp, not the 8500 bp cross-asset total. The vault's 100% stake fraction times 2000 bp stores 2000 bp."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 240,
+      "title": "Same setup: three asset classes are registered",
+      "text": "`run()` still registers classes 1, 2, and 3. Class 2 is the class vault 2 belongs to."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 248,
+      "title": "Operator B still stakes in every class",
+      "text": "700 of 1000 in class 1, and 100 of 100 in classes 2 and 3. The cross-asset total is still 8500 bp."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 258,
+      "title": "distribute still computes operator and vault shares",
+      "text": "`_calculateOperatorShare` still writes each class share, then `_calculateAndStoreVaultShares` scores vault 2 and vault 3."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 170,
+      "occurrence": 5,
+      "title": "Class 2's 2000 bp is stored on its own",
+      "text": "`operatorClassShares[1][operator B][2]` is 2000 bp. That is the share vault 2 will be scaled by."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 195,
+      "occurrence": 1,
+      "title": "Vault 2 is scored as class 2",
+      "text": "The first vault in the loop is vault 2. `getVaultAssetClass` returns 2, so the later scale uses class 2's 2000 bp share."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 202,
+      "occurrence": 1,
+      "title": "Fix: vault 2 is stored at 2000 bp",
+      "text": "100% of the operator's class-2 stake times 2000 bp is 2000 bp. The 8500 bp total is not applied, so the stored share is not diluted to 1700 bp."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol",
+      "line": 261,
+      "title": "The run's 1700 bp check reverts",
+      "text": "`vaultShares` for vault 2 is 2000, so `require(... == 1700, \"vault2 share\")` reverts. The mint, distribute, 20,000 RWD payout, and later checks are rolled back, and the 3,000 RWD reclaim never happens."
+    }
+  ]
+}

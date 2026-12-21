@@ -1,0 +1,54 @@
+--- a/test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol
++++ b/test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol
+@@ -7,13 +7,13 @@
+ 
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+ 
+-    Root cause: ERC721WrapperBase.normalizedToFull multiplies by
+-    totalSupply(tokenId) instead of the sender's actual ERC-6909 balance of
+-    that tokenId. When the violator owns <100% of a tokenId (e.g. after a
+-    partial transfer / partial liquidation), a value-denominated transfer
+-    seizes MORE unit-of-account value than requested.
++    Fix: ERC721WrapperBase.normalizedToFull now takes the account and
++    multiplies by balanceOf(user, tokenId) instead of totalSupply(tokenId).
++    A value-denominated transfer seizes a proportional share of each
++    tokenId the sender actually owns, matching the requested
++    unit-of-account amount.
+ 
+-    Vulnerable line preserved verbatim below (@> VULN).
++    Patched conversion uses the user's tokenId balance.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ /// @dev Minimal mulDiv matching OZ Math.mulDiv (floor).
+@@ -94,7 +94,7 @@
+         for (uint256 i = 0; i < totalTokenIds; ++i) {
+             uint256 tokenId = tokenIdOfOwnerByIndex(sender, i);
+             //this concludes the liquidation. The liquidator can come back to do whatever they want with the ERC6909 tokens
+-            _transfer(sender, to, tokenId, normalizedToFull(tokenId, amount, currentBalance));
++            _transfer(sender, to, tokenId, normalizedToFull(sender, tokenId, amount, currentBalance));
+         }
+         return true;
+     }
+@@ -105,16 +105,16 @@
+         balanceOfToken[to][tokenId] += amount;
+     }
+ 
+-    /// @notice THE BUG: multiplies by totalSupply(tokenId) instead of the sender's
+-    ///         actual ERC-6909 balance of that tokenId.
+-    function normalizedToFull(uint256 tokenId, uint256 amount, uint256 currentBalance)
++    /// @notice Converts a normalized amount using the user's ERC-6909 balance
++    ///         of that tokenId, not the tokenId totalSupply.
++    function normalizedToFull(address user, uint256 tokenId, uint256 amount, uint256 currentBalance)
+         public
+         view
+         returns (uint256)
+     {
+-        // @audit => multiplying by the total ERC-6909 supply of the specified tokenId is incorrect
+-        return Math.mulDiv(amount, totalSupply(tokenId), currentBalance); // @> VULN: uses totalSupply instead of sender's tokenId balance
+-        // FIX: return Math.mulDiv(amount, balanceOf(msg.sender, tokenId), currentBalance);
++        // FIX: full amount is the user's ERC-6909 balance of tokenId, not totalSupply
++        return Math.mulDiv(amount, balanceOf(user, tokenId), currentBalance);
++        // VII Finance commit b7549f2: proportional share of the violator's own claim
+     }
+ }
+ 

@@ -1,0 +1,39 @@
+--- a/test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol
++++ b/test/61412-h-02-in-credibleaccountmodule-the-validateuserop-function-is.sol
+@@ -1,13 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity 0.8.27;
+ 
+-/*  Etherspot CredibleAccountModule — validateUserOp does not check that the
+-    caller installed the module (Shieldify, finding #61412 / H-02, July 2025).
++/*  Etherspot CredibleAccountModule — patched validateUserOp (Shieldify,
++    finding #61412 / H-02, July 2025).
+ 
+-    SYNTHETIC, cheatcode-free. The wallet installed the module as a validator.
+-    An outsider calls validateUserOp anyway. There is no
+-    validatorInitialized[msg.sender] check, so the userOp moves N = 1000 GLUE.
+-    The fixed module reverts ModuleNotInstalled for that caller. */
++    SYNTHETIC, cheatcode-free. validateUserOp now requires
++    validatorInitialized[msg.sender] and msg.sender == wallet, so an
++    unauthenticated outsider cannot move the 1000 GLUE. The installing
++    wallet can still validate. */
+ 
+ contract Token {
+     string public name;
+@@ -71,11 +71,15 @@
+         sessionWallet[sessionKey] = wallet;
+     }
+ 
++    error CredibleAccountModule_ModuleNotInstalled(address sender);
++    error CredibleAccountModule_InvalidCaller();
++
+     function validateUserOp(address wallet, uint256 amount, bytes calldata signature) external returns (uint256) {
++        if (!validatorInitialized[msg.sender]) revert CredibleAccountModule_ModuleNotInstalled(msg.sender);
++        if (msg.sender != wallet) revert CredibleAccountModule_InvalidCaller();
+         if (signature.length < 65) return 1;
+         address sessionKey = address(bytes20(signature));
+         if (sessionWallet[sessionKey] != wallet) return 1;
+-        // @> VULN: the caller is not required to be a wallet that installed this validator
+         token.transferFrom(wallet, msg.sender, amount);
+         live[sessionKey] = false;
+         return 0;

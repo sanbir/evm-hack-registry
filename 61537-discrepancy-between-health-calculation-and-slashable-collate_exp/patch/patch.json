@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap coverage at the slashable collateral amount",
+  "summary": "`coverage()` now returns `min(slashableCollateral, current delegation)`, as CAP Labs shipped in PR #115. A same-timestamp rescue deposit can still raise the live sum, but health cannot exceed what liquidation can seize, so the 1000 rescue no longer makes a 1000 USD borrow look fully backed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/115",
+    "note": "Trail of Bits recommended making every delegation that counts toward health slashable. CAP Labs instead shipped PR #115 (commit a598d78): Delegation.coverage returns Math.min(slashableCollateral, currentDelegation), and slashTimestamp is decremented when it equals block.timestamp. ToB's fix review records TOB-CAP-14 as resolved by that min(). This reduction already uses a strict timestamp < slashTimestamp check, so the -= 1 adjustment (needed because Symbiotic cannot capture the current timestamp) is left out: applying it here would drop the previous-epoch deposit at timestamp-1. The patch applies only the coverage min() from that PR."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "patched": "patch/src/test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol"
+    }
+  ],
+  "test": "test/61537-discrepancy-between-health-calculation-and-slashable-collate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "health counts the rescue deposit",
+    "label": "Reverts with health counts the rescue deposit: coverage returns 100, not 1100, so the rescue cannot paper over the 1000 USD borrow"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+    "line": 106,
+    "title": "Fix: coverage is capped at slashable collateral",
+    "text": "The loop still sums 1100 of current delegation, then Math.min(slashableCollateral, 1100) returns 100. The 1000 deposited at lastBorrow is live collateral and is not slashable, so it no longer lifts health."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 173,
+      "title": "100 collateral is delegated in the previous epoch",
+      "text": "The deposit timestamp is block.timestamp - 1. With a one-second epoch that is the previous epoch, and it is still the slashable collateral."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 94,
+      "title": "The agent borrows 1000 and stamps lastBorrow",
+      "text": "lastBorrow becomes block.timestamp and 1000 USD is minted to the agent, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 175,
+      "title": "1000 rescue collateral arrives at the same timestamp",
+      "text": "A friendly delegator posts 1000 collateral with timestamp == block.timestamp. That deposit is still excluded from slashing."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 100,
+      "title": "The live sum still counts both deposits",
+      "text": "coverage still walks every delegation at or before now, so the inner sum is 1100. That value is no longer what the function returns."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 106,
+      "title": "Fix: coverage returns min(slashable, current)",
+      "text": "slashableCollateral is 100, so coverage returns 100. The rescue deposit cannot make the 1000 USD debt look covered."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61537-discrepancy-between-health-calculation-and-slashable-collate.sol",
+      "line": 180,
+      "title": "The run requires coverage of 1100 and reverts",
+      "text": "require(covered == OLD + FRESH) fails with \"health counts the rescue deposit\". The whole run is rolled back: no 900 bad-debt booking sticks, and the agent does not keep the loan."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- a/test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol
++++ b/test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol
+@@ -154,7 +154,9 @@
+     }
+ 
+     /// @notice Carry forward votes from past period
+-    function carryVoteForward(uint256 _tokenId, uint256 _fromPeriod) public { // @> VULN: public, no `veKitten.isApprovedOrOwner(msg.sender, _tokenId)` gate — anyone can re-cast any veKITTEN's vote for the next period
++    function carryVoteForward(uint256 _tokenId, uint256 _fromPeriod) public {
++        if (veKitten.isApprovedOrOwner(msg.sender, _tokenId) == false)
++            revert NotApprovedOrOwner(); // FIX: only owner or approved may recast this token's vote
+         IVoter.Period storage ps = period[_fromPeriod];
+         uint256 nextPeriod = getCurrentPeriod() + 1;
+ 
+@@ -167,6 +169,8 @@
+ 
+         _vote(nextPeriod, _tokenId, _poolList, _weightList);
+     }
++
++    error NotApprovedOrOwner();
+ }
+ 
+ /// @dev The honest veKITTEN owner. Mints its NFT and casts a legitimate vote for

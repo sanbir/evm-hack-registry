@@ -1,0 +1,11 @@
+--- a/test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol
++++ b/test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol
+@@ -69,7 +69,7 @@
+     }
+ 
+     function burn(address receiver, uint256 amount) external {
+-        // @> VULN: totalSupplies falls even when the withdrawal exceeds idle accounting balance
++        require(availableBalance() >= amount, "idle"); // FIX: accounting idle balance must cover the withdrawal
+         totalSupplies -= amount;
+         require(asset.transfer(receiver, amount), "burn");
+     }

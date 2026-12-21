@@ -1,0 +1,28 @@
+--- a/test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol
++++ b/test/62108-h-3-unable-to-withdraw-native-tokens-because-vault-and-redee.sol
+@@ -52,9 +52,9 @@
+ 
+     function getLiquidAssets() public view returns (uint256) {
+         address hook_ = hook;
+-        // native sentinel has no ERC20 code — balanceOf call reverts
+-        return hook_ == address(0) ? IERC20View(asset).balanceOf(address(this)) : IRedeemHook(hook_).getLiquidAssets(asset); // @> VULN: balanceOf on native sentinel
+-        // FIX: if (asset == NATIVE) return address(this).balance;
++        // FIX: native sentinel has no ERC20 code; use the vault ETH balance
++        return hook_ == address(0) ? (asset == NATIVE ? address(this).balance : IERC20View(asset).balanceOf(address(this))) : IRedeemHook(hook_).getLiquidAssets(asset);
++        // protocol: TransferLibrary.balanceOf returns account.balance for ETH
+     }
+ 
+     function processWithdraw(address receiver, uint256 amount) external returns (bool) {
+@@ -72,9 +72,9 @@
+ contract BasicRedeemHook {
+     function getLiquidAssets(address asset) public view virtual returns (uint256 assets) {
+         // msg.sender is the vault when called from Vault.getLiquidAssets
+-        // @> VULN: balanceOf on native sentinel reverts
+-        assets = IERC20View(asset).balanceOf(msg.sender);
+-        // FIX: if (asset == NATIVE) return msg.sender.balance;
++        // FIX: native sentinel uses the vault ETH balance
++        assets = asset == NATIVE ? msg.sender.balance : IERC20View(asset).balanceOf(msg.sender);
++        // protocol: TransferLibrary.balanceOf returns account.balance for ETH
+     }
+ }
+ 

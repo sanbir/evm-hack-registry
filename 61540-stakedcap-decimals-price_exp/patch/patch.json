@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the staked price by 10 ** decimals",
+  "summary": "`price()` now multiplies by `10 ** capTokenDecimals` and divides by `10 ** stakedTokenDecimals`, the scaling CAP Labs shipped in PR #105. For raw `2e18` and 6/18 decimals the adapter returns `2e6` instead of `666666666666666666`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/105",
+    "note": "Trail of Bits (TOB-CAP-17) recommended using the proper scaling factors instead of the decimal counts. CAP shipped that in PR #105 (commit c5e4518): StakedCapAdapter.price sets capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals() and uses that value for convertToAssets and the divisor. This reduced model has no ERC-4626 vault; it takes the two decimal counts as arguments and already documents the intended formula in correctedPrice. The patch applies 10 ** to both counts in price(), matching that formula. Layout and interface are unchanged. StakedCapAdapter is CREATE'd by Exploit and has no Playground source view, so locators sit on the synthetic file shown as exploitSource."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61540-stakedcap-decimals-price.sol",
+      "patched": "patch/src/test/61540-stakedcap-decimals-price.sol"
+    }
+  ],
+  "test": "test/61540-stakedcap-decimals-price_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "decimal mismatch not reproduced",
+    "label": "Reverts with decimal mismatch not reproduced: price(2e18, 6, 18) returns 2e6, matching the reference normalization"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61540-stakedcap-decimals-price.sol",
+    "line": 34,
+    "title": "Fix: price() now returns the scaled 2e6",
+    "text": "run() still calls adapter.price(2e18, 6, 18). The patched adapter multiplies by 10 ** 6 and divides by 10 ** 18, so the stored value is 2e6, not 666666666666666666. StakedCapAdapter is CREATE'd by Exploit and has no separate source view; this is the call that now returns the scaled price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61540-stakedcap-decimals-price.sol",
+      "line": 33,
+      "title": "Same run: run() starts",
+      "text": "run() starts as before. The adapter was deployed in the constructor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61540-stakedcap-decimals-price.sol",
+      "line": 34,
+      "title": "Fix: price is scaled by 10 ** decimals",
+      "text": "adapter.price(2e18, 6, 18) now multiplies by 10 ** 6 and divides by 10 ** 18. The returned value is 2e6."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61540-stakedcap-decimals-price.sol",
+      "line": 35,
+      "title": "The reference normalization is still 2e6",
+      "text": "correctedPrice(2e18, 6, 18) returns 2e6, as before. The two prices now match."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61540-stakedcap-decimals-price.sol",
+      "line": 36,
+      "title": "The mismatch check reverts",
+      "text": "run() requires the two prices to differ. They are both 2e6, so it reverts with \"decimal mismatch not reproduced\" and confirmed stays false."
+    }
+  ]
+}

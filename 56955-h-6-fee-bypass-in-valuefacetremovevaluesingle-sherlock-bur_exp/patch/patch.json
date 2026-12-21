@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Prorate the single-token removal fee from realRemoved",
+  "summary": "`removeValueSingle` now computes `realTax` from `realRemoved` instead of the still-zero named return `removedBalance`, the one-line change Burve shipped in commit ca58c88. A 100-token removal books the 5-token fee and pays the remover 95; the Playground run then underflows while measuring a bypassed fee and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc",
+    "note": "Sherlock H-6 recommended replacing removedBalance with realRemoved in the realTax mulDiv. Burve shipped that exact substitution in commit ca58c88 (ValueFacet.sol). The same commit also changes Closure.sol tax accounting; this finding is the ValueFacet numerator, so the patch applies only the ValueFacet line. ValueFacetFixed is left unchanged. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "patched": "patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol"
+    }
+  ],
+  "test": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with Panic(0x11): the fee is charged, the remover receives 95 of 100, and the run's skimmed = got - fairAmount underflows so the sink stays empty"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+    "line": 198,
+    "title": "Fix: realTax is prorated from realRemoved",
+    "text": "mulDiv now uses realRemoved (100e18) as the numerator. With a 5e18 nominal fee, realTax is 5e18 instead of 0. The protocol books that fee and the remover is paid 95e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 278,
+      "title": "Same removal: 100 tokens out",
+      "text": "run() starts as before. The remover calls removeValueSingle for 100 nominal with a 5 nominal fee priced by the closure."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 193,
+      "title": "Real amount to remove is computed",
+      "text": "removeValueSingle still prices realRemoved and nominalTax the same way. Only the fee numerator changes."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 198,
+      "title": "Fix: realTax uses realRemoved, not the zero return",
+      "text": "The mulDiv numerator is realRemoved (100e18). realTax is 5e18, the fee the closure priced."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 203,
+      "title": "Protocol books the 5-token fee",
+      "text": "addEarnings credits 5e18. removedBalance is then 95e18, and that amount is transferred to the remover."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 205,
+      "title": "Remover receives 95, not 100",
+      "text": "removedBalance = 100e18 - 5e18 = 95e18, which meets minReceive. The facet transfers 95e18 to the remover."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol",
+      "line": 281,
+      "title": "The bypassed-fee skim underflows",
+      "text": "The run treats got as the pre-fee amount: fairTax = mulDiv(95e18, 5e18, 100e18) = 4.75e18, so fairAmount is 95.25e18. skimmed = 95e18 - 95.25e18 underflows (Panic 0x11) and the whole run reverts. The sink receives nothing."
+    }
+  ]
+}

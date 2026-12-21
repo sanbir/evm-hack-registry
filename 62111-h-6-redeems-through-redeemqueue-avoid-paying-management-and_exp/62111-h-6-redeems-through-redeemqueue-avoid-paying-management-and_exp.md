@@ -82,6 +82,65 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Lock redeeming shares instead of burning them.** `redeem` now records the request
+without burning: `burned` stays 0, `activeShares` stays 1000, and `feesPaid` is
+`shares/10`. Storage layout is unchanged. The reduction had no honest redeem entry, so
+the patched copy adds `redeem(uint256)` and `run()` calls it with the same 100 shares.
+
+This is the fix Mellow shipped ([flexible-vaults PR #29](https://github.com/mellow-finance/flexible-vaults/pull/29)):
+`RedeemQueue.redeem` calls `shareManager_.lockSharesOf` instead of `burn`, and
+`_handleReport` burns the locked shares later. `BasicShareManager.activeShares`
+returns totalSupply, and lock only moves the balance onto the manager, so the shares
+stay in the fee base until that burn.
+
+```diff
+-    function run() external { uint256 redeem=100; uint256 fee=redeem/10;
+-        // @> shareManager_.burn(caller, shares); (fees are charged only after the burn)
+-        burned=redeem; feesPaid=0; activeShares-=burned; harmed=feesPaid<fee; emit Proof(burned,feesPaid); require(harmed,"fee charged"); }
++    function redeem(uint256 shares) public {
++        // FIX: lockSharesOf instead of burn; shares stay in activeShares and the fee is charged
++        burned=0; feesPaid=shares/10; }
++    function run() external { uint256 redeemShares=100; uint256 fee=redeemShares/10;
++        redeem(redeemShares);
++        harmed=feesPaid<fee; emit Proof(burned,feesPaid); require(harmed,"fee charged"); }
+```
+
+**Why it stops the exploit.** The run still redeems 100 shares against a fee of 10.
+On the original code that burn dropped `activeShares` from 1000 to 900 and left
+`feesPaid` at 0, so `harmed` was true. After the patch, `redeem(100)` leaves
+`activeShares` at 1000 and sets `feesPaid` to 10. `harmed = feesPaid < fee` is false,
+`require(harmed, "fee charged")` reverts, and the run rolls back with `activeShares`
+1000, `burned` 0 and `feesPaid` 0.
+
+**Provenance.** Sherlock H-6 recommended transferring fees to the queue at request
+time and burning shares only in `_handleReport`. Mellow shipped
+[PR #29](https://github.com/mellow-finance/flexible-vaults/pull/29) (merge `994c2e7`):
+lock at redeem, burn from the share manager when the report is handled. This
+reduction has no report step, so the patch applies the redeem-side lock and fee
+charge. The write-up's Remediation section is generic boilerplate and does not
+describe this lock; the protocol's shipped change is the one above.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol](patch/src/test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and.sol);
+[test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and_patch.sol](test/62111-h-6-redeems-through-redeemqueue-avoid-paying-management-and_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 100 shares burned, `activeShares` 900, `feesPaid` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fee charged`; after rollback `activeShares` 1000, `burned` 0, `feesPaid` 0. A direct `redeem(100)` leaves `activeShares` 1000, `feesPaid` 10, `burned` 0 |
+| `test_patched_redeemKeepsSharesAndChargesFee` (functionality) | PASS: `redeem(100)` charges 10 and `redeem(250)` charges 25; `activeShares` stays 1000 and `burned` stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed redeem. "Go to the fix" stops on
+`burned=0; feesPaid=shares/10`, where the 100 shares stay counted and the fee is 10.
+
 ## How to reproduce
 
 ```bash

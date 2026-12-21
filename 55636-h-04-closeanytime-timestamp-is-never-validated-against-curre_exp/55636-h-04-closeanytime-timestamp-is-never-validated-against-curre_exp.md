@@ -56,10 +56,65 @@ payout comes purely from the unvalidated stale timestamp.
 
 ## Fix
 
-Validate that the exercise/closing timestamp is within a small margin of `block.timestamp`.
-Buffer's remediation ([PR #4](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/4/))
-removes the ability to disable private keeper mode — but, as the auditor notes, a malicious or
-compromised keeper can still exploit this.
+**Reject closeAnytime prices whose timestamp is not near the current time.** `closeAnytime` now requires `publisherSignInfo.timestamp` to be within `MAX_DELAY_FOR_ASSET_PRICE` (1 minute) of `block.timestamp`, the same freshness window `verifyTrade` already uses for publisher prices. Storage layout and the external interface are unchanged.
+
+```diff
+             if (
+                 !Validator.verifyMarketDirection(
+                     params,
+                     queuedTrade,
+                     optionInfo.signer
+                 )
+             ) {
+                 emit FailUnlock(
+                     params.optionId,
+                     params.targetContract,
+                     "Router: Wrong market direction"
+                 );
+                 continue;
+             }
+ 
++            if (
++                block.timestamp < publisherSignInfo.timestamp ||
++                block.timestamp - publisherSignInfo.timestamp >
++                MAX_DELAY_FOR_ASSET_PRICE
++            ) {
++                emit FailUnlock(
++                    params.optionId,
++                    params.targetContract,
++                    "Router: Invalid publisher signature timestamp"
++                );
++                continue;
++            }
++
+             try
+                 optionsContract.unlock(
+                     params.optionId,
+                     params.closingPrice,
+                     publisherSignInfo.timestamp,
+                     params.isAbove
+                 )
+```
+
+**Why it stops the exploit.** The attacker still submits a publisher price of 1500 signed at `t = 4700` while `block.timestamp` is 50000. The new check sees a 45300-second delay, which is above the 60-second window, emits `FailUnlock`, and skips `unlock()`. `run()` then reverts with `not exercised`. The option stays Active, the attacker receives 0 USDC, and the LP pool does not pay the 100 USDC locked amount. An honest close at the current timestamp still expires a 900-price call for 0 and still pays an in-the-money call the full locked amount.
+
+**Provenance.** 0x52 recommended validating that the exercise timestamp is within some margin of the current timestamp ([report](https://github.com/solodit/solodit_content/blob/main/reports/0x52/2023-07-26-Buffer-v2.5.md)). Buffer's response ([PR #4](https://github.com/Buffer-Finance/Buffer-Protocol-v2_5/pull/4/)) only removed the ability to disable private keeper mode. Later `BufferRouter` sources still pass `publisherSignInfo.timestamp` into `unlock()` with no freshness check, so a keeper can still settle against a stale price. This patch implements the auditor's recommendation and reuses the router's existing `MAX_DELAY_FOR_ASSET_PRICE`.
+
+**Verified with Foundry.** The patched copies are [patch/src/src/core/BufferRouter.sol](patch/src/src/core/BufferRouter.sol) and [patch/src/test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol](patch/src/test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol); [test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre_patch.sol](test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre_patch.sol) runs the same `Exploit` against them.
+
+```bash
+cd 55636-h-04-closeanytime-timestamp-is-never-validated-against-curre_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_H04_settleInThePastWithStalePrice` (control, original code) | PASS: stale timestamp pays 100 USDC; honest current-price close pays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not exercised`; attacker 0 USDC; replayed stale close leaves the option Active |
+| `test_patched_freshTimestampCloseStillWorks` (honest close) | PASS: current-timestamp OTM close pays 0 and expires; ITM close pays 100 USDC |
+| `test_patched_windowBoundaryAndLaterHonestClose` (functionality) | PASS: a 60-second-old ITM timestamp still pays; a stale timestamp leaves the option Active so a later honest close can expire it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the new `closeAnytime` check that rejects a publisher timestamp more than 60 seconds from `block.timestamp`.
 
 ## Reproduction
 

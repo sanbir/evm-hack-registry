@@ -1,0 +1,40 @@
+--- a/test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol
++++ b/test/55693-h-02-emissionschedulerepochemission-lacks-access-control-and.sol
+@@ -31,6 +31,8 @@
+ contract Holder {}
+ 
+ contract EmissionScheduler {
++    error OnlyMinter();
++
+     uint256 public constant WEEK = 7 days;
+     uint256 public constant EMISSION_PRECISION = 10000;
+     uint256 public lastEpoch;
+@@ -49,14 +51,11 @@
+     }
+ 
+     function epochEmission(uint256 _pegSupply, uint256 _veSupply) external returns (uint256, uint256, uint256) {
+-        if (gated) {
+-            require(msg.sender == minter, "only minter");
+-        }
++        _onlyMinter();
+         uint256 currentEpoch = _currentEpoch();
+         if (currentEpoch == lastEpoch) {
+             return (0, 0, 0);
+         }
+-        // @> VULN: any caller writes lastEpoch, so the minter's later call returns zero
+         lastEpoch = currentEpoch;
+         uint256 toEmit = (_pegSupply - _veSupply) * 2 / EMISSION_PRECISION;
+         lastEpochEmission = toEmit;
+@@ -64,6 +63,12 @@
+         uint256 teamEmission = toEmit / 4;
+         return (toEmit, rebase, teamEmission);
+     }
++
++    function _onlyMinter() internal view {
++        if (msg.sender != minter) {
++            revert OnlyMinter();
++        }
++    }
+ }
+ 
+ contract Minter {

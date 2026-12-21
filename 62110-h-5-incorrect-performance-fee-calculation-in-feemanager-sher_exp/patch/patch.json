@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the performance fee by the current share price",
+  "summary": "The performance-fee line now divides by `1e6 * price` instead of `1e24`. With minPrice 100e18, price 90e18, 100 shares and a 10% fee, the fee is 1 share instead of 100, matching the reference formula, so `run()`'s mismatch check reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/commit/e181487a3db3358203beb219f5ffcc6744ba84ab",
+    "note": "Sherlock H-5 recommended Math.mulDiv(..., 1e6 * priceD18). Mellow shipped that in PR #21 (commit e181487): FeeManager.calculateFee now uses priceD18 * 1e6 as the denominator. This reduction still has the audited 1e24 divisor; the patch replaces it with 1e6 * price, the same product. A public calculateFee helper is added so the honest path can be tested after run() reverts; the real protocol already had calculateFee. Storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "patched": "patch/src/test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol"
+    }
+  ],
+  "test": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee formula",
+    "label": "Reverts with fee formula: the patched fee is 1 share, the same as the reference, so the mismatch check fails"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+    "line": 7,
+    "title": "Fix: the fee divides by 1e6 * price",
+    "text": "The performance-fee assignment now uses /(1e6*price). With a 10e18 drop, 10% fee and 100 shares, the result is 1, the same as correctFee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "line": 5,
+      "title": "Same run: minPrice 100e18, price 90e18",
+      "text": "run() starts as before and sets minPrice=100e18, price=90e18, totalShares=100, performanceFee=1e5."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "line": 7,
+      "title": "Fix: the fee divides by 1e6 * price",
+      "text": "The patched assignment starts: price 90e18 is multiplied by 1e6 to form the denominator, instead of dividing by 1e24."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "line": 7,
+      "occurrence": 6,
+      "title": "Fee result is 1 share",
+      "text": "(100e18-90e18)*1e5*100 / (1e6*90e18) = 1. The old 1e24 divisor produced 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "line": 7,
+      "occurrence": 11,
+      "title": "Reference fee is also 1",
+      "text": "correctFee uses the same /(1e6*price) formula, so it is also 1. harmed is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62110-h-5-incorrect-performance-fee-calculation-in-feemanager-sher.sol",
+      "line": 7,
+      "occurrence": 13,
+      "title": "run() reverts with fee formula",
+      "text": "require(harmed, \"fee formula\") fails because the two fees match. The Proof write is rolled back."
+    }
+  ]
+}

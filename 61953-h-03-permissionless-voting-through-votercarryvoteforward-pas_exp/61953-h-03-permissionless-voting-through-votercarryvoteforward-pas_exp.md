@@ -67,3 +67,53 @@ cd 61953-h-03-permissionless-voting-through-votercarryvoteforward-pas_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **an unauthorized third party carries the victim's full `1000e18` vote forward into the next period without owning or being approved for the veKITTEN**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Require owner or approval before carryVoteForward recasts a vote.** `carryVoteForward()` now
+reverts with `NotApprovedOrOwner` unless `msg.sender` is the veKITTEN owner or an approved
+spender, matching the gate already on `vote()`. Storage layout and the external interface are
+unchanged.
+
+```diff
+-    function carryVoteForward(uint256 _tokenId, uint256 _fromPeriod) public { // @> VULN: public, no `veKitten.isApprovedOrOwner(msg.sender, _tokenId)` gate — anyone can re-cast any veKITTEN's vote for the next period
++    function carryVoteForward(uint256 _tokenId, uint256 _fromPeriod) public {
++        if (veKitten.isApprovedOrOwner(msg.sender, _tokenId) == false)
++            revert NotApprovedOrOwner(); // FIX: only owner or approved may recast this token's vote
+         IVoter.Period storage ps = period[_fromPeriod];
+         uint256 nextPeriod = getCurrentPeriod() + 1;
+```
+
+**Why it stops the exploit.** The run's `Exploit` is neither the owner of veKITTEN #42 nor
+approved for it, then calls `carryVoteForward(42, 1)` after the honest owner has voted
+`1000e18` in period 1. With the fix that call reverts with `NotApprovedOrOwner` before the
+period-1 weight is copied. The whole `run()` is rolled back: period-2 `poolWeight` stays 0
+and the sink holds 0 veVOTE. The honest period-1 vote of `1000e18` is unchanged.
+
+**Provenance.** Pashov Audit Group finding H-03 recommends this check
+([KittenSwap review, 2025-07-31](https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-07-31.md)).
+The report marks the finding Resolved and names fixes-review commit `e9a0af4` in
+`Kittenswap/contracts-v2`. That repository is private, and the live Voter implementation
+`0x957685ab613965edb7e4964e7698f192370e1284` is unverified, so the shipped source could
+not be read. The patch applies the recommendation as written and declares the
+`NotApprovedOrOwner` error the synthetic `Voter` did not have. The voted-flag and
+already-voted checks from other findings in the same report are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol](patch/src/test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas.sol);
+[test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas_patch.sol](test/61953-h-03-permissionless-voting-through-votercarryvoteforward-pas_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_permissionlessCarryVoteForward` (control, original code) | PASS: unauthorized carry writes `1000e18` into period 2 and credits the sink with `1000e18` veVOTE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotApprovedOrOwner`; period-2 pool weight stays 0, sink holds 0 veVOTE |
+| `test_patched_ownerAndApprovedCanCarryVoteForward` (functionality) | PASS: a stranger is rejected; the owner and an approved spender each carry `1000e18` into period 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Voter. "Go to the fix" stops on the `isApprovedOrOwner` check
+that now reverts.

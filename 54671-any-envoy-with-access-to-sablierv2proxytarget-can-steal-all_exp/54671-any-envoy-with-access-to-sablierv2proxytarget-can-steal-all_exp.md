@@ -128,6 +128,60 @@ The proxy's whole token balance moves to the envoy's recipient. In the PoC that 
 
 Do not take the permit2 address from the caller. Pin it to the canonical permit2, or check it against an allowlist, before `permit`, `transferFrom`, and `_approve`. That is the fix Sablier applied in PR 102.
 
+## Fix
+
+**Call the Permit2 pinned at deployment, not the caller's.** `_transferAndApprove` calls an immutable `PERMIT2` set in the constructor. `createStream`'s arguments are unchanged, and `owner`, `isEnvoy`, and `stolenByApprove` stay in the same slots. The immutable is not a storage variable. This is the fix Sablier shipped in [v2-periphery PR 102](https://github.com/sablier-labs/v2-periphery/pull/102) ([commit 595101a](https://github.com/sablier-labs/v2-periphery/commit/595101a01de6b8a8c6285ec8d3357f8344522c96)).
+
+```diff
+     uint256 public stolenByApprove;
++    IPermit2 internal immutable PERMIT2;
+
+-    constructor(address owner_, address envoy_) {
++    constructor(address owner_, address envoy_, IPermit2 permit2_) {
+         owner = owner_;
+         isEnvoy[envoy_] = true;
++        PERMIT2 = permit2_;
+     }
+
+         // Permit the proxy to spend funds from the proxy owner.
+-        permit2Params.permit2.permit({
++        PERMIT2.permit({
+             owner: owner_,
+             permitSingle: permit2Params.permitSingle,
+             signature: permit2Params.signature
+         });
+         // Transfer funds from the proxy owner to the proxy.
+-        // @> VULN: permit2 is whichever contract the envoy passed, so this pull can no-op
+-        permit2Params.permit2.transferFrom({ from: owner_, to: address(this), amount: amount, token: address(asset) });
++        // FIX: Permit2 is the immutable set at deployment, not permit2Params.permit2.
++        PERMIT2.transferFrom({ from: owner_, to: address(this), amount: amount, token: address(asset) });
+
+-        proxy = new SablierV2ProxyTarget(address(owner), address(envoy));
++        proxy = new SablierV2ProxyTarget(address(owner), address(envoy), canonical);
+```
+
+**Why it stops the exploit.** The envoy still passes a dummy permit2 into `createStream`. The target never reads that address. `PERMIT2.transferFrom` is the canonical permit2, whose `transferFrom` reverts with `owner signature required` before `_approve`. `run()` reverts with that reason, and the attacker receives none of the `1000e18`. A proxy that already holds `1000e18` keeps that balance, the attacker balance stays `0`, and `allowance(proxy, sablier)` stays `0`.
+
+**Provenance.** Cantina recommended an allowlist of permit2 contracts. Sablier instead hardcoded one Permit2 as an immutable and removed `permit2` from `Permit2Params` (PR 102, commit `595101a`). This patch applies the immutable and the two call sites. It keeps the struct field so the unchanged `SablierV2ProxyTargetFixed`, which still reads `permit2Params.permit2`, continues to compile. The patched target does not read the field. The patched `Exploit` passes the canonical permit2 this model already deploys into the new constructor argument. That contract's `transferFrom` reverts with `owner signature required`, which stands in for an unsigned Permit2 pull.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol](patch/src/test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol);
+[test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all_patch.sol](test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_envoyDrainsProxyBalance` (control, original code) | PASS: attacker received `1000000000000000000000`, proxy balance after `0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `steal` and `run()` revert with `owner signature required`; a pre-funded `1000e18` stays on the proxy, attacker balance `0`, allowance `0` |
+| `test_patched_ownerPullCreatesStream` (honest pull) | PASS: recipient gets `250e18` from the owner through the pinned Permit2; the dummy address in the params is ignored; the proxy's pre-existing `1000e18` stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed target. "Go to the fix" stops on `PERMIT2.transferFrom`, which reverts with `owner signature required`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.md

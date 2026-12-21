@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn the caller's shares instead of the gateway balance",
+  "summary": "The gateway passes `balanceOf(msg.sender)` into `increaseUnwindingEpochs`, and the controller burns that amount. Tokens already sitting on the gateway are not included, so the burn no longer exceeds the allowance the caller caused the gateway to set.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cantina.xyz/portfolio/d6c09146-05b0-4784-943e-17171b921edd",
+    "note": "Spearbit recommended that the gateway pass liusd.balanceOf(msg.sender) into LockingController.increaseUnwindingEpochs (an interface change). infiniFi fixed that in 708f8bf (https://github.com/InfiniFi-Labs/infinifi-contracts/commit/708f8bf277454a4306db910d02ba72cedd18ec67) and Spearbit verified it. The commit is no longer publicly readable. The deployed LockingController burns the passed _shares from msg.sender and returns when _shares is 0, instead of reading the gateway token balance. This reduction does the same: the gateway measures the caller and the controller burns only that amount. The gateway's external signature stays increaseUnwindingEpochs(uint256,uint256) so the recorded call is unchanged. transferFrom was added on the reduced token so a caller who still holds shares can be pulled, which is what the audit's approve-then-call PoC does. The deployed function also returns immediately on zero shares; this reduction still calls burnFrom(0), a no-op, so the burn line is on the path this run hits."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol",
+      "patched": "patch/src/test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol"
+    }
+  ],
+  "test": "test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: alice should be DoSed",
+    "label": "Reverts with harm not demonstrated: alice should be DoSed — the caller holds 0 shares, so 0 is burned instead of the gateway's 2000"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 102,
+    "title": "Fix: burn the amount the gateway passed",
+    "text": "burnFrom burns `amount`, the caller's share balance measured by the gateway. This caller holds 0, so the burn is 0. The gateway's 2000 tokens (Alice's deposit plus Bob's transfer) are not the amount, and the allowance of 1000 is never exceeded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Bob's 1000 tokens are transferred to the gateway",
+      "text": "run() starts as before. Bob's User transfers 1000 epoch-10 tokens onto the gateway."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Alice's 1000 tokens are deposited too",
+      "text": "Alice's User transfers her 1000 epoch-10 tokens to the gateway. The gateway balance is then 2000."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "The gateway approves the controller for 1000",
+      "text": "approveController sets the controller's allowance to 1000, the amount Alice deposited, same as the original run."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The exploit calls increaseUnwindingEpochs",
+      "text": "The caller is the exploit contract. It holds 0 epoch-10 tokens, so the gateway passes 0 into the controller."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 102,
+      "title": "Fix: the burn amount is the passed 0",
+      "text": "burnFrom(gateway, amount) uses the passed amount, 0, not balanceOf(gateway). The burn succeeds. Bob's tokens and Alice's deposit stay on the gateway."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The DoS check fails",
+      "text": "run() requires the increase to have reverted. It returned, so require(aliceIncreaseReverted) reverts with harm not demonstrated: alice should be DoSed and the whole run rolls back."
+    }
+  ]
+}

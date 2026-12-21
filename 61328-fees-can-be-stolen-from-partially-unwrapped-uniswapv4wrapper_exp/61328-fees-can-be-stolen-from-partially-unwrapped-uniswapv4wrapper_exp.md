@@ -120,3 +120,60 @@ collateral and allowing bad debt to accrue (see also #61327).
 - [AuditVault finding #61328](https://github.com/Auditware/AuditVault/blob/main/findings/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.md)
 - [Cyfrin 2025-07-15 vii-v2.0 report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-15-cyfrin-vii-v2.0.md)
 - Vulnerable source: [kankodu/vii-finance-smart-contracts](https://github.com/kankodu/vii-finance-smart-contracts) — `UniswapV4Wrapper::_unwrap` (fixed in 8c6b6cc)
+
+## Fix
+
+**Decrement `tokensOwed` by the fees paid on partial unwrap.** `_unwrap` now computes
+the proportional fee share, subtracts it from `tokensOwed[tokenId]`, and only then
+transfers principal plus that share. Storage layout and the external interface are
+unchanged. This is the accounting VII Finance shipped: the decrement landed in
+[8c6b6cc](https://github.com/kankodu/vii-finance-smart-contracts/commit/8c6b6cca4ed65b22053dc7ffaa0b77d06a160caf)
+and was moved before the transfers in
+[88c9eec](https://github.com/kankodu/vii-finance-smart-contracts/commit/88c9eec6af4db1aaf7ddbd6d5fdd8a0cc0b65d93).
+
+```diff
+         //amount0 and amount1 is the part of the liquidity
+         //token0Owed - amount0 and token1Owed - amount1 are the total fees
+-        poolKey_currency0_transfer(to, amount0 + proportionalShare(tokenId, tokensOwed[tokenId].fees0Owed, amount)); // @> VULN: tokensOwed never decremented after fee payout
+-        poolKey_currency1_transfer(to, amount1 + proportionalShare(tokenId, tokensOwed[tokenId].fees1Owed, amount)); // @> VULN: tokensOwed never decremented after fee payout
+-        // FIX: uint256 f0 = proportionalShare(...); tokensOwed[tokenId].fees0Owed -= f0; then transfer amount0+f0
++        uint256 fees0ToSend = proportionalShare(tokenId, tokensOwed[tokenId].fees0Owed, amount);
++        uint256 fees1ToSend = proportionalShare(tokenId, tokensOwed[tokenId].fees1Owed, amount);
++        tokensOwed[tokenId].fees0Owed -= fees0ToSend;
++        tokensOwed[tokenId].fees1Owed -= fees1ToSend;
++        poolKey_currency0_transfer(to, amount0 + fees0ToSend);
++        poolKey_currency1_transfer(to, amount1 + fees1ToSend);
+```
+
+**Why it stops the exploit.** The attack needs a stale `tokensOwed[A] = 100` after the
+attacker fully unwraps A through the partial overload, recovers, and re-wraps. With
+the fix, that full-via-partial unwrap pays 100 fees and writes `tokensOwed[A] = 0`.
+The later 90% unwrap of the re-wrapped position pays 900 principal and 0 fees.
+`require(stolen0 > 900)` then reverts with `must extract more than principal`. The
+wrapper still holds the victim's 90 residual currency0 fees, and the victim can
+unwrap the remaining 90% and collect them.
+
+**Provenance.** Cyfrin's recommended mitigation is the same decrement. VII Finance
+first applied it after the transfers (8c6b6cc) and then moved it before the
+transfers for Checks-Effects-Interactions (88c9eec). This patch uses that current
+order. The PoC's `MockERC20` has no callback, so the CEI placement is for fidelity
+to the shipped contract.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol](patch/src/test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol);
+[test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper_patch.sol](test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `feeTheft0 == 90`; wrapper currency0 balance left below the victim's stale `tokensOwed` of 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `must extract more than principal`; replay pays 900 principal, wrapper keeps 90 residual fees, victim later collects them |
+| `test_patched_partialUnwrapPaysAndDecrementsFees` (honest unwraps) | PASS: 10% unwrap pays 100 principal + 10 fees and leaves `tokensOwed = 90`; remaining 90% pays the rest and clears the claim |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed wrapper. "Go to the fix" stops on the
+`tokensOwed` decrement during the attacker's full-via-partial unwrap.

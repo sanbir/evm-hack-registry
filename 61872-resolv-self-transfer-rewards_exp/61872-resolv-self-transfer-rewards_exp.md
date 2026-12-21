@@ -64,6 +64,37 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Skip reward credits when a transfer's sender and recipient are the same.** `transfer` now updates `rewards` only when `msg.sender != to`. Storage layout and the external interface stay the same.
+
+This is the check Resolv shipped in the deployed `ResolvStakingV2` ([verified source](https://etherscan.io/address/0xd1062547981471b821755c13cafa0f13d099705a#code)): `_update` runs the sender and receiver `checkpoint` calls only when `_from != address(0) && _to != address(0) && _from != _to`. The ERC-20 balance move still happens on a self-transfer.
+
+```diff
+ contract Vulnerable {
+-    mapping(address => uint256) public rewards; function transfer(address to, uint256 amount) external { rewards[msg.sender] += amount; rewards[to] += amount; }
++    mapping(address => uint256) public rewards; function transfer(address to, uint256 amount) external { if (msg.sender != to) { rewards[msg.sender] += amount; rewards[to] += amount; } }
+ }
+```
+
+**Why it stops the exploit.** `attack()` still calls `transfer(address(this), 1)`. On the original code that credited `rewards[msg.sender]` and `rewards[to]` for the same address, so `rewards` became 2 and `success` was true. The patched `transfer` skips both credits, `rewards(address(this))` stays 0, `success` stays false, and the run records 0 ETH profit. A transfer to a different address still credits both sides.
+
+**Provenance.** Pashov C-01 recommended `require(_from != _to)`. MixBytes recommended skipping the logic when `_from == _to` and recorded the issue as fixed in commit `2f71574` of `resolv-im/resolv-contracts` (the GitHub repo is private). The deployed implementation follows the skip: checkpoints are omitted on a self-transfer, and the transfer itself is not reverted. This reduction's `transfer` only models those reward credits, so the patch applies the same skip here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61872-resolv-self-transfer-rewards.sol](patch/src/test/61872-resolv-self-transfer-rewards.sol); [test/61872-resolv-self-transfer-rewards_patch.sol](test/61872-resolv-self-transfer-rewards_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: self-transfer sets `rewards` to 2 and `success` is true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `success` is false; `rewards(address(exploit))` stays 0 |
+| `test_patched_transferToOtherStillCreditsBoth` (honest transfers) | PASS: alice→bob of 5 credits both with 5; alice self-transfer leaves those credits; bob→alice of 3 raises both to 8 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `transfer`. "Go to the fix" stops on the `attack()` call to `transfer(address(this), 1)`, which no longer doubles the reward.
+
 ## How to reproduce
 
 ```bash

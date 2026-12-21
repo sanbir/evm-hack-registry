@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict diamondCut to the protocol admin",
+  "summary": "`diamondCut` now requires `msg.sender == CUT_ADMIN`, the `AdminLib.validateOwner()` check Burve shipped. The exploit is only the bootstrap owner, so the same call reverts with `not owner` and the diamond keeps its 100e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Commons/commit/e3af1fa1cb5dcf451353d1816dec6da80ed972f2",
+    "note": "Pashov C-03 (Burve review 2025-01-29, commit f059776) recommends AdminLib.validateOwner() on diamondCut. Burve shipped that in itos-finance/Commons e3af1fa (2025-02-08), replacing the commented AdminLib.validateLevel(3) with AdminLib.validateOwner(), which reverts NotOwner unless msg.sender is the stored admin owner. SimplexDiamond sets that owner with AdminLib.initOwner(msg.sender) at construction. This reduction has no AdminLib. The Exploit deploys the diamond and passes address(this) as diamondOwner, then calls diamondCut itself, so a check against diamondOwner would still allow this run. CUT_ADMIN is a constant stand-in for that stored owner, placed on a new line; it is not a denylist of the caller. setFacet, storage layout, and the diamondCut signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+      "patched": "patch/src/test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol"
+    }
+  ],
+  "test": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not owner",
+    "label": "Reverts with \"not owner\": the drain facet is not installed and the diamond keeps 100e18"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+    "line": 88,
+    "title": "Fix: diamondCut requires the protocol admin",
+    "text": "diamondCut now requires msg.sender == CUT_ADMIN before it writes facets. The caller is the Exploit contract, the bootstrap owner, not CUT_ADMIN, so the call reverts with not owner. The drain selector stays empty and the diamond keeps its 100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+      "line": 137,
+      "title": "Same attack: run() starts",
+      "text": "The Exploit calls run() as before. It is the diamond's bootstrap owner, and the diamond already holds 100e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+      "line": 139,
+      "title": "Same call: diamondCut for the drain selector",
+      "text": "run() calls diamondCut(drain, DrainFacet). The caller is the Exploit contract, not CUT_ADMIN."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+      "line": 87,
+      "title": "diamondCut is entered",
+      "text": "The call reaches SimplexDiamond.diamondCut. Nothing has been written to the facet map yet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol",
+      "line": 88,
+      "title": "Fix: the caller is not the protocol admin",
+      "text": "require(msg.sender == CUT_ADMIN) fails and diamondCut reverts with not owner. The facet map is not written, the drain call is never reached, and the diamond still holds 100e18."
+    }
+  ]
+}

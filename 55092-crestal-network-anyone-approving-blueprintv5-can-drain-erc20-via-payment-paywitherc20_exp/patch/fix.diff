@@ -1,0 +1,35 @@
+--- a/test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol
++++ b/test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol
+@@ -93,7 +93,7 @@
+ 
+     // This is to support gasless flow: normally, the caller must always be the msg.sender
+     // slither-disable-next-line arbitrary-send-erc20
+-    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) public { // @> VULN: `public` (should be `internal`) — anyone can pull an approved victim's tokens to an arbitrary `toAddress`
++    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) internal { // FIX: internal — only this contract's own code can pull an approved user's tokens
+         // check from and to address
+         require(fromAddress != toAddress, "Cannot transfer to self address");
+         require(toAddress != address(0), "Invalid to address");
+@@ -141,9 +141,9 @@
+ 
+         uint256 attackerBefore = usdc.balanceOf(address(this));
+ 
+-        // attacker (this contract) calls the PUBLIC pull function, sending the
+-        // victim's approved balance to itself — no victim action required.
+-        payment.payWithERC20(address(usdc), VICTIM_FUNDS, address(victim), address(this));
++        // attacker (this contract) sends the same payWithERC20 calldata, to itself.
++        // The patched Payment no longer exposes that selector, so the call reverts.
++        IPaymentV1(address(payment)).payWithERC20(address(usdc), VICTIM_FUNDS, address(victim), address(this));
+ 
+         victimAfter = usdc.balanceOf(address(victim));
+         profit = usdc.balanceOf(address(this)) - attackerBefore;
+@@ -153,3 +153,10 @@
+         require(victimAfter == 0, "victim was not fully drained");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched Payment no longer
++// exposes it.
++interface IPaymentV1 {
++    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) external;
++}

@@ -1,0 +1,17 @@
+--- a/test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol
++++ b/test/62092-h-01-the-poolexposure-for-token1-is-erroneously-calculated-a.sol
+@@ -124,10 +124,10 @@
+         int256 poolExposure1;
+         {
+             poolExposure0 = int256(uint256(shortPremium.rightSlot())) - int256(uint256(longPremium.rightSlot()));
+-            // token1 premium operands reversed (long - short instead of short - long)
+-            poolExposure1 = int256(uint256(longPremium.leftSlot()))
+-                - int256(uint256(shortPremium.leftSlot())); // @> VULN: reversed short/long for token1
+-            // FIX: int256(uint256(shortPremium.leftSlot())) - int256(uint256(longPremium.leftSlot()));
++            // token1 premium: short is an asset, long is a liability (same as poolExposure0)
++            poolExposure1 = int256(uint256(shortPremium.leftSlot()))
++                - int256(uint256(longPremium.leftSlot())); // FIX: short - long for token1
++            // was: long.left - short.left
+         }
+ 
+         // Convert exposures to underlying at 1:1 (synthetic simplification of oracle path).

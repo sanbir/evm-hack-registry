@@ -1,0 +1,24 @@
+--- a/test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol
++++ b/test/55115-h-05-incorrect-activateboost-interface-is-used-pashov-audit.sol
+@@ -25,7 +25,7 @@
+ }
+ 
+ interface IWrongBoost {
+-    function activateBoost(address validator) external;
++    function activateBoost(address user, bytes calldata pubkey) external returns (bool);
+ }
+ 
+ interface IBgt {
+@@ -64,10 +64,9 @@
+ 
+     function _tryToBoost(address user) internal {
+         if (queued > 0 && blockDelta > 8191) {
+-            // @> VULN: BGT.activateBoost takes (address user, bytes pubkey), not a single address.
+-            rewardCache.activateBoost(validator);
++            // FIX: BGT.activateBoost takes (address user, bytes pubkey).
++            rewardCache.activateBoost(user, abi.encodePacked(validator));
+         }
+-        user;
+     }
+ 
+     function poke(address user) external {

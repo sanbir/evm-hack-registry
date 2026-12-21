@@ -94,3 +94,43 @@ Any open resource lock for a given `lockTag` can be stolen once an attacker assi
 - [AuditVault finding #61280](https://github.com/Auditware/AuditVault/blob/main/findings/61280-incorrect-storage-slot-derivation-breaks-authorization-spear.md)
 - [Spearbit Uniswap The Compact May 2025](https://github.com/spearbit/portfolio/blob/master/pdfs/Uniswap-The-Compact-Spearbit-Security-Review-May-2025.pdf)
 - Reduced source: `EmissaryLib.sol#L65-L84` — fixed in Uniswap Labs commit `3caea0b7`
+
+## Fix
+
+**Hash sponsor into the emissary config storage slot.** `_emissarySlot` still hashes 36 bytes from offset `0x1c`, but `lockTag` is written at `0x34` instead of `0x20`, so the keccak input is scope + sponsor + lockTag. `_EMISSARY_SCOPE` is the full 4-byte value `0x2d5c707e`. Storage layout and the external interface stay the same. This is the packing Uniswap shipped ([commit 3caea0b7](https://github.com/Uniswap/the-compact/commit/3caea0b70c88d6c9c750dd94e990e70e27e4da66)).
+
+```diff
+-    uint256 private constant _EMISSARY_SCOPE = 0x2d5c707;
++    uint256 private constant _EMISSARY_SCOPE = 0x2d5c707e;
+...
+-            mstore(0x14, sponsor) // Offset 0x14 (20 bytes): Store 20-byte sponsor address
+-            mstore(0, scope) // Offset 0 (0 bytes): Store 4-byte scope value
+-            mstore(0x20, lockTag) // Offset 0x20 (12 bytes): Store 12-byte lock tag
+-            // Compute storage slot from packed data.
+-            // Intended: scope + sponsor + lockTag. Actual: sponsor wiped by lockTag.
+-            slot := keccak256(0x1c, 0x24) // @> VULN: lockTag at 0x20 overwrites sponsor — slot ignores sponsor, so any caller shares one emissary config per lockTag
++            mstore(0x14, sponsor) // 20-byte sponsor at 0x20
++            mstore(0, scope) // 4-byte scope at 0x1c
++            mstore(0x34, lockTag) // 12-byte lockTag at 0x34; does not overwrite sponsor
++            // Hash 0x24 bytes from 0x1c: scope + sponsor + lockTag
++            slot := keccak256(0x1c, 0x24)
++            mstore(0x34, 0) // clear lockTag overflow into the free-memory pointer
+```
+
+**Why it stops the exploit.** The attacker still calls `assignEmissary(LOCK_TAG, self)`, but that write now lands in the attacker's own slot. `getEmissary(victim, LOCK_TAG)` hashes the victim address, returns `address(0)`, and `run()` reverts on `require(..., "shared slot")`. `claimAsEmissary` never runs: the victim lock stays 100 LOCK, the Compact still holds 100 LOCK, and the attacker receiver holds 0.
+
+**Provenance.** Spearbit recommended packing scope at `0x00`, sponsor at `0x04`, and `lockTag` at `0x24`, then hashing `0x30` bytes. The comment under `_emissarySlot` in the original PoC, and the TL;DR line that says to hash `0x30` bytes, describe that recommendation. Uniswap instead kept `keccak256(0x1c, 0x24)` and moved `lockTag` to `0x34` so it no longer overwrites the sponsor. The patch follows the shipped commit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear.sol](patch/src/test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear.sol); [test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear_patch.sol](test/61280-incorrect-storage-slot-derivation-breaks-authorization-spear_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sharedEmissarySlotDrainsLock` (control, original code) | PASS: attacker drains 100 LOCK; victim lock is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shared slot`; victim keeps 100 LOCK, receiver holds 0 |
+| `test_patched_emissaryIsolatedAndClaimWorks` (functionality) | PASS: two sponsors keep separate emissaries; assigned emissary claims 40 of 100 LOCK |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Compact. "Go to the fix" stops on the keccak that now includes the victim sponsor, just before `run()` reverts on `shared slot`.

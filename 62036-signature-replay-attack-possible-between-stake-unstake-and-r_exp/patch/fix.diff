@@ -1,0 +1,49 @@
+--- a/test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol
++++ b/test/62036-signature-replay-attack-possible-between-stake-unstake-and-r.sol
+@@ -47,6 +47,11 @@
+     address public immutable signer;
+     OrderHash public immutable hasher;
+ 
++    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
++        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
++    bytes32 private constant REWARD_CLAIM_TYPEHASH =
++        keccak256("RewardClaim(address userWallet,uint256 amount,bytes32 orderId)");
++
+     constructor(RewardToken _token, address _signer, OrderHash _hasher) {
+         token = _token;
+         signer = _signer;
+@@ -54,7 +59,11 @@
+     }
+ 
+     function claimReward(address userWallet, uint256 amount, bytes32 orderId, uint8 v, bytes32 r, bytes32 s) external {
+-        bytes32 messageHash = hasher.hashOrder(userWallet, amount, orderId);
++        bytes32 structHash = keccak256(abi.encode(REWARD_CLAIM_TYPEHASH, userWallet, amount, orderId));
++        bytes32 domainSeparator = keccak256(
++            abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256("SapienRewards"), keccak256("1"), block.chainid, address(this))
++        );
++        bytes32 messageHash = keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+         address recovered = ecrecover(messageHash, v, r, s);
+         require(recovered == signer && recovered != address(0), "sig");
+         token.transfer(userWallet, amount);
+@@ -83,12 +92,20 @@
+ contract SapienStakingPreview {
+     OrderHash public immutable hasher;
+ 
++    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
++        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
++    bytes32 private constant STAKE_TYPEHASH = keccak256("Stake(address userWallet,uint256 amount,bytes32 orderId)");
++
+     constructor(OrderHash _hasher) {
+         hasher = _hasher;
+     }
+ 
+     function stakeDigest(address userWallet, uint256 amount, bytes32 orderId) external view returns (bytes32) {
+-        return hasher.hashOrder(userWallet, amount, orderId);
++        bytes32 structHash = keccak256(abi.encode(STAKE_TYPEHASH, userWallet, amount, orderId));
++        bytes32 domainSeparator = keccak256(
++            abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256("SapienStaking"), keccak256("1"), block.chainid, address(this))
++        );
++        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+     }
+ }
+ 

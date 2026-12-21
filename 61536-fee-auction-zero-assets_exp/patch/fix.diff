@@ -1,0 +1,11 @@
+--- a/test/61536-fee-auction-zero-assets.sol
++++ b/test/61536-fee-auction-zero-assets.sol
+@@ -13,7 +13,7 @@
+     function buy() external returns (uint256[] memory balances) {
+         balances = new uint256[](1);
+         balances[0] = assetBalance;
+-        // @> VULN: no auction identifier or non-zero-output check is supplied by the buyer.
++        require(balances[0] > 0, "zero assets"); // FIX: reject a purchase that would transfer nothing
+         totalPaid += auctionPrice;
+         if (balances[0] > 0) assetBalance = 0;
+         auctionPrice *= 2;

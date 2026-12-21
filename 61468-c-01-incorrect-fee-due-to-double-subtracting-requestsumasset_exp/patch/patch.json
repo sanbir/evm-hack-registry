@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the management fee on the already-netted grossAssets",
+  "summary": "`_calculateFee` no longer subtracts `$.requestSum.assets` from `grossAssets`. `_totalEscrowValue` already returns TVL minus pending redemptions, so the fee is levied on that 600e18 base (12e18 at 2% for one year) instead of the doubly reduced 200e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/bc685d720c685eb52958c86ae6f6a7043f7e6126",
+    "note": "Pashov C-01 recommended updating `_calculateFee` so it does not subtract `$.requestSum.assets` again. Blueberry shipped that in commit bc685d7 (\"Remove the double subtraction from fee take\"): drop `eligibleForFeeTake` and compute the fee from `grossAssets`. The Pashov fixes-review commit is 1844c2bfbc787628eb8d858b9d764ca3483d571d. The patch applies that same `_calculateFee` change to this PoC's HyperEvmVault; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset.sol",
+      "patched": "patch/src/test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset.sol"
+    }
+  ],
+  "test": "test/61468-c-01-incorrect-fee-due-to-double-subtracting-requestsumasset_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee not undercollected",
+    "label": "Reverts with fee not undercollected: previewFee returns 12e18, the sink holds 0, and the vault still reports the 600e18 netted TVL"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 158,
+    "title": "Fix: the fee is taken from grossAssets",
+    "text": "`_calculateFee` multiplies `grossAssets` by the 2% rate and the elapsed year. `grossAssets` is already `_totalEscrowValue()` = 1000e18 - 400e18 = 600e18, so the fee is 12e18. Pending redemptions are not subtracted a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Same run: configure the vault and read the fee",
+      "text": "`run()` starts as before: one escrow with 1000e18, 400e18 of pending redemptions, a 2% fee, and one year elapsed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 187,
+      "title": "Pending redemptions are recorded as 400e18",
+      "text": "`setRequestSumAssets` stores `requestSum.assets = 400e18`. `_totalEscrowValue` will subtract this once."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 136,
+      "title": "TVL is netted once to 600e18",
+      "text": "`_totalEscrowValue` sums the escrow and returns 1000e18 - 400e18 = 600e18. That already-netted value is the `grossAssets` `_calculateFee` receives."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 175,
+      "title": "previewFee still asks for the fee on that netted value",
+      "text": "`previewFee` calls `_calculateFee($, _totalEscrowValue($))`, the same chain as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 158,
+      "title": "Fix: the fee uses grossAssets, not a second subtraction",
+      "text": "The fee is `grossAssets * 200 * ONE_YEAR / 10000 / ONE_YEAR` = 600e18 * 2% = 12e18. The old line `grossAssets - $.requestSum.assets` is gone, so the 400e18 pending amount is not taken off again."
+    },
+    {
+      "contract": "exploit",
+      "line": 262,
+      "title": "The undercollection check reverts",
+      "text": "`previewFee` returned 12e18, equal to the corrected fee, so `require(feeBuggy < feeCorrect, \"fee not undercollected\")` reverts. The run is rolled back and the sink holds 0."
+    }
+  ]
+}

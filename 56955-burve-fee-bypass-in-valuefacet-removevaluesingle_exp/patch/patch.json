@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use realRemoved as the fee numerator in removeValueSingle",
+  "summary": "`removeValueSingle` now computes `realTax` with `FullMath.mulDiv(realRemoved, nominalTax, removedNominal)` instead of the still-zero return variable `removedBalance`. A 1000e18 single-token removal collects the 10e18 fee and pays the user 990e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc",
+    "note": "Sherlock issue 311 records the protocol fix as itos-finance/Burve commit ca58c88, which replaces removedBalance with realRemoved in ValueFacet.removeValueSingle. The audit mitigation is the same substitution. The same commit also changes Closure.removeValueSingle so removedAmount is the untaxed amount; this PoC's Closure double already returns the full value as removedNominal, so only the facet numerator is patched. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "patched": "patch/src/test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol"
+    }
+  ],
+  "test": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee was collected",
+    "label": "Reverts with fee was collected: removeValueSingle records the 10e18 fee, so the run's check that collectedFee == 0 fails and the 10e18 harm is not marked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+    "line": 187,
+    "title": "Fix: the real fee uses the tokens actually withdrawn",
+    "text": "mulDiv now takes realRemoved (1000e18) as the numerator instead of the unassigned return variable removedBalance. realTax is 10e18, addEarnings records that fee, and the user is paid 990e18."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "line": 177,
+      "title": "Same withdrawal: removeValueSingle begins",
+      "text": "The run still calls removeValueSingle for a 1000e18 single-token removal. The closure returns removedNominal 1000e18 and nominalTax 10e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "line": 184,
+      "title": "The vertex still pays out the real amount",
+      "text": "AdjustorLib.toReal maps removedNominal to realRemoved. With the 1:1 adjustor that is 1000e18, and the vertex withdraws that amount to the facet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "line": 187,
+      "title": "Fix: realTax is prorated from realRemoved",
+      "text": "The numerator is realRemoved, not the still-zero removedBalance. FullMath.mulDiv(1000e18, 10e18, 1000e18) yields realTax 10e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "line": 191,
+      "title": "The closure records the 10e18 fee",
+      "text": "c.addEarnings credits the 10e18 realTax. The next line sets removedBalance to 990e18, and that amount is transferred to the recipient."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol",
+      "line": 261,
+      "title": "The zero-fee check reverts",
+      "text": "run() requires collectedFee == 0. The closure recorded 10e18, so the require reverts with fee was collected and the whole run is rolled back: the sink holds 0 bTKN."
+    }
+  ]
+}

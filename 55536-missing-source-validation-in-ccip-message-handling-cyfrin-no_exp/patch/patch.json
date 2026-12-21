@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept CCIP messages only from an allowed source-chain peer",
+  "summary": "`_ccipReceive` now decodes `any2EvmMessage.sender` and requires `allowedPeers[sourceChainSelector][sender]` before it marks the message processed or unlocks tokens. A forged delivery from an untrusted chain reverts with `!allowed`, so the locked pool stays on the bridge. The constructor still takes the router and yToken; `allowedPeers` and `owner` are appended storage, and `setAllowedPeers` is limited to the deployer because this reduction has no administrator role.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0xb3138a82c715cab9ea8247631b653f6e48385c30#code",
+    "note": "Cyfrin recommended `require(allowedPeers[sourceChainSelector][sender], \"allowed\")` at the start of `_ccipReceive`. YieldFi shipped a later check instead: after the processed-hash require, decode the sender and `require(allowedPeers[any2EvmMessage.sourceChainSelector][sender], \"!allowed\")`, then mark the message processed (finding cites commit a03341d; that repo is gone). The same check is in the verified BridgeCCIP deployed on Base at 0xb3138a82c715cab9ea8247631b653f6e48385c30. This reduction has no Administrator, so `setAllowedPeers` is restricted to the constructor deployer rather than `onlyAdmin`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+      "patched": "patch/src/test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol"
+    }
+  ],
+  "test": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!allowed",
+    "label": "Reverts with !allowed: attacker stays at 0 yUSD, the bridge keeps its 1,000 yUSD pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+    "line": 120,
+    "title": "Fix: untrusted source chain and sender revert with !allowed",
+    "text": "`_ccipReceive` decodes the CCIP sender and requires `allowedPeers[sourceChainSelector][sender]`. The forged message comes from chain 424242 and sender 0xbaD0…baD0, which were never registered, so the require reverts with `!allowed` before the pool is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+      "line": 163,
+      "title": "Same attack: forge a payload paying the attacker",
+      "text": "`run()` still crafts a valid BridgeSendPayload with `to` = attacker and `amount` = the whole 1,000 yUSD locked pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+      "line": 169,
+      "title": "Deliver from an untrusted chain and sender",
+      "text": "The router double still relays the message. `sourceChainSelector` is 424242 and `sender` is 0xbaD0…baD0, neither of which is an allowed peer."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+      "line": 115,
+      "title": "The bridge still decodes the payload",
+      "text": "`_ccipReceive` still abi-decodes the message and the BridgeSendPayload. The new peer check runs after that decode and the processed-hash require."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol",
+      "line": 120,
+      "title": "Fix: the untrusted peer is rejected",
+      "text": "`allowedPeers[424242][0xbaD0…baD0]` is false, so the require reverts with `!allowed`. The transfer never runs: the attacker stays at 0 yUSD and the bridge keeps the 1,000 yUSD pool."
+    }
+  ]
+}

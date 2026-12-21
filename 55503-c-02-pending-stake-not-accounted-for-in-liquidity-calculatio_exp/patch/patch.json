@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track pending stakes and exclude them from liquidity",
+  "summary": "`requestStake` now records the incoming amount in `pendingStakes`, and `finalizeStake`, `finalizeUnstake` and `totalOwed` subtract that pending total from `balanceOf(this)`. A queued unstake is paid from the 100 tokens that back existing shares, not from a later staker's still-pending 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md",
+    "note": "Pashov C-02 recommends tracking pending stakes, excluding them from available liquidity, and updating the pending total when a stake is finalized. L-03 repeats the same subtraction for totalOwed. The report names fixes-review commit 6e7bb0621911f07939ec0aeacacd6ac9b76190b4, but play-turbo/coinflip-contracts is not publicly reachable, so the shipped tree could not be checked. The patch applies the recommendation on this reduction: pendingStakes is appended after the existing mappings; requestStake, finalizeStake, finalizeUnstake and totalOwed keep their signatures."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "patched": "patch/src/test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol"
+    }
+  ],
+  "test": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob did not drain the pending stake",
+    "label": "Reverts with bob did not drain the pending stake: the unstake pays 100, Alice later redeems 100, and the run's check for a 200 payout fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+    "line": 162,
+    "occurrence": 1,
+    "title": "Fix: unstake liquidity excludes the pending stake",
+    "text": "finalizeUnstake reads balanceOf(this) minus pendingStakes. The pool holds 200, of which 100 is Alice's still-pending deposit, so totalBalance is 100 and Bob is paid 100 rather than 200."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 126,
+      "occurrence": 1,
+      "title": "Bob's stake still moves 100 tokens in",
+      "text": "run() starts as before. Bob requestStake pulls 100 tokens into Staking. Those 100 are recorded in pendingStakes until he finalizes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 123,
+      "occurrence": 5,
+      "title": "Alice's request is tracked as pending",
+      "text": "Alice requestStake records another 100 in pendingStakes. The pool's 200-token balance is not treated as fully available liquidity."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 162,
+      "occurrence": 1,
+      "title": "Fix: Bob's unstake uses 100, not 200",
+      "text": "finalizeUnstake subtracts pendingStakes from the raw balance. totalBalance is 100, sharesToRedeem is 100, totalShares is 100, so amountOwed is 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 171,
+      "occurrence": 1,
+      "title": "Bob is paid his own 100",
+      "text": "The Unstaked event fires with 100. Bob receives the tokens that backed his shares. Alice's pending 100 stays in the pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 171,
+      "occurrence": 4,
+      "title": "Alice redeems her 100 after finalizing",
+      "text": "Alice finalizeStake mints 100 shares against the remaining 100 tokens. Her later finalizeUnstake pays 100, so she recovers the deposit she requested."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55503-c-02-pending-stake-not-accounted-for-in-liquidity-calculatio.sol",
+      "line": 263,
+      "title": "The 200-payout check reverts",
+      "text": "run() requires bobReceived == 200e18. Bob received 100e18, so the require reverts with bob did not drain the pending stake and the whole run rolls back."
+    }
+  ]
+}

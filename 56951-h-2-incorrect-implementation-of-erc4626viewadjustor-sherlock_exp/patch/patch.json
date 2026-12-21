@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Swap toNominal and toReal so each calls the matching ERC-4626 conversion",
+  "summary": "`toNominal` now calls `convertToAssets` and `toReal` now calls `convertToShares`, the pair Burve shipped in commit c14995d. A 100 nominal deposit is charged 90.909090909090909090 stETH instead of 110 stETH, so the depositor is no longer overcharged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c",
+    "note": "Sherlock H-2 recommended reversing the two bodies. Burve shipped that swap in commit c14995d: toNominal uses convertToAssets and toReal uses convertToShares, including the signed overloads. This PoC only models the unsigned pair, so the patch applies those two swaps. FixedAdjustor is left unchanged. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "patched": "patch/src/test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol"
+    }
+  ],
+  "test": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "charged",
+    "label": "Reverts with charged: toReal returns 90.909090909090909090 stETH, so the run's check for the buggy 110 stETH charge fails and the depositor keeps 110 stETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+    "line": 67,
+    "title": "Fix: toReal converts the nominal amount with convertToShares",
+    "text": "toReal now returns convertToShares(100 ether) = 90.909090909090909090 stETH. The pool charges that fair amount. The run then requires charged == 110 ether and reverts with charged, rolling the deposit back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "line": 131,
+      "title": "Same deposit: 100 nominal value",
+      "text": "run() starts as before. The pool asks the adjustor how much stETH 100 nominal requires, then pulls that amount."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "line": 99,
+      "title": "The pool still prices the deposit with toReal",
+      "text": "deposit() calls adjustor.toReal for the 100 nominal amount. The pool code is unchanged; only the conversion inside toReal is swapped."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "line": 67,
+      "title": "Fix: convertToShares returns the fair share amount",
+      "text": "toReal now calls convertToShares. At 1.1 assets per share, 100 nominal becomes 90.909090909090909090 stETH, not 110 stETH."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "line": 101,
+      "title": "The pool pulls the fair 90.909 stETH",
+      "text": "transferFrom takes the patched charge. The depositor would keep the remaining stETH, and the excess over the fair credit is zero."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56951-h-2-incorrect-implementation-of-erc4626viewadjustor-sherlock.sol",
+      "line": 133,
+      "title": "The buggy 110 charge never appears",
+      "text": "The run requires charged == 110 ether. It got 90.909090909090909090 stETH, so require reverts with charged and the whole run is rolled back: the depositor still holds 110 stETH and the surplus holder is empty."
+    }
+  ]
+}

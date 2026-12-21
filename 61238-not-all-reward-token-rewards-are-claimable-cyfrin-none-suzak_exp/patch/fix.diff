@@ -1,0 +1,40 @@
+--- a/test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol
++++ b/test/61238-not-all-reward-token-rewards-are-claimable-cyfrin-none-suzak.sol
+@@ -44,7 +44,7 @@
+ 
+ contract Rewards {
+     Middleware public middleware;
+-    mapping(address => uint48) public lastEpochClaimedStaker;
++    mapping(address => mapping(address => uint48)) public lastEpochClaimedStaker;
+     mapping(address => mapping(uint48 => mapping(address => uint256))) public rewardsOf;
+ 
+     error AlreadyClaimedForLatestEpoch(address user, uint48 last);
+@@ -60,7 +60,7 @@
+ 
+     function claimRewards(address rewardsToken, address recipient) external {
+         uint48 currentEpoch = middleware.getCurrentEpoch();
+-        uint48 lastClaimed = lastEpochClaimedStaker[msg.sender];
++        uint48 lastClaimed = lastEpochClaimedStaker[msg.sender][rewardsToken];
+         if (lastClaimed >= currentEpoch - 1) {
+             revert AlreadyClaimedForLatestEpoch(msg.sender, lastClaimed);
+         }
+@@ -73,8 +73,8 @@
+         }
+         if (totalRewards == 0) revert NoRewardsToClaim(msg.sender);
+         // FIX: key lastEpochClaimedStaker by rewardsToken as well as the staker
+-        // @> VULN: one cursor covers every reward token, so claiming A marks B claimed
+-        lastEpochClaimedStaker[msg.sender] = currentEpoch - 1;
++        // Claiming A advances only token A's cursor; token B stays claimable
++        lastEpochClaimedStaker[msg.sender][rewardsToken] = currentEpoch - 1;
+         Token(rewardsToken).transfer(recipient, totalRewards);
+     }
+ }
+@@ -142,7 +142,7 @@
+         rewards.setReward(address(tokenB), 1, address(this), N);
+ 
+         rewards.claimRewards(address(tokenA), msg.sender);
+-        cursorAfterA = rewards.lastEpochClaimedStaker(address(this));
++        cursorAfterA = rewards.lastEpochClaimedStaker(address(this), address(tokenA));
+         require(cursorAfterA == 1, "cursor advanced for every token");
+         paidA = tokenA.balanceOf(msg.sender);
+         require(paidA == AMOUNT_A, "token A was not paid");

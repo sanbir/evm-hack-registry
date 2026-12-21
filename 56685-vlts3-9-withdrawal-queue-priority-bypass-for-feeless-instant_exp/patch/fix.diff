@@ -1,0 +1,57 @@
+--- a/test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol
++++ b/test/56685-vlts3-9-withdrawal-queue-priority-bypass-for-feeless-instant.sol
+@@ -41,18 +41,22 @@
+     bool public laterReady;
+     bool public firstReady;
+     bool public user1Claimed;
++    uint256 public cumulativeWithdrawn;
++    uint256 public nextId;
+ 
+     function run() external {
+-        requests[0] = Request({recipient: FIRST, amount: 10 ether, checkpoint: cumulativeClaimable});
++        requests[0] = Request({recipient: FIRST, amount: 10 ether, checkpoint: cumulativeWithdrawn});
++        cumulativeWithdrawn += 10 ether;
+         firstCheckpoint = requests[0].checkpoint;
+-        requests[1] = Request({recipient: LATER, amount: 1 ether, checkpoint: cumulativeClaimable});
++        requests[1] = Request({recipient: LATER, amount: 1 ether, checkpoint: cumulativeWithdrawn});
++        cumulativeWithdrawn += 1 ether;
+         laterCheckpoint = requests[1].checkpoint;
+         uint256 bal = address(this).balance;
+         received = bal - claimable;
+         claimable = bal;
+         cumulativeClaimable += received;
+         laterNeed = requests[1].checkpoint + requests[1].amount;
+-        // @> VULN: shared claimable checkpoint lets the later 1 HYPE request clear on the earlier fill
++        // FIX: later checkpoint is the earlier requested 10, so 10 < 10 + 1
+         if (cumulativeClaimable < laterNeed) revert("cannotYetClaim");
+         laterReady = true;
+         require(claimable >= requests[1].amount, "later funds");
+@@ -74,6 +78,28 @@
+         require(address(this).balance == 9 ether, "nine left");
+         require(claimable == 9 ether, "claimable nine");
+     }
++
++    function open(address to, uint256 amount) external {
++        requests[nextId] = Request({recipient: to, amount: amount, checkpoint: cumulativeWithdrawn});
++        cumulativeWithdrawn += amount;
++        nextId++;
++    }
++
++    function update() external {
++        uint256 bal = address(this).balance;
++        received = bal - claimable;
++        claimable = bal;
++        cumulativeClaimable += received;
++    }
++
++    function claim(uint256 id) external {
++        Request memory request = requests[id];
++        if (cumulativeClaimable < request.checkpoint + request.amount) revert("cannotYetClaim");
++        require(claimable >= request.amount, "insufficient");
++        claimable -= request.amount;
++        (bool ok,) = payable(request.recipient).call{value: request.amount}("");
++        require(ok, "send");
++    }
+ }
+ 
+ contract QueueFixed {

@@ -1,0 +1,25 @@
+--- a/test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol
++++ b/test/55486-h-03-users-can-potentially-steal-other-users-staking-rewards.sol
+@@ -68,17 +68,14 @@
+         require(amount > 0, "Cannot stake 0");
+         TokenInfo storage info = tokenInfo[token_];
+         uint256 credited = amount;
+-        if (shareAdjusted && info.totalStaked != 0) {
+-            uint256 bal = StakeToken(token_).balanceOf(address(this));
++        uint256 bal = StakeToken(token_).balanceOf(address(this));
++        // FIX: mint shares of the pre-deposit pool, matching the shipped finalizeStake formula
++        if (info.totalStaked != 0 && bal != 0) {
+             credited = amount * info.totalStaked / bal;
+         }
+         info.totalStaked += credited;
+-        if (!shareAdjusted) {
+-            // @> VULN: the stake balance is the raw deposit, not a share of existing rewards
+-            stakedBalances[token_][msg.sender] += amount;
+-        } else {
+-            stakedBalances[token_][msg.sender] += credited;
+-        }
++        // FIX: credit shares, not the raw deposit
++        stakedBalances[token_][msg.sender] += credited;
+         lastStakeTime[token_][msg.sender] = block.timestamp;
+         require(StakeToken(token_).transferFrom(msg.sender, address(this), amount), "Stake transfer failed");
+     }

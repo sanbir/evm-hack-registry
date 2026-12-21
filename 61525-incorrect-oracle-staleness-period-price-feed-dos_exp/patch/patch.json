@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check each feed against its own heartbeat",
+  "summary": "`getPrice` now compares the report age to `feeds[asset].heartbeat` instead of the single global `staleness`. A daily feed that is 5000 seconds old is accepted while the global period remains 3600, so the false `stale price` revert no longer happens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/93",
+    "note": "Trail of Bits TOB-CAP-2 recommended asset-specific staleness periods. CAP Labs shipped that in PR #93 (commit b5d0e3f): PriceOracle.staleness became mapping(address => uint256), setStaleness takes an asset, and _isStale reads staleness[_asset]. This reduction already stores heartbeat on each Feed and never calls a per-asset setter, so the patch uses f.heartbeat as that asset's period. Layout, initialize, setFeed and the getPrice interface are unchanged. The shipped comparison is age > staleness; this model keeps its original age <= period check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "patched": "patch/src/test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol"
+    }
+  ],
+  "test": "test/61525-incorrect-oracle-staleness-period-price-feed-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "oracle did not demonstrate false staleness",
+    "label": "Reverts with oracle did not demonstrate false staleness: getPrice returns 1000e8 for the 5000-second-old daily feed"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+    "line": 44,
+    "title": "Fix: the daily feed price read succeeds",
+    "text": "run() still staticcalls getPrice(SLOW_ASSET, 100000) after configuring heartbeat 86400 and a report 5000 seconds old. The patched check uses that heartbeat, so the call returns 1000e8 instead of reverting with stale price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "line": 41,
+      "title": "Same run: global period is still 3600",
+      "text": "run() starts as before. initialize(3600) stores the one-hour global period. The patched getPrice no longer reads that value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "line": 42,
+      "title": "Configure the daily-heartbeat feed",
+      "text": "setFeed records SLOW_ASSET at price 1000e8, updatedAt 95000, heartbeat 86400."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "line": 44,
+      "title": "Fix: getPrice accepts the 5000-second-old report",
+      "text": "The staticcall to getPrice succeeds. Age 5000 is within the feed heartbeat of 86400, so the valid daily report is returned."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "line": 48,
+      "title": "Heartbeat comparison is still true",
+      "text": "heartbeatWouldAccept is true, as in the vulnerable run: 100000 - 95000 <= 86400."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61525-incorrect-oracle-staleness-period-price-feed-dos.sol",
+      "line": 49,
+      "title": "run() reverts: the false DoS did not happen",
+      "text": "staleFeedDos is false because getPrice succeeded. require(staleFeedDos && heartbeatWouldAccept) reverts with oracle did not demonstrate false staleness, and the price remains available."
+    }
+  ]
+}

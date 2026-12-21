@@ -1,0 +1,19 @@
+--- a/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol
++++ b/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol
+@@ -142,6 +142,7 @@
+ 
+     struct V1Storage {
+         L1WithdrawState l1WithdrawState;
++        uint64 assetBalance; // FIX: internal accounted balance; donations never increment it
+     }
+ 
+     V1Storage private _v1Storage;
+@@ -177,7 +178,7 @@
+ 
+     // ── VERBATIM from VaultEscrow.sol ──
+     function tvl() public view returns (uint256) {
+-        uint256 assetBalance = ERC20Upgradeable(_asset).balanceOf(address(this));
++        uint256 assetBalance = _getV1Storage().assetBalance; // FIX: ignore donated ERC20 sitting on the escrow
+         (uint64 vaultEquity_,) = _vaultEquity();
+         return uint256(vaultEquity_) + assetBalance;
+     }

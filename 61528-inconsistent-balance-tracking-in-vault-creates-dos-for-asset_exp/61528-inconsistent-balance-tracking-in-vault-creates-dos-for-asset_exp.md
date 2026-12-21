@@ -71,6 +71,57 @@ Borrowing the asset is bricked for every user. Bob's existing 90-token borrow re
 
 Reject a burn unless the accounting idle balance covers it. Do not let an unaccounted token transfer fund a supply decrease.
 
+## Fix
+
+**Reject burns that exceed the vault's accounting idle balance.** `burn` now requires
+`availableBalance() >= amount` before it subtracts from `totalSupplies`. Storage layout and
+the external interface are unchanged. This is the check CAP Labs shipped
+([PR #96](https://github.com/cap-labs-dev/cap-contracts/pull/96)): `VaultLogic.burn` calls
+`_verifyBalance`, which requires `availableBalance` (`totalSupplies - totalBorrows`) to cover
+the withdrawal.
+
+```diff
+     function burn(address receiver, uint256 amount) external {
+-        // @> VULN: totalSupplies falls even when the withdrawal exceeds idle accounting balance
++        require(availableBalance() >= amount, "idle"); // FIX: accounting idle balance must cover the withdrawal
+         totalSupplies -= amount;
+         require(asset.transfer(receiver, amount), "burn");
+     }
+```
+
+**Why it stops the exploit.** The attack mints 100, lets Bob borrow 90, donates 5, then burns
+15. Accounting idle is 10, so `require(availableBalance() >= 15)` reverts with `idle` before
+`totalSupplies` is written. `run()` rolls back: the vault is left as the constructor created it
+(supply 0, borrows 0) and the exploit still holds its 105-token seed. On an honest setup that
+already minted 100 and borrowed 90, the same 15-token burn is rejected, supply stays 100,
+borrows stay 90, and a later 1-token borrow still opens.
+
+**Provenance.** Trail of Bits TOB-CAP-5 recommended validating `burn` against the accounting
+available balance. CAP Labs resolved that in PR #96 (commit `ff797cb`) by adding
+`_verifyBalance` and calling it from `burn` before `totalSupplies` is reduced. The reduced
+`Vault` already has `availableBalance()`, so the patch adds the same comparison at the start of
+`burn`. The later fee-inclusive `_verifyBalance` amount is unused here because this PoC has no
+fees. `VaultFixed` in the original file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol](patch/src/test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset.sol);
+[test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset_patch.sol](test/61528-inconsistent-balance-tracking-in-vault-creates-dos-for-asset_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrow_reverts_after_burn` (control, original code) | PASS: supply 85, borrows 90, later 1-token borrow reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `idle`; vault supply and borrows stay 0 after the rollback, exploit still holds 105 |
+| `test_patched_idleBurnAndBorrowStillWork` (functionality) | PASS: after the same donation, a 15-token burn reverts, a 1-token borrow still opens, and burning the remaining idle 9 succeeds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the `availableBalance()` check
+that now reverts the 15-token burn.
+
 ## How to reproduce
 
 ```bash

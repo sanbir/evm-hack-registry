@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the last eligible redeem in the batch",
+  "summary": "`handleReport` no longer decrements `latestEligibleIndex` after `_upperLookupRecent`. The last request at or before the report timestamp stays in the batch, so a claimer whose timestamp is eligible is funded by their own shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/pull/11",
+    "note": "Sherlock H-2 recommended removing `latestEligibleIndex--`. Mellow shipped that change in PR #11 (merge 8ff3ad4): RedeemQueue._handleReport drops the decrement and leaves the rest of the lookup as it was. The patch applies that one deletion to this reduction. A later protocol commit also changed the `latestEligibleIndex == 0` early return; that path is not this finding and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "patched": "patch/src/test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol"
+    }
+  ],
+  "test": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts while funding the batch: the T+150 report now includes User1 and User2 (20M shares), the exploit minted only 10M assets, and User2 never drains the queue"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+    "line": 132,
+    "title": "Fix: the batch loop includes the last eligible request",
+    "text": "latestEligibleIndex stays at the lookup result (User2, index 1). The loop sums User1 and User2, so batch 0 holds 20M shares funded with 20M assets."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "line": 224,
+      "title": "Same attack: three redeems at T, T+100, T+200",
+      "text": "run() starts as before. Each user queues 10M shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "line": 232,
+      "title": "handleReport at T+150",
+      "text": "The report timestamp still sits between User2 and User3, so the lookup path runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "line": 113,
+      "title": "Lookup still names User2 as the last eligible request",
+      "text": "_upperLookupRecent(T+150) returns index 1. That value is kept."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "line": 132,
+      "title": "Fix: User1 and User2 are both batched",
+      "text": "The batch loop walks indices 0 and 1. batch 0 holds 20M shares, matching the two eligible redeemers."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62107-h-2-redeemqueue-accounting-mismatch-between-batch-creation-a.sol",
+      "line": 136,
+      "title": "Funding the 20M batch reverts",
+      "text": "handleReport pulls assets for every batched share. The exploit minted only 10M, so transferFrom underflows. User2 never claims, User1 is not locked out, and the queue keeps 0 assets."
+    }
+  ]
+}

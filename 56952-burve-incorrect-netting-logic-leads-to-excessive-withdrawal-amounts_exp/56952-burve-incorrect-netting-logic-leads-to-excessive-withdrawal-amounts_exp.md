@@ -100,3 +100,34 @@ cd 56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts_exp
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a queued 100e18 deposit + 300e18 withdrawal net to nothing, so commit withdraws the full 300e18 and over-drains the shared vault by 100e18**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Subtract the pending deposit before zeroing it when netting a larger withdrawal.** In `commit`, the `assetsToWithdraw > assetsToDeposit` branch now runs `assetsToWithdraw -= assetsToDeposit` first, then sets `assetsToDeposit` to 0. Storage layout and the external interface stay the same. This is the fix Burve shipped ([commit c14995d](https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c)).
+
+```diff
+             } else if (assetsToWithdraw > assetsToDeposit) {
+-                assetsToDeposit = 0; // @> VULN: zeroes the deposit BEFORE the next line subtracts it, so `assetsToWithdraw -= assetsToDeposit` subtracts 0 and no netting occurs -> full (not net) amount is withdrawn
+-                assetsToWithdraw -= assetsToDeposit;
++                assetsToWithdraw -= assetsToDeposit; // FIX: subtract the pending deposit before zeroing it
++                assetsToDeposit = 0;
+             } else {
+```
+
+**Why it stops the exploit.** The run queues a 100e18 deposit and a 300e18 withdrawal. With the subtraction first, `assetsToWithdraw` becomes 200e18 and `commit` withdraws that net amount from the shared vault, decrementing `totalVaultShares` by 200e18. The run then requires `actualWithdrawn == 300e18` (`require(..., "netting unexpectedly applied")`), so it reverts and the whole call is rolled back: the sink holds 0 EXCESS. A later honest `commit` of the same 100e18 / 300e18 pair withdraws 200e18 and leaves 800e18 in the vault.
+
+**Provenance.** Sherlock issue 174 lists the protocol fix as [itos-finance/Burve commit c14995d](https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c), which swaps those two statements in `VaultE4626Impl.commit`. The finding's mitigation is the same swap. The patch applies that ordering to this PoC's verbatim `commit`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol](patch/src/test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts.sol); [test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts_patch.sol](test/56952-burve-incorrect-netting-logic-leads-to-excessive-withdrawal-amounts_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_incorrectNettingExcessiveWithdrawal` (control, original code) | PASS: withdraws 300e18, excess 100e18 marked at the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `netting unexpectedly applied`; 0 EXCESS marked |
+| `test_patched_commitNetsAndStillMovesAssets` (functionality) | PASS: 100e18/300e18 nets to a 200e18 withdrawal; deposit-larger, deposit-only, withdraw-only, and perfect-net commits still move the right amounts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `commit`. "Go to the fix" stops on the subtraction that now reduces the 300e18 withdrawal by the 100e18 deposit.

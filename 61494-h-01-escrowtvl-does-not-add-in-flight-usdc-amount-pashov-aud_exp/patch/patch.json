@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add same-block in-flight USDC to tvl()",
+  "summary": "The USDC branch of `tvl()` now adds `inFlightUsdc.amount` when the bridge happened in the current block, matching the non-USDC path. Same-block deposits are priced on the full 1000e18 TVL, so the attacker cannot mint twice the fair shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/18abb506d9d6b9782d1d4b3d19855a6a9166947a",
+    "note": "Pashov H-01 recommended adding in-flight USDC to tvl() in the current block, like other assets. Blueberry first added that amount in commit ee093769, but that version scaled the already-scaled USDC balance a second time. Commit 18abb506 is the shipped correction: keep the existing `balanceOf * evmScaling` add, then add `inFlightBridge[USDC].amount * evmScaling` when `block.number` matches the last bridge block. This patch applies that USDC-branch logic to the reduced escrow; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "patched": "patch/src/test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol"
+    }
+  ],
+  "test": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy tvl",
+    "label": "Reverts with buggy tvl: same-block TVL is 1000e18 including in-flight, so the 2x share mint never happens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+    "line": 136,
+    "occurrence": 1,
+    "title": "Fix: same-block in-flight USDC is added to TVL",
+    "text": "After bridging 500 USDC, tvl() still counts the 500e6 EVM balance and now also adds the 500e6 in-flight amount, so TVL stays 1000e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "line": 204,
+      "title": "Seed 1000 USDC of honest liquidity",
+      "text": "run() starts as before. The honest seed still mints 1000e18 shares against TVL 1000e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "line": 208,
+      "title": "Bridge 500 USDC out in this block",
+      "text": "bridgeUsdcToL1 burns 500e6 from the escrow balance and records 500e6 as in-flight for this block."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "line": 133,
+      "occurrence": 7,
+      "title": "TVL still counts the remaining EVM balance",
+      "text": "The USDC branch still adds balanceOf * 1e12, which is 500e18 after the bridge."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "line": 136,
+      "occurrence": 1,
+      "title": "Fix: in-flight USDC is added back",
+      "text": "Because the bridge was in this block, tvl() adds 500e18 more. Reported TVL is 1000e18, matching tvlCorrect()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61494-h-01-escrowtvl-does-not-add-in-flight-usdc-amount-pashov-aud.sol",
+      "line": 212,
+      "title": "The understated-TVL check reverts",
+      "text": "require(tvlBuggyDuringBridge == 500e18) fails with buggy tvl. The later deposit that used to mint 1000e18 shares never runs, and no USDC is extracted."
+    }
+  ]
+}

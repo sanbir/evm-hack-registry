@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept a session only when the consuming wallet owns the key",
+  "summary": "`SessionModule.validate` now returns true only when the session key is installed and `wallet` equals the recorded owner. A second smart wallet can no longer consume a session that belongs to another wallet.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/blob/4a48c318fa6df7e7be0f24fd8c89b6fad828441d/src/modules/validators/CredibleAccountModule.sol#L321-L325",
+    "note": "Shieldify recommended requiring that the consumer owns the recovered sessionKeySigner (`require(sd.sessionKey == sessionKeySigner)`). The team marked H-01 Fixed. The report's fixes-review commit 4a48c318 looks up `sessionData[msg.sender][sessionKeySigner]` and returns VALIDATION_FAILED unless `sd.sessionKey == sessionKeySigner`. This PoC's `validate` is a bool view, so the patch applies the same ownership test as `wallet == sessionOwner[key]` and returns false for a foreign wallet (the analog of VALIDATION_FAILED). The same commit also reorders the `sessionData` mapping and turns a later params failure into a revert; those extra changes are not required to stop this run."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "patched": "patch/src/test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol"
+    }
+  ],
+  "test": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner checked",
+    "label": "Reverts with owner checked: SCW2's validate of SCW1's key returns false, so the exploit's own require fails"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+    "line": 8,
+    "occurrence": 7,
+    "title": "Fix: validate returns false for SCW2",
+    "text": "validate(key1, SCW2) returns. The patched check requires wallet == sessionOwner[key], so the staticcall returns false. accepted is false, harmed stays false, and the later require reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 7,
+      "title": "Exploit is deployed",
+      "text": "The Playground deploys Exploit. harmed starts false. SessionModule does not exist yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 8,
+      "occurrence": 1,
+      "title": "Same attack: run() starts",
+      "text": "run() begins as before and prepares to deploy SessionModule."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 8,
+      "occurrence": 4,
+      "title": "key1 is installed for SCW1",
+      "text": "install(key1, SCW1) is about to run. SCW1 is 0x1111. After the call, sessionOwner[key1] is SCW1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 8,
+      "occurrence": 6,
+      "title": "SCW2 asks to consume key1",
+      "text": "validate(key1, SCW2) is sent as a staticcall. SCW2 is 0x2222, a different wallet from the owner."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 8,
+      "occurrence": 7,
+      "title": "Fix: validate returns false",
+      "text": "The patched return is sessionOwner[key] != address(0) && wallet == sessionOwner[key]. SCW2 is not SCW1, so accepted is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 8,
+      "occurrence": 10,
+      "title": "run() reverts with owner checked",
+      "text": "harmed is false, so require(harmed, \"owner checked\") reverts. The harm flag is never stored."
+    }
+  ]
+}

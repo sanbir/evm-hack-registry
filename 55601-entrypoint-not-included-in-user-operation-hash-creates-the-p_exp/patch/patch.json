@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Include the EntryPoint in the packed userOp hash",
+  "summary": "`PACKED_USER_OP_TYPEHASH` and `getPackedUserOperationHash` now encode the executing EntryPoint, as MetaMask shipped in commit `1f91637`. The Playground signature was made over the old digest, so `validateUserOp` recovers a different signer and reverts `sig` on the first `handleOps`. Bob is paid 0 and the account keeps its 2 DGUSD.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/MetaMask/delegation-framework/commit/1f91637e7f61d03e012b7c9d7fc5ee4dc86ce3f3",
+    "note": "Cyfrin recommended including the EntryPoint in getPackedUserOperationHash on DeleGatorCore and EIP7702DeleGatorCore. MetaMask shipped that in 1f91637: the typehash gained `,address entryPoint`, the hash became `view`, and the stored immutable `entryPoint` was appended to the encode. This reduction has no stored EntryPoint and one account is shared by two EntryPoints, so the hash takes the executing EntryPoint as an argument and `validateUserOp` passes `msg.sender`. The typehash string and the extra encoded field match the commit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "patched": "patch/src/test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol"
+    }
+  ],
+  "test": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sig",
+    "label": "Reverts with sig: the old signature does not cover EntryPoint A, Bob is paid 0, the account keeps 2 DGUSD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+    "line": 124,
+    "title": "Fix: validateUserOp hashes with the calling EntryPoint",
+    "text": "validateUserOp now passes `msg.sender` into the typed hash, and that hash encodes the EntryPoint. The caller is EntryPoint A. The Playground signature was made over the digest that omitted that field, so ecrecover does not return Alice and validateUserOp reverts `sig`. The first payment never lands and EntryPoint B is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "line": 182,
+      "title": "Same attack: Bob has not been paid",
+      "text": "run() starts exactly as before. Alice's account holds 2 DGUSD. Bob's balance is still 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "line": 183,
+      "title": "EntryPoint A submits the signed userOp",
+      "text": "The bundler calls EntryPoint A with Alice's precomputed signature, the same bytes as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "line": 69,
+      "title": "EntryPoint A still accepts nonce 0",
+      "text": "Nonce 0 matches on A, so A asks the account to validate the signature. The nonce write is later rolled back with the revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "line": 124,
+      "title": "Fix: the hash includes EntryPoint A",
+      "text": "validateUserOp hashes with `msg.sender`, EntryPoint A. The struct hash now encodes that address, so the digest is no longer the one Alice's stored signature covers."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55601-entrypoint-not-included-in-user-operation-hash-creates-the-p.sol",
+      "line": 126,
+      "title": "The recovered signer is not Alice, so it reverts",
+      "text": "validateUserOp reverts `sig`. Bob is paid 0, the account keeps 2 DGUSD, and the replay on EntryPoint B never runs."
+    }
+  ]
+}

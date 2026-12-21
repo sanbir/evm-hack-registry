@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Promote the new T2 boundary when stakerCountInTree increases",
+  "summary": "On add, when `new_t2 == old_t2`, `_checkBoundariesAndRecord` now calls `_findAndRecordTierChange(new_t1 + new_t2, n)` instead of the old boundary. Going 14→15 stakers promotes rank 7 from Tier-3 to Tier-2, so that staker earns 35% APY instead of 20%.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Layer-Edge/edgen-staking/pull/7",
+    "note": "Sherlock judging lists PR #7 as the protocol fix for H-2 (issue 230). Commit d1bf990 swaps the T2-same-count ranks: on add it records `new_t1 + new_t2`, on removal `old_t1 + old_t2`. This patch adopts only the add-path half that H-2 names. The finding's sample mitigation kept the old-boundary call and added the new one; the protocol replaced the rank. PR #7 also swapped the removal branch (H-1 / issue 83); that half is omitted because this finding is the increase case."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "patched": "patch/src/test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol"
+    }
+  ],
+  "test": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "still T3",
+    "label": "Reverts with still T3: rank 7 is Tier-2 after 15 stakers, so the run's check that the victim stayed on Tier-3 fails and no 450 EDGEN shortfall is skimmed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+    "line": 233,
+    "occurrence": 31,
+    "title": "Fix: the 15th stake promotes rank 7 to Tier-2",
+    "text": "On the 14→15 transition `new_t2` is still 4, so the add path runs. It now records rank `new_t1 + new_t2` = 7. Rank 7 moves from Tier-3 to Tier-2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "line": 300,
+      "title": "The first staker still joins",
+      "text": "run() starts as before: actors stake MIN_STAKE in join order. Early stakes that keep `new_t2 == old_t2` still take the add path."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "line": 300,
+      "occurrence": 43,
+      "title": "The 15th staker joins",
+      "text": "The 15th actor stakes. Count goes from 14 to 15, so the tree should move from (2,4,8) to (3,4,8) and rank 7 should become Tier-2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "line": 233,
+      "occurrence": 31,
+      "title": "Fix: rank 7 is recorded at the new boundary",
+      "text": "The 15th stake keeps `new_t2 == old_t2`. The add path now updates rank 7 (`new_t1 + new_t2`) instead of rank 6, so the 7th staker is promoted from Tier-3 to Tier-2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "line": 302,
+      "title": "The tree still holds 15 stakers",
+      "text": "stakerCountInTree is 15. The stake loop finished; what changed is the stored tier of rank 7."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56948-h-2-when-stakercountintree-increases-some-users-may-receive.sol",
+      "line": 306,
+      "title": "The run's Tier-3 check reverts",
+      "text": "require(getTier(victim) == 3) fails with still T3 because rank 7 is now Tier-2. The revert rolls the stakes back, so no one-year claim runs and the 450 EDGEN shortfall is never skimmed."
+    }
+  ]
+}

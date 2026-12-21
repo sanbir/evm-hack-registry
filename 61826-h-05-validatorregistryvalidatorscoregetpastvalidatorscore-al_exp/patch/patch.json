@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Initialize a new validator's base score to zero",
+  "summary": "`_initValidatorScore` now writes `_baseValidatorScore` as 0 instead of `_getMaxScore`. `validatorScore` then equals only the votes the validator actually recorded, so a newly added validator with no votes receives no reward.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-virtuals-protocol",
+    "note": "Code4rena H-05 recommended basing validatorScore and getPastValidatorScore on actual engagement, for example initializing the base to 0. Virtuals did not ship a code fix: the contest ValidatorRegistry.sol and later Virtual-Protocol/protocol-contracts ValidatorRegistry._initValidatorScore still assign _getMaxScore(virtualId). This patch applies the recommended zero initialization to the PoC reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "patched": "patch/src/test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol"
+    }
+  ],
+  "test": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "score mismatch",
+    "label": "run() reverts with \"score mismatch\": the new validator's score is 0, so the 100-unit reward is not kept"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+    "line": 9,
+    "title": "Fix: the new validator's base score is stored as 0",
+    "text": "addValidator still calls _initValidatorScore, but the patched line writes _baseValidatorScore = 0 instead of totalProposals. The new validator has cast no votes, so validatorScore stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "line": 23,
+      "title": "Same attack: two proposals, one incumbent vote",
+      "text": "run() starts as before. Two proposals are added and the active validator records one vote."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "line": 14,
+      "title": "The new validator is still registered",
+      "text": "addValidator still initializes the new validator. Registration itself is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "line": 9,
+      "title": "Fix: base score is written as 0",
+      "text": "_initValidatorScore stores 0 rather than the historic proposal count of 2. The new validator inherits no participation credit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "line": 15,
+      "occurrence": 5,
+      "title": "The new validator's score is 0, not 2",
+      "text": "validatorScore returns base 0 plus 0 recorded votes. The active validator still has 1 from the recorded vote."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61826-h-05-validatorregistryvalidatorscoregetpastvalidatorscore-al.sol",
+      "line": 23,
+      "occurrence": 23,
+      "title": "The score assertion reverts",
+      "text": "run() requires freeRiderScore == 2. That check fails with \"score mismatch\", so the attack reverts and the new validator keeps 0 reward units."
+    }
+  ]
+}

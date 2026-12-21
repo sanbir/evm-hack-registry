@@ -1,0 +1,11 @@
+--- a/test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol
++++ b/test/61540-wrong-captokendecimals-value-used-in-stakedcapadapterprice-c.sol
+@@ -71,7 +71,7 @@
+     function price(address asset_) external view returns (uint256 latestAnswer, uint256 lastUpdated) {
+         address capToken = StakedVault(asset_).asset();
+         (latestAnswer, lastUpdated) = IOracle(msg.sender).getPrice(capToken);
+-        uint256 capTokenDecimals = ERC20Min(capToken).decimals(); // @> VULN: 18, not 10**18
++        uint256 capTokenDecimals = 10 ** ERC20Min(capToken).decimals();
+         // FIX: capTokenDecimals = 10 ** ERC20Min(capToken).decimals()
+         uint256 pricePerFullShare = StakedVault(asset_).convertToAssets(capTokenDecimals);
+         latestAnswer = latestAnswer * pricePerFullShare / capTokenDecimals;

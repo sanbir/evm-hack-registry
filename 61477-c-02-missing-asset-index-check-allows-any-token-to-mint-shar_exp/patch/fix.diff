@@ -1,0 +1,15 @@
+--- a/test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol
++++ b/test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol
+@@ -107,9 +107,9 @@
+     function deposit(address asset, uint256 amount) external {
+         uint64 assetIndex_ = assetIndexes[asset];
+         // Unregistered asset returns assetIndex_==0 (USDC), so check passes for any token
+-        require(_isAssetSupported(assetIndex_), "COLLATERAL_NOT_SUPPORTED"); // @> VULN: index 0 default accepts any token as USDC
+-        // FIX: require(assetIndex_ != 0 || asset == address(usdc), "not usdc");
+-        //      require(_isAssetSupported(assetIndex_), "COLLATERAL_NOT_SUPPORTED");
++        require(_isAssetSupported(assetIndex_), "COLLATERAL_NOT_SUPPORTED");
++        // FIX: protocol requires assetDetails[index].evmContract == asset; index 0 is USDC in this model
++        require(assetIndex_ != USDC_SPOT_INDEX || asset == address(usdc), "INVALID_EVM_ADDRESS");
+ 
+         // Protocol pulls the deposited token (worthless junk is accepted the same as USDC).
+         require(MockERC20(asset).transferFrom(msg.sender, address(this), amount), "xfer");

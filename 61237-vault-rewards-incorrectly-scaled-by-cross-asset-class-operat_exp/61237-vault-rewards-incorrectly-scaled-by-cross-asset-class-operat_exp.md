@@ -111,6 +111,50 @@ Vault 2 stakers receive 17,000 RWD. The asset-class allocation says they should 
 
 Store `operatorBeneficiariesSharesPerAssetClass[epoch][operator][assetClass]` from the per-class `shareForClass` already computed in `_calculateOperatorShare`. When a vault is scored, scale it by that class share, not by the sum across classes. With vault 2's inputs the stored share is then 2000 bp and the payout is 20,000 RWD.
 
+## Fix
+
+**Scale each vault by its own asset-class operator share.** `_calculateAndStoreVaultShares` now reads `operatorClassShares[epoch][operator][vaultAssetClass]` inside the vault loop and multiplies the vault's stake fraction by that class share. The cross-asset `operatorBeneficiariesShares` total is no longer applied. Storage layout and the external interface stay the same. `RewardsFixed` in the PoC file is unchanged.
+
+This is the per-class vault scale Suzaku shipped ([commit f9bfdf7](https://github.com/suzaku-network/suzaku-core/pull/155/commits/f9bfdf7faa7023a0e662280a34cb41be145ba7ab)). The protocol writes `operatorBeneficiariesSharesPerAssetClass` in `_calculateOperatorShare` and uses that class share in `_calculateAndStoreVaultShares`. The class share already includes `rewardsSharePerAssetClass`, so the extra class-weight mulDiv is dropped. This PoC already stores the per-class value in `operatorClassShares`; the patch uses that mapping.
+
+```diff
+     function _calculateAndStoreVaultShares(uint48 epoch, address operator) internal override {
+-        uint256 operatorShare = operatorBeneficiariesShares[epoch][operator];
+-
+         for (uint256 i = 0; i < vaults.length; i++) {
+             address vault = vaults[i];
+             uint96 vaultAssetClass = middlewareVaultManager.getVaultAssetClass(vault);
++            uint256 operatorShare = operatorClassShares[epoch][operator][vaultAssetClass];
+             uint256 vaultStake = vaultStakeOf[vault];
+             uint256 operatorActiveStake =
+                 l1Middleware.getOperatorUsedStakeCachedPerEpoch(epoch, operator, vaultAssetClass);
+
+             uint256 vaultShare = Math.mulDiv(vaultStake, BASIS_POINTS_DENOMINATOR, operatorActiveStake);
+-            vaultShare = Math.mulDiv(vaultShare, rewardsSharePerAssetClass[vaultAssetClass], BASIS_POINTS_DENOMINATOR);
+-            // @> VULN: operatorShare is the cross-asset total, not this vault's asset-class share
+             vaultShares[epoch][vault] = Math.mulDiv(vaultShare, operatorShare, BASIS_POINTS_DENOMINATOR);
+         }
+     }
+```
+
+**Why it stops the exploit.** Operator B's class-2 share is 2000 bp. Vault 2 is 100% of that class-2 stake, so the patched loop stores 2000 bp and `_pay` would send the staker 20,000 of the 100,000 RWD epoch. The run then hits `require(vaultShares == 1700, "vault2 share")` and reverts, so the 17,000 RWD payout and the 3,000 RWD reclaim are rolled back. On the original code the same inputs stored 1700 bp, paid 17,000 RWD, and reclaimed 3,000 RWD. Vault 3 is stored at 3000 bp instead of 2550 bp.
+
+**Provenance.** Cyfrin recommended per-asset-class operator shares. Suzaku shipped that approach in commit f9bfdf7 (`operatorBeneficiariesSharesPerAssetClass` and a vault scale by the vault's class share). The patch keeps that shipped rule and implements it with this PoC's existing `operatorClassShares` mapping.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol](patch/src/test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol); [test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat_patch.sol](test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cross_asset_scale` (control, original code) | PASS: vault 2 at 1700 bp, staker paid 17,000 RWD, 3,000 RWD reclaimed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `vault2 share`; staker 0, reclaimer 0 |
+| `test_patched_distributePaysAssetClassShare` (honest distribute) | PASS: vault 2 at 2000 bp, vault 3 at 3000 bp, staker paid 20,000 RWD, nothing reclaimed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `Rewards`. "Go to the fix" stops on the vault-2 store that now writes 2000 bp.
+
 ## How to reproduce
 
 ```bash

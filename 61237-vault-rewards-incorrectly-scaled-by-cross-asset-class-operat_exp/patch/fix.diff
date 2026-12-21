@@ -1,0 +1,43 @@
+--- a/test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol
++++ b/test/61237-vault-rewards-incorrectly-scaled-by-cross-asset-class-operat.sol
+@@ -2,15 +2,15 @@
+ pragma solidity 0.8.27;
+ 
+ /*  Suzaku Core — Rewards::_calculateAndStoreVaultShares (Cyfrin, 2025-07-07)
+-    Vault rewards are scaled by operatorBeneficiariesShares, the operator's
+-    cross-asset-class total, instead of that vault's asset-class share.
++    Each vault is scaled by operatorClassShares for that vault's asset class,
++    instead of the operator's cross-asset-class total.
+ 
+     Operator B stakes 700/1000 in class 1 (50% of rewards), 100/100 in class 2
+     (20%), and 100/100 in class 3 (30%). Cross-asset total = 8500 bp.
+-    Vault 2 is 100% of the operator's class-2 stake, so it should be paid the
++    Vault 2 is 100% of the operator's class-2 stake, so it is paid the
+     class-2 share of 2000 bp = 20,000 of a 100,000 reward epoch.
+-    The buggy third mulDiv scales 2000 by 8500/10000 and pays 17,000.
+-    The 3,000 gap is reclaimed as undistributed. The control multiplies by the
++    The patched scale uses that class share only, so vault 2 is stored at
++    2000 bp and paid 20,000. The control multiplies by the
+     asset-class share only and pays 20,000.
+ */
+ 
+@@ -190,18 +190,15 @@
+     constructor(Dai _token, Middleware _middleware, VaultManager _vaults) RewardsBase(_token, _middleware, _vaults) {}
+ 
+     function _calculateAndStoreVaultShares(uint48 epoch, address operator) internal override {
+-        uint256 operatorShare = operatorBeneficiariesShares[epoch][operator];
+-
+         for (uint256 i = 0; i < vaults.length; i++) {
+             address vault = vaults[i];
+             uint96 vaultAssetClass = middlewareVaultManager.getVaultAssetClass(vault);
++            uint256 operatorShare = operatorClassShares[epoch][operator][vaultAssetClass];
+             uint256 vaultStake = vaultStakeOf[vault];
+             uint256 operatorActiveStake =
+                 l1Middleware.getOperatorUsedStakeCachedPerEpoch(epoch, operator, vaultAssetClass);
+ 
+             uint256 vaultShare = Math.mulDiv(vaultStake, BASIS_POINTS_DENOMINATOR, operatorActiveStake);
+-            vaultShare = Math.mulDiv(vaultShare, rewardsSharePerAssetClass[vaultAssetClass], BASIS_POINTS_DENOMINATOR);
+-            // @> VULN: operatorShare is the cross-asset total, not this vault's asset-class share
+             vaultShares[epoch][vault] = Math.mulDiv(vaultShare, operatorShare, BASIS_POINTS_DENOMINATOR);
+         }
+     }

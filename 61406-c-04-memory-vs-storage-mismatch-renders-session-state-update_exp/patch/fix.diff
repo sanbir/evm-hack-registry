@@ -1,0 +1,11 @@
+--- a/test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol
++++ b/test/61406-c-04-memory-vs-storage-mismatch-renders-session-state-update.sol
+@@ -51,7 +51,7 @@
+             fixedSd.live = false;
+             return;
+         }
+-        SessionData memory sd = sessionData[sessionKeySigner][msg.sender];
++        SessionData storage sd = sessionData[sessionKeySigner][msg.sender];
+         // @> VULN: live is cleared on the memory copy; storage stays true
+         sd.live = false;
+         if (sd.live) revert("memory live");

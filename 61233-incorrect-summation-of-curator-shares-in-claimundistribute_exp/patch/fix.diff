@@ -1,0 +1,28 @@
+--- a/test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol
++++ b/test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol
+@@ -165,10 +165,23 @@
+             totalDistributedShares += vaultShares[epoch][vaults[i]];
+         }
+ 
+-        // Sum curator shares
++        // Sum curator shares (unique curators)
++        address[] memory uniqueCurators = new address[](vaults.length);
++        uint256 uniqueCount;
+         for (uint256 i = 0; i < vaults.length; i++) {
+             address curator = VaultTokenized(vaults[i]).owner();
+-            totalDistributedShares += curatorShares[epoch][curator]; // @> counts each curator once PER OWNED VAULT, inflating the total
++            bool seen;
++            for (uint256 j = 0; j < uniqueCount; j++) {
++                if (uniqueCurators[j] == curator) {
++                    seen = true;
++                    break;
++                }
++            }
++            if (!seen) {
++                uniqueCurators[uniqueCount] = curator;
++                uniqueCount++;
++                totalDistributedShares += curatorShares[epoch][curator];
++            }
+         }
+ 
+         uint256 undistributedRewards =

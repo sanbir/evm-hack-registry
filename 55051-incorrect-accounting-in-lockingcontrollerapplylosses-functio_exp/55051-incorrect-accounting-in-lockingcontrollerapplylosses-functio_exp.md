@@ -66,6 +66,50 @@ The later bucket holder loses 26.341463414634146342 receipt tokens beyond a pro-
 
 Divide every bucket by the pre-slash `globalReceiptToken`. Do not decrement the denominator inside the loop. Write `globalReceiptToken` from that original total minus the loss, not from the running local.
 
+## Fix
+
+**Divide every bucket by the pre-slash receipt total.** The second bucket's slash divides by the stored `globalReceiptToken`, and that total is reduced once by the sum of the allocations. Nothing else changes: no new storage, and the external interface is the same. This is the denominator rule infiniFi shipped in [b9af8df](https://github.com/InfiniFi-Labs/infinifi-contracts/commit/b9af8df1cc3ac41ae53927c4010390f64a0b2c9f), in the form the public controller still uses ([`LockingController.applyLosses`](https://github.com/InfiniFi-Labs/infinifi-protocol/blob/89b7c02dc9ab7195700c65f383823cf7dc6f4e23/src/locking/LockingController.sol#L466-L480)).
+
+```diff
+         uint256 _globalReceiptToken = globalReceiptToken;
+         uint256 epochTotalReceiptToken = bucket0;
+         uint256 allocation = _mulDivUp(epochTotalReceiptToken, _amount, _globalReceiptToken);
+-        _globalReceiptToken -= allocation;
++        uint256 globalReceiptTokenDecrement = allocation;
+         bucket0 -= allocation;
+         epochTotalReceiptToken = bucket1;
+-        // @> VULN: the denominator is the shrinking local, so this bucket is slashed above its fair share.
+-        allocation = epochTotalReceiptToken.mulDivUp(_amount, _globalReceiptToken);
+-        _globalReceiptToken -= allocation;
++        // FIX: divide by the stored pre-slash total, not the local the first slash reduced.
++        allocation = epochTotalReceiptToken.mulDivUp(_amount, globalReceiptToken);
++        globalReceiptTokenDecrement += allocation;
+         b1Slash = allocation;
+         bucket1 -= allocation;
+-        globalReceiptToken = _globalReceiptToken;
++        globalReceiptToken = _globalReceiptToken - globalReceiptTokenDecrement;
+         assets -= _amount;
+```
+
+**Why it stops the exploit.** With buckets of 600 and 400 and a loss of 300, the second slash is now `ceil(400 * 300 / 1000) = 120`. Bucket 0 is left at 420 and bucket 1 at 280. The receipt total and the asset accounting are both 700, so bucket 0's claim is 420 and the surplus transfer is 0. The run still requires the slash to be `120 + 26.341463414634146342`, so `run()` reverts with `slash is not the unfair amount`. The revert rolls the call back: both buckets stay at 600 and 400, the book still holds 1000e18, and the caller is paid 0.
+
+**Provenance.** Spearbit recommended dividing by the state variable `globalReceiptToken` instead of the local the loop decrements. infiniFi marked that fixed in `b9af8df` and Spearbit verified it ([Cantina review](https://cantina.xyz/portfolio/d6c09146-05b0-4784-943e-17171b921edd)). That commit's repository is no longer public. The public `LockingController` keeps the pre-slash total as the denominator, sums the allocations in `globalReceiptTokenDecrement`, and writes `globalReceiptToken` as the snapshot minus that sum. This patch does that. The full function's `_min` cap and its reward-weight recompute are outside this reduction. Here the allocations are 180 and 120, so the sum equals the 300 loss and the receipt total written back is 700. The Remediation line above calls that write-back "the original total minus the loss"; the shipped code subtracts the summed allocations, which is the same number in this run.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol](patch/src/test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.sol); [test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio_patch.sol](test/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_bucket_is_short_and_first_is_credited` (control, original code) | PASS: second slash is 146.341463414634146342, bucket 1 is short 26.341463414634146342, the caller is paid 16.422881969587255612 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `slash is not the unfair amount`; the book still holds 1000e18 and the caller is paid 0 |
+| `test_patched_lossIsSplitByTheOriginalTotal` (functionality) | PASS: bucket 0 left at 420e18, bucket 1 at 280e18, slash 120e18, receipt total 700e18, extra paid 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed controller. "Go to the fix" stops on the second bucket's division by the stored `globalReceiptToken`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/55051-incorrect-accounting-in-lockingcontrollerapplylosses-functio.md

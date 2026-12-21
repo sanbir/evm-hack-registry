@@ -1,0 +1,10 @@
+--- a/test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol
++++ b/test/56732-inner-variable-shadowing-causes-incorrect-return-in-mloadpot.sol
+@@ -24,6 +24,7 @@
+             uint256 inner = (value >> shift) << shift;
+             masked = inner;
+         }
++        if (shift > 0) value = masked; // FIX: assign the mask to the return variable
+         returned = value; // @> VULN: the masked inner value is not written back to the return variable
+         leaked = returned - masked;
+         seen = word;

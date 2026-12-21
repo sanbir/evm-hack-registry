@@ -1,0 +1,15 @@
+--- a/test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol
++++ b/test/62062-h-02-user-can-steal-other-users-emissions-due-to-vulnerable.sol
+@@ -143,9 +143,9 @@
+         pool.tokens += claimed;
+         pool.shares += to_mint;
+ 
+-        UserBalance storage ub = users[to];
+-        // FIX: update_emissions(to); before add_shares
+-        ub.shares += to_mint; // @> VULN: to's balance updated without update_emissions(to) — emis data not synced/initialized
++        // Protocol fix 77373e3: claimed LP is deposited to `from`, not a third-party `to`.
++        UserBalance storage ub = users[from];
++        ub.shares += to_mint;
+     }
+ 
+     /// @notice Claim accrued emissions as tokens to `to` (wallet).

@@ -92,3 +92,33 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.md
 - Pashov report: https://github.com/pashov/audits/blob/master/team/md/Blueberry-security-review_2025-03-26.md
 - Quoted function: `VaultEscrow._withdrawFromL1Vault` in that review
+
+## Fix
+
+**Bridge the spot amount that the perp withdrawal actually produced.** `_withdrawFromL1Vault` now rescales `amountPerp` with `_scaleToSpotDecimals` and passes that value to `sendSpot`. Storage layout and the `settle` / `pull` interface are unchanged. This is the fix Blueberry shipped ([commit a4b1749](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/a4b17498f40bdeaf85b4878171493f26b5b99a7c)).
+
+```diff
+         l1.sendUsdClassTransfer(uint64(amountPerp), false);
+-        // @> VULN: bridges assets_ even though only the rounded perp amount was withdrawn
+-        l1.sendSpot(user, 0, assets_);
++        // Convert again to make sure any scaling did not affect the spot amounts
++        l1.sendSpot(user, 0, uint64(_scaleToSpotDecimals(amountPerp)));
+```
+
+**Why it stops the exploit.** `run()` still funds L1 with 100001111 and records a claim of 100001111. Settlement still withdraws 1000011 perp units, and L1 still credits 100001100. `sendSpot` now asks for 100001100, so the transfer succeeds, the user is paid 100001100, 11 units of dust stay on L1, and the claim is cleared. The PoC then hits `require(paid == false, "withdraw did not revert")` and the run reverts. An honest `settle` of 100001111 on the patched escrow pays 100001100 and clears the claim; an aligned redeem of 100001100 pays in full.
+
+**Provenance.** Pashov H-03 recommended verifying that the round-trip equals `assets_`, or sending only the transformed spot-decimal amount ([Blueberry security review, 26 March 2025](https://github.com/pashov/audits/blob/master/team/md/Blueberry-security-review_2025-03-26.md)). Blueberry shipped the second option in [commit a4b1749](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/a4b17498f40bdeaf85b4878171493f26b5b99a7c) (PR #24): `_withdrawFromL1Vault` assigns `assets_ = _scaleToSpotDecimals(amountPerp)` and then calls `sendSpot` with that value. This reduction keeps `_scaleToSpotDecimals` returning `uint256`, so the patched call casts to `uint64`. The protocol also returned the truncated amount from `withdraw` so the vault wrapper could book the actual redeem; this PoC has no wrapper, so that return path is omitted. `VaultEscrowFixed` in the original file is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol](patch/src/test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol); [test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset_patch.sol](test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sendSpot_reverts_and_locks_claim` (control, original code) | PASS: user balance 0, claim 100001111, L1 still holds 100001111 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `withdraw did not revert`; user, L1, and claim stay 0 after the rollback |
+| `test_patched_redeemPaysScaledSpotAmount` (functionality) | PASS: `settle(100001111)` pays 100001100 and leaves 11 dust; `settle(100001100)` pays 100001100 in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed escrow. "Go to the fix" stops on the `sendSpot` call that now uses `_scaleToSpotDecimals(amountPerp)`.

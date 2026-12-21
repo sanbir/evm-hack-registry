@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the stake cache only after P-Chain confirmation",
+  "summary": "`initializeValidatorStakeUpdate` now stores `newStake` in `pendingStake` and leaves `nodeStakeCache` unchanged. The cache is written in `completeStakeUpdate` after confirmation, so a reward paid while the update is still pending uses the confirmed 10 ether stake and pays 1 RWD.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/commit/5157351d0e9a799679a74c33c6b69aa87d58ab51",
+    "note": "Cyfrin recommended updating the stake cache only after P-Chain confirmation. Suzaku shipped that in commit 5157351: initialize stores `_pendingStake` and does not write `nodeStakeCache`; `completeValidatorWeightUpdate` writes the cache after the P-Chain confirms. This model has no validator manager, so the pending flag stays `nodePendingUpdate` and the completion path is `completeStakeUpdate`. The commit's extra changes (carry-over of the cache even while an update is pending, locked-stake release) are outside this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "patched": "patch/src/test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol"
+    }
+  ],
+  "test": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unconfirmed stake cached",
+    "maxProfitWei": "0",
+    "label": "Reverts with unconfirmed stake cached: epoch-2 cache stays 10 ether, so the 4 RWD extra is never paid"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+    "line": 191,
+    "title": "Fix: epoch-2 cache still holds the confirmed 10 ether",
+    "text": "After initializeValidatorStakeUpdate(50 ether), the run reads nodeStakeCache for epoch 2. The patched middleware stored 50 ether in pendingStake and did not write the cache, so the read returns the confirmed 10 ether."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "line": 188,
+      "title": "Same run: confirmed stake is 10 ether",
+      "text": "run() starts as before. The node is seeded at 10 ether for epoch 1 and epoch 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "line": 189,
+      "title": "The reward pool is funded with 5 RWD",
+      "text": "The rewards contract receives 5 RWD, the payout the unconfirmed 50 ether stake would have produced."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "line": 190,
+      "title": "The operator still requests 50 ether",
+      "text": "initializeValidatorStakeUpdate is called with 50 ether. The P-Chain has not confirmed the weight update."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "line": 191,
+      "title": "Fix: epoch-2 cache still returns 10 ether",
+      "text": "The run reads nodeStakeCache for the next epoch. The patched initialize path stored 50 ether as pending and left the cache at the confirmed 10 ether."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol",
+      "line": 192,
+      "title": "The unconfirmed-cache check reverts",
+      "text": "require(cachedStake == 50 ether) fails: the cache holds 10 ether. The run reverts with unconfirmed stake cached. No reward is paid and the operator receives 0 extra RWD."
+    }
+  ]
+}

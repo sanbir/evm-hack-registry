@@ -87,3 +87,44 @@ Complete loss of control of the diamond and any assets it holds.
 - [AuditVault finding #55210](https://github.com/Auditware/AuditVault/blob/main/findings/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.md)
 - [Pashov Burve review 2025-01-29](https://github.com/pashov/audits/blob/master/team/md/Burve-security-review_2025-01-29.md)
 - Reduced C2 synthetic from finding PoC (`test_rediamondCut`)
+
+## Fix
+
+**Restrict diamondCut to the protocol admin.** `diamondCut` now requires `msg.sender == CUT_ADMIN` before it writes `facets`. `CUT_ADMIN` is an internal constant, so the storage layout does not change. `setFacet` and the `diamondCut` signature stay as they are.
+
+```diff
+-/// @notice Minimal EIP-2535 diamond. diamondCut has NO access control — the vuln.
++/// @notice Minimal EIP-2535 diamond. diamondCut is restricted to CUT_ADMIN.
+ contract SimplexDiamond {
+
+-    /// @dev Blamed API — mirrors DiamondCutFacet.diamondCut with no permission check.
++    address internal constant CUT_ADMIN = 0x000000000000000000000000000000000000AD01; // AdminLib owner; not diamondOwner
++
++    /// @dev DiamondCutFacet.diamondCut, restricted to the protocol admin.
+     function diamondCut(bytes4 selector, address newFacet) external {
+-        // FIX: require(msg.sender == diamondOwner, "not owner"); // AdminLib.validateOwner()
++        require(msg.sender == CUT_ADMIN, "not owner"); // AdminLib.validateOwner()
+         address old = facets[selector];
+-        facets[selector] = newFacet; // @> VULN: unrestricted diamondCut — any caller can replace facets
++        facets[selector] = newFacet;
+         emit DiamondCut(selector, old, newFacet);
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `diamondCut` with the drain selector. The caller is the Exploit contract, which is `diamondOwner`, not `CUT_ADMIN`. The call reverts with `not owner` before `facets` is written. The drain selector stays empty, the diamond keeps **100e18**, and the attacker balance stays **0**.
+
+**Provenance.** Pashov C-03 recommends `AdminLib.validateOwner()` on `diamondCut`. Burve shipped that in [Commons e3af1fa](https://github.com/itos-finance/Commons/commit/e3af1fa1cb5dcf451353d1816dec6da80ed972f2), replacing a commented `AdminLib.validateLevel(3)` with `AdminLib.validateOwner()`, which reverts `NotOwner` unless `msg.sender` is the stored admin. `SimplexDiamond` sets that owner with `AdminLib.initOwner(msg.sender)`. This reduction has no `AdminLib`. The Exploit deploys the diamond and passes `address(this)` as `diamondOwner`, then calls `diamondCut` itself, so a check against `diamondOwner` would still allow this run. `CUT_ADMIN` stands in for that stored owner. It is not a denylist of the caller.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol](patch/src/test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif.sol). [test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif_patch.sol](test/55210-c-03-unrestricted-diamondcut-allows-unauthorized-facet-modif_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `stolen` is 100e18 and the diamond balance is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not owner`; the diamond keeps 100e18, the attacker balance is 0, and the drain selector stays empty |
+| `test_patched_adminCutAndBootstrapStillWork` (functionality) | PASS: a non-admin `diamondCut` reverts with `not owner`; `setFacet` still installs the view; the admin's `diamondCut` replaces it and `tvl()` returns 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `CUT_ADMIN` check that reverts with `not owner`.

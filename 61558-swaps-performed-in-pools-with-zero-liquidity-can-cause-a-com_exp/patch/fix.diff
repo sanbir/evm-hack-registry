@@ -1,0 +1,11 @@
+--- a/test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol
++++ b/test/61558-swaps-performed-in-pools-with-zero-liquidity-can-cause-a-com.sol
+@@ -56,7 +56,7 @@
+     }
+ 
+     function beforeSwap() external {
+-        // @> VULN: liquidity is not checked, so a zero-liquidity swap still sets the flag
++        require(liquidity > 0); // FIX: reject a swap while the position has no liquidity
+         if (!hasAccruedFees) hasAccruedFees = true;
+     }
+ 

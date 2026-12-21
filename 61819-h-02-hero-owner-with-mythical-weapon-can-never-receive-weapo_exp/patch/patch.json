@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Extend WEAPON_SHARD_TABLE so Mythical rarity 6 reads byte 0xD2",
+  "summary": "`WEAPON_SHARD_TABLE` grows from 48 bits to 56 and stores `0xD2` for rarity 6. A Mythical claim in zone 3 now computes chance 2,100 and mints 2 shards instead of 0. Layout and the claim interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/OnchainHeroes-S2(Phase2)-Security-Review.md",
+    "note": "Shieldify H-02 recommends expanding WEAPON_SHARD_TABLE from 48 bits to 56 so rarity 6 has a byte. The team marked the finding Fixed and the report lists fixes-review commit 88dd42b03b5fa041e3b84a0bb93248041c538580, but onchain-heroes/och-contracts is not publicly reachable (GitHub 404), so the shipped constant could not be read. The new Mythic byte is 0xD2 (210): published Head-zone Mythic weapon-shard rate is 210% (https://docs.onchainheroes.xyz/archive/season-2-dragma/phase-2-dragma/battle-dragma), and this PoC's DragmaFixed control already uses 0xD2D282321E140A. Rarities 0-5 keep the bytes of the vulnerable 48-bit table."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "patched": "patch/src/test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol"
+    }
+  ],
+  "test": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mythical claim was not zero",
+    "label": "Reverts with mythical claim was not zero: the Mythical claim mints 2 shards, so the run's check that it got 0 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+    "line": 67,
+    "title": "Fix: rarity 6 reads Mythic byte 0xD2",
+    "text": "The 56-bit table is shifted by rarity times 8. Rarity 6 now reads 0xD2, so the zone-3 chance is 2,100 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 169,
+      "title": "Same run: equip a Mythical weapon",
+      "text": "Hero 1 is the caller. Weapon rarity is 6 (Mythical) and the battle zone is 3, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 170,
+      "title": "Claim bonus shards",
+      "text": "claimBonus runs the reward function with request id 0 and random 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 67,
+      "title": "Fix: the shard byte is 0xD2",
+      "text": "The 56-bit table is shifted by 48 bits. The masked byte is 0xD2, so the chance is 2,100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 69,
+      "title": "Guaranteed mint is 2",
+      "text": "guaranteedMint is chance divided by 1,000. Chance is 2,100, so 2 shards are guaranteed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 79,
+      "title": "The mint pays the Mythical hero",
+      "text": "guaranteedMint is 2, so items.mint pays 2 shards to the hero. The vulnerable run skipped this call."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol",
+      "line": 171,
+      "title": "claimed is 2, so the zero-claim check reverts",
+      "text": "The claim returned 2, so claimed is 2. require(claimed == 0) then reverts with mythical claim was not zero and the whole run is rolled back."
+    }
+  ]
+}

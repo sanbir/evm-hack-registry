@@ -102,3 +102,58 @@ At the start of `_updateAllUserState`, if the user has not been synced, copy `ma
 
 - `severity/high`
 - `vuln/logic/reward-calculation` · `vuln/logic/state-update` · `vuln/loss-of-funds/locked-funds`
+
+## Fix
+
+**Sync user liquidity in `_updateAllUserState` before the reward checkpoint.** On the first
+`_updateAllUserState` for an account, `Logic` copies `manager.userLiquidity(account)` into
+`userLiquidity` and sets `userLiquiditySynced`. The new mapping is appended after `pending`.
+The external interface is unchanged: `claim`, `syncUser`, and `depositRewards` keep the same
+signatures. This is the sync Paladin added to `TimeWeightedIncentiveLogic`
+([Valkyrie commit 10383a1](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/10383a15bdd21f8ad61676fc3ec4959fcda01574));
+Cyfrin verified that the missing sync was added to `_updateAllUserState`.
+
+```diff
+     mapping(address => uint256) public pending;
++    mapping(address => bool) public userLiquiditySynced;
+
+     function _updateAllUserState(address account) internal {
++        if (!userLiquiditySynced[account]) {
++            userLiquidity[account] = manager.userLiquidity(account);
++            userLiquiditySynced[account] = true;
++        }
+         address[] memory _tokens = new address[](1);
+```
+
+**Why it stops the exploit.** The staker already holds 100 liquidity on the manager, which is
+the whole pool, but the logic's `userLiquidity` is still 0 when `claim` runs. With the fix,
+`claim` copies that 100 before `_updateRewardState`, so the earned product pays **1000 RWD**
+instead of 0. The exploit then reads `userOnLogic == 100` and
+`require(userOnLogic == 0, "user liquidity was synced")` reverts, rolling the run back. An
+honest staker who never calls `syncUser` receives the same 1000 RWD and the logic is left
+with 0.
+
+**Provenance.** Cyfrin's recommended mitigation is the same first-sync block that
+`BaseIncentiveLogic._updateAllUserState` already uses. The report records Paladin's fix as
+commit `10383a1` and Cyfrin's retest as verified. The Valkyrie GitHub repository is not
+publicly reachable, so this patch applies that verified recommendation to the synthetic
+`Logic`. `LogicFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol](patch/src/test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol);
+[test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up_patch.sol](test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claim_pays_zero_of_fair_amount` (control, original code) | PASS: claim pays 0, later sync pays 0, 1000 RWD stays in the logic |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `user liquidity was synced`; the run rolls back and the logic holds 0 RWD |
+| `test_patched_claimPaysFairAmountWithoutManualSync` (functionality) | PASS: claim without `syncUser` pays 1000 RWD, user liquidity is 100, logic leftover is 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" stops on the `_updateAllUserState` copy
+that writes the staker's 100 liquidity before the checkpoint.

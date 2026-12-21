@@ -89,6 +89,49 @@ Alice is owed 1,000 reward tokens and is credited 0. The recorded total effectiv
 
 Return the current `totalEffectiveSupply` when the user is the zero address, and compute `total + newEffectiveBalance - oldEffectiveBalance`. That is the change in resolv-contracts commit `56f2fe95`.
 
+## Fix
+
+**Return the current totalEffectiveSupply for the zero address.** `updateEffectiveBalance` returns the passed-in `total` when the user is `address(0)`, and `newTotalEffectiveSupply` is `total + newEffectiveBalance - oldEffectiveBalance`. Storage layout and the external interface are unchanged. This is the fix Resolv shipped: the verified `ResolvStakingCheckpoints` library at [`0x253c6e08db15e2912cf3afe5a89f2a7a4d8f2784`](https://etherscan.io/address/0x253c6e08db15e2912cf3afe5a89f2a7a4d8f2784#code) returns `_params.totalEffectiveSupply` for the zero address and adds before subtracting.
+
+```diff
+         if (user == address(0)) {
+-            // @> VULN: returns zero for the zero address, and checkpoint stores that as totalEffectiveSupply
+-            return 0;
++            // FIX: return the current total so checkpoint cannot zero totalEffectiveSupply
++            return total;
+         }
+         User storage userData = users[user];
+         uint256 oldEffectiveBalance = userData.effectiveBalance == 0 ? userStakedBalance : userData.effectiveBalance;
+         uint256 newStakedBalance =
+             delta >= 0 ? userStakedBalance + uint256(delta) : userStakedBalance - uint256(-delta);
+         uint256 newEffectiveBalance = newStakedBalance;
+         userData.effectiveBalance = newEffectiveBalance;
+         staked[user] = newStakedBalance;
+         trueEffectiveSum = trueEffectiveSum - oldEffectiveBalance + newEffectiveBalance;
+-        // @> VULN: subtracts the old balance before adding the new one, so a zeroed supply underflows
+-        newTotalEffectiveSupply = total - oldEffectiveBalance + newEffectiveBalance;
++        // FIX: add the new balance first, then subtract the old one
++        newTotalEffectiveSupply = total + newEffectiveBalance - oldEffectiveBalance;
+```
+
+**Why it stops the exploit.** The run checkpoints `address(0)` after Alice is seeded at 1,000. The patched function returns 1,000, so `totalEffectiveSupply` stays 1,000. Alice's later checkpoint computes `1,000 + 1,000 - 1,000` and credits her 1,000. The run's `require(aliceOk == false, "withdraw checkpoint should revert")` then fails, `run()` reverts, and the seed and mint are rolled back. Replaying the same staking calls after the revert leaves supply at 1,000 and Alice's claimable at 1,000.
+
+**Provenance.** MixBytes recommended both lines ([report](https://github.com/mixbytes/audits_public/blob/master/Resolv/Staking/README.md#1-checkpoint-resets-totaleffectivesupply)). The client commentary names resolv-contracts commit `56f2fe95`; that GitHub repository currently returns 404. The deployed library source is the shipped form of the same two changes, applied here to the PoC reduction (`return total` is the passed-in current supply).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol](patch/src/test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv.sol); [test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv_patch.sol](test/56917-checkpoint-resets-totaleffectivesupply-mixbytes-none-resolv_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_supply_zero_rewards_short` (control, original code) | PASS: recorded supply 0, true sum 1,000, claimable 0, fair claim 1,000, 1,000 tokens left in the contract |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw checkpoint should revert`; replay keeps supply 1,000 and credits Alice 1,000 |
+| `test_patched_checkpointKeepsSupplyAndCredits` (functionality) | PASS: zero-address checkpoint keeps supply 1,000, Alice is credited 1,000, deposit and withdraw deltas update supply to 1,100 and back to 1,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed staking contract. "Go to the fix" stops on the zero-address return that now yields the current total.
+
 ## How to reproduce
 
 ```bash

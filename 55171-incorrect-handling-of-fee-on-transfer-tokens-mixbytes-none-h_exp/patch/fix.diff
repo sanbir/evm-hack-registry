@@ -1,0 +1,11 @@
+--- a/test/55171-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-h.sol
++++ b/test/55171-incorrect-handling-of-fee-on-transfer-tokens-mixbytes-none-h.sol
+@@ -65,7 +65,7 @@
+         if (measureDelta) {
+             credit[from] += received;
+         } else {
+-            // @> VULN: credit increases by `amount`, not by the tokens that arrived
++            require(received == amount, "fee-on-transfer"); // FIX: nominal credit only if the tokens arrived
+             credit[from] += amount;
+         }
+     }

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the daily tier for every elapsed second, not completed days",
+  "summary": "`run()` now sets `paid = (REWARD_PER_DAY * elapsedSeconds) / 1 days`, the same multiply-then-divide form as the verified Arkouda. A 1.5-day hold mints 4.5 ARK instead of 3 ARK. `daysHeld` is still recorded, but it is no longer the payout multiplier.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xaB84Ad4586EaE34B1849d790b51eF4Cd0CA58e65#code",
+    "note": "Zokyo recommended changing getPendingReward from days to seconds. The verified Arkouda at 0xaB84Ad4586EaE34B1849d790b51eF4Cd0CA58e65 (Etherscan, 2022-03-03) ships that fix: getPendingRewardAndTier computes secondsHeld and returns (tierReward * secondsHeld) / 86400. This PoC is a reduction of that calculator. The patch replaces daysHeld * REWARD_PER_DAY with (REWARD_PER_DAY * elapsedSeconds) / 1 days. daysHeld is still stored so the run's days check can pass; it is no longer used for the mint. RewardSeconds is left unchanged. An honest claim() is appended so a holder can mint through the patched formula without the PoC's checks for the truncated 3 ARK payout."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "patched": "patch/src/test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol"
+    }
+  ],
+  "test": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: 1.5 days mint 4.5 ARK, so the run's check for the truncated 3 ARK fails and the holder is not left short 1.5 ARK"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+    "line": 36,
+    "title": "Fix: the mint is elapsed seconds times 3 ARK, divided by one day",
+    "text": "paid is (3 ARK * 129600) / 86400 = 4.5 ARK. The completed-day count is no longer multiplied by the daily tier, so the half day is paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 33,
+      "title": "The NFT's last transfer time is already stored",
+      "text": "lastTransfer is 1700000000. It was written when the NFT moved. This claim does not change it, and the owner is not called."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 34,
+      "title": "The holder has waited 129600 seconds",
+      "text": "The block is 1700129600. Elapsed time is 1.5 days. The seconds formula pays for every one of those seconds."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 36,
+      "title": "Fix: 129600 seconds mint 4.5 ARK",
+      "text": "paid = (3 ARK * 129600) / 86400 = 4.5 ARK. The half day that integer days dropped is included."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 38,
+      "title": "The seconds formula still owes 4.5 ARK",
+      "text": "fair is the same 129600 * 3 ARK / 1 day = 4.5 ARK. paid now matches fair."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 40,
+      "title": "4.5 ARK is written to the holder",
+      "text": "The mint uses the seconds amount. The truncated 3 ARK payout is not applied."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56425-rewards-calculation-is-done-by-counting-number-of-days-since.sol",
+      "line": 43,
+      "title": "The truncated 3 ARK check fails",
+      "text": "The run requires paid to be 3 ARK. It got 4.5 ARK, so require reverts with paid and the whole run is rolled back. The holder is not left with the 1.5 ARK shortfall."
+    }
+  ]
+}

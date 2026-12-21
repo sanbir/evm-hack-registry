@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Halve the sqrt exponent before the 73-digit mantissa trim",
+  "summary": "sqrtLargePath now does rExp = rExp / 2 before the 73-digit trim. When rMan has 73 digits, ++rExp then lands on the already-halved exponent, so the PoC input returns 1098 instead of 1097.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Forte-Service-Company-Ltd/float128/commit/26dbc573ec7524b0d79137e14ad9ff4e6f8b1d24",
+    "note": "Forte shipped this reorder in float128 PR #34 (merge 26dbc57): Float128.sqrt moves rExp = (rExp) / 2 above the MAX_L_DIGIT_NUMBER trim. The patch applies that same two-line move to this PoC's sqrtLargePath. sqrtLargePathFixed is left unchanged as the original control path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+      "patched": "patch/src/test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol"
+    }
+  ],
+  "test": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy exponent",
+    "label": "Reverts with buggy exponent: patched sqrt returns 1098, the run still requires 1097, and the off-by-one result is never accepted"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+    "line": 154,
+    "title": "Fix: the exponent is halved before the 73-digit trim",
+    "text": "rExp = rExp / 2 now runs first (2194 / 2 = 1097). The later 73-digit trim then does ++rExp, so the returned exponent is 1098."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+      "line": 210,
+      "title": "Same run: large-path sqrt of the PoC input",
+      "text": "run() still calls sqrtLargePath with aMan 73 digits and aExp 2266, the post-parity intermediates for 3.82e2338."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+      "line": 154,
+      "title": "Fix: rExp is halved first",
+      "text": "rExp starts at 2194. Halving it first yields 1097, before any digit trim."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+      "line": 157,
+      "title": "The 73-digit trim keeps the +1",
+      "text": "rMan has 73 digits, so it is divided by 10 and rExp is incremented from 1097 to 1098."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55703-h-01-early-72-digit-adjustment-in-sqrt-will-lead-to-incorrec.sol",
+      "line": 224,
+      "title": "The old 1097 check reverts",
+      "text": "require(buggyExp == 1097) fails because the patched exponent is 1098. The run reverts, so the 10x-too-small result is never accepted."
+    }
+  ]
+}

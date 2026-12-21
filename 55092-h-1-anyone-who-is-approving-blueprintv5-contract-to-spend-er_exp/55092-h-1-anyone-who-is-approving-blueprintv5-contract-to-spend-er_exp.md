@@ -67,6 +67,48 @@ flowchart TD
 
 Every user who approved Blueprint for a payment token can lose the full allowance. This run takes the 1000 USDC the victim approved. The judging report fixed it by making the function internal (crestal-omni-contracts pull 16).
 
+## Fix
+
+**Make payWithERC20 internal.** `payWithERC20` changes from `public` to `internal`, the one-line change Crestal shipped in [crestal-omni-contracts pull 16](https://github.com/crestalnetwork/crestal-omni-contracts/pull/16) (commit `37ed043`). `fromAddress` stays a parameter. The storage layout and the rest of the function body are unchanged. The patched `Exploit` still sends the pre-fix selector, through a one-function interface, because `Payment` no longer exposes `payWithERC20`.
+
+```diff
+-    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) public {
++    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) internal {
+         require(paymentTokens[erc20TokenAddress], "token not enabled");
+         require(fromAddress != toAddress, "Cannot transfer to self address");
+         require(toAddress != address(0), "Invalid to address");
+         require(amount > 0, "Amount must be greater than 0");
+         IERC20 token = IERC20(erc20TokenAddress);
+         token.safeTransferFrom(fromAddress, toAddress, amount); // @> VULN: public pull of any payer who approved this contract
+-        // FIX: make payWithERC20 internal and set fromAddress = msg.sender
++        // FIX: internal: only this contract's own code can pull an approved payer.
+     }
+```
+
+```diff
+-        blueprint.payWithERC20(address(usdc), beforeBal, address(victim), address(this));
++        IPaymentV1(address(blueprint)).payWithERC20(address(usdc), beforeBal, address(victim), address(this));
+```
+
+**Why it stops the exploit.** `run()` still sends `payWithERC20` with the victim as `from` and the attacker as `to`, for the victim's full balance of 1000 USDC. The patched `Payment` has no external function for that selector and no fallback, so the call reverts with empty data. `transferFrom` does not run. The victim's balance stays `1000000000000000000000`, the allowance stays `1000000000000000000000`, and the attacker balance stays 0.
+
+**Provenance.** Sherlock H-1 ([judging issue 260](https://github.com/sherlock-audit/2025-03-crestal-network-judging/issues/260)) recommends making `Payment.payWithERC20` internal. Crestal shipped that in pull 16: `public` becomes `internal`, and `fromAddress` is left unchanged for internal callers. The synthetic source comment also said to set `fromAddress = msg.sender`. That assignment is not in commit `37ed043`, and this patch does not add it. The sentence under "The vulnerable code" that describes a caller-bound pull of `msg.sender` is not what the shipped diff does.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er.sol](patch/src/test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er.sol). [test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er_patch.sol](test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er_patch.sol) runs the same `Exploit` against it. The control is the original `test_exploit_public_pay_drains_approval`.
+
+```bash
+cd 55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_public_pay_drains_approval` (control, original code) | PASS: victim balance 0, attacker holds 1000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; victim keeps `1000000000000000000000`, attacker balance 0, allowance stays `1000000000000000000000` |
+| `test_patched_honestPaymentStillWorks` (functionality) | PASS: a child contract pays 250 USDC from the caller; user left with `750000000000000000000`, recipient holds `250000000000000000000`; the old selector reverts with empty data and that leftover stays put |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `payWithERC20` call in `run()`, which reverts with empty data.
+
 ## How to reproduce
 
 ```bash

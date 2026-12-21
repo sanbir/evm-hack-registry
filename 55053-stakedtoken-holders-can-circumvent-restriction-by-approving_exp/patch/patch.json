@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Also reject a withdraw whose share owner is action-restricted",
+  "summary": "`_withdraw` now calls `_checkActionRestriction` on `owner` as well as `caller`. An unrestricted spender can no longer burn a restricted holder's shares: the approved `withdraw` reverts with `ActionRestricted` before the burn and the iUSD transfer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/InfiniFi-Labs/infinifi-contracts/commit/913960a9ae2897fa82fe5ca04a6ba85370956d28",
+    "note": "Spearbit's March 2025 review (finding 5.1.5) recommended validating the owner argument in _withdraw. infiniFi marked it fixed in 913960a9 and Spearbit verified that commit. The contracts repository is no longer public, so this patch applies that verified owner check to the reduced StakedToken and leaves _update unchanged. The later public infinifi-protocol tree removes ActionRestriction from StakedToken; transfer locks live on LockedPositionToken._update, which checks _from even when the transfer is a burn."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55053-stakedtoken-holders-can-circumvent-restriction-by-approving.sol",
+      "patched": "patch/src/test/55053-stakedtoken-holders-can-circumvent-restriction-by-approving.sol"
+    }
+  ],
+  "test": "test/55053-stakedtoken-holders-can-circumvent-restriction-by-approving_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ActionRestricted",
+    "label": "Reverts with ActionRestricted: the approved withdraw rolls back, and Alice receives none of the 1000 iUSD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 101,
+    "title": "Fix: the share owner is checked too",
+    "text": "_checkActionRestriction(owner) runs after the caller check. anyAddress is not restricted, so the caller check passes, and the owner check reverts ActionRestricted for Alice. The burn and the iUSD transfer do not run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Alice is action-restricted",
+      "text": "run() deposits 1000 iUSD for Alice, then setRestriction(alice, type(uint256).max), the same as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Alice approves an unrestricted spender",
+      "text": "alice.approveShares(anyAddress, 1000e18) writes the allowance the attack uses."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Alice's own withdraw still reverts",
+      "text": "tryWithdraw hits the caller check, which reverts ActionRestricted for Alice. The revert is caught, so run() continues."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "The spender calls withdraw for Alice",
+      "text": "anyAddress.withdraw(1000e18, alice, alice) enters _withdraw. The caller is anyAddress, not Alice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "occurrence": 2,
+      "title": "The caller check still passes",
+      "text": "This is the second entry into the caller check. anyAddress is not restricted, so execution continues."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "Fix: the restricted owner is rejected",
+      "text": "_checkActionRestriction(owner) reverts ActionRestricted(alice, type(uint256).max). No shares are burned and no iUSD is transferred."
+    }
+  ]
+}

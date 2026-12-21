@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Walk the tick parent chain iteratively instead of recursing",
+  "summary": "`_getRootNodeAndCompress` now walks the parent-pointer chain in a loop and compresses the path with transient storage, as f(x) Protocol shipped in PR #22. A dust-grown 800-node chain resolves inside the 30M block gas limit, so `operate()` can still close the position.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AladdinDAO/fx-protocol-contracts/pull/22",
+    "note": "OpenZeppelin recommended a non-recursive `_getRootNodeAndCompress` plus a minimum rawDebt check. The team shipped both in PR #22, along with a tick-movement check and an admin compress function. This PoC seeds the parent-pointer chain directly and has no redeem path, so the patch applies only the iterative root finder (the same body already used as the PoC's FxPoolFixed negative control). Layout and the operate() interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "patched": "patch/src/test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol"
+    }
+  ],
+  "test": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected buggy operate() to revert (funds locked)",
+    "label": "Reverts: operate() resolves the 800-node chain, so the exploit's lock check fails and the sink never receives the 100e18 marker"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+    "line": 154,
+    "title": "Fix: the parent chain is walked in a loop",
+    "text": "operate() still calls _getRootNodeAndCompress, but the finder now iterates: each hop stores the current node in transient storage and follows parent, with no recursive call. The 800-node chain finishes inside the 30M gas budget and returns root 800."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 53,
+      "title": "Same setup: pack the parent pointer",
+      "text": "seedChain still writes each node's parent, collRatio and debtRatio into the packed metadata word, building the same 800-node chain as the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 141,
+      "title": "Victim position still sits at node 1",
+      "text": "The victim's position is stored with nodeId 1, collateral 100e18 and debt 40e18, pointing at the leaf of the attacker-lengthened chain."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 193,
+      "title": "Victim operate() asks for the root",
+      "text": "The victim calls operate() to close the position. operate() still resolves nodeId through _getRootNodeAndCompress before updating colls, debts and nodeId."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 154,
+      "title": "Fix: iterative walk, no recursion",
+      "text": "The finder loops up the parent pointers instead of recursing once per node. Depth 800 no longer overflows the stack or the 30M gas budget."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 196,
+      "title": "Position moves to the true root",
+      "text": "operate() writes nodeId 800 and leaves collateral at 100e18. The position is closable; the funds are not locked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61788-attacker-can-lock-user-funds-through-redeem-function-openzep.sol",
+      "line": 349,
+      "title": "The lock check reverts the run",
+      "text": "run() requires operate() to have reverted. It succeeded, so require(buggyOperateReverted) fails and the whole run is rolled back: the sink holds 0 of the lock marker."
+    }
+  ]
+}

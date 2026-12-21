@@ -116,3 +116,53 @@ Restrict `depositRewards` to an allowlisted reward token or an allowlisted calle
 
 - `severity/high`
 - `vuln/arithmetic/overflow` · `vuln/dos/frozen-funds` · `vuln/access-control/missing-auth`
+
+## Fix
+
+**Allowlist the reward token before depositRewards accepts a notify.** `depositRewards` now requires `allowedRewardToken[address(reward)]`. Only `REWARD_ADMIN` can add a token through `allowRewardToken`. The `uint96` index update, the stake and remove paths, and the rest of the reduced interface stay as they were. `allowedRewardToken` is appended after `rewardData`. This is the fix Paladin shipped ([Valkyrie commit b95ae97](https://github.com/PaladinFinance/Valkyrie/pull/5/commits/b95ae97a67eca4e1e33cafc636ae3d3d3c1af088)): a reward-token allowlist, which Cyfrin verified.
+
+```diff
+     RewardData public rewardData;
++    mapping(address => bool) public allowedRewardToken;
++    address public constant REWARD_ADMIN = address(0xA11CE);
+ 
+     constructor(Token _lp, Token _reward) {
+         lp = _lp;
+         reward = _reward;
+         nowTs = 1_700_000_000;
+     }
+ 
++    function allowRewardToken(address token) external {
++        require(msg.sender == REWARD_ADMIN, "admin");
++        allowedRewardToken[token] = true;
++    }
++
+     function advance(uint256 dt) external {
+         nowTs += dt;
+     }
+
+-    /// @dev Permissionless. No token allowlist and no caller check.
++    /// @dev Reward token must be allowlisted. Anyone may still notify an allowed token.
+     function depositRewards(uint256 amount, uint256 duration) external {
++        require(allowedRewardToken[address(reward)], "allowlist");
+         require(duration >= 1 weeks, "duration");
+         reward.transferFrom(msg.sender, address(this), amount);
+```
+
+**Why it stops the exploit.** The attack stakes 1 LP, then calls `depositRewards(type(uint96).max * 1 weeks, 1 weeks)` so `ratePerSec` becomes `uint96` max. On the patched logic that call hits `require(allowedRewardToken[address(reward)], "allowlist")`. The malicious token was never added, so `run()` reverts with `allowlist` and rolls back: `ratePerSec` stays 0, the later `uint96` downcast is never reached, and the logic holds 0 LP. An allowlisted token can still be notified, and the staker can still remove the 1 LP.
+
+**Provenance.** Cyfrin recommended permissioned reward distribution so a worthless token cannot drive the `uint96` overflow. Paladin fixed the finding with a reward-token allowlist in commit `b95ae97`; Cyfrin verified that fix. The Valkyrie repository is not public, so this patch applies the shipped allowlist to the reduction rather than a verbatim diff. The constructor does not treat `msg.sender` as admin, because this PoC's Exploit deploys `Logic`. The PoC's `LogicFixed` control (caller must be admin, duration at most 4 weeks) is left unchanged. The Remediation paragraph says a duration cap alone also stops this particular rate; that is not true of the 4-week cap in `LogicFixed`, because the attack duration is 1 week. The allowlist is what stops the notify.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol](patch/src/test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu.sol); [test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu_patch.sol](test/61555-permissionless-reward-distribution-can-be-abused-to-cause-fu_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_staker_receives_zero_of_locked_lp` (control, original code) | PASS: `ratePerSec` is `uint96` max, remove and claim revert, staker receives 0 of 1 LP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `allowlist`; logic holds 0 LP, `ratePerSec` stays 0 |
+| `test_patched_stakeNotifyAndWithdrawStillWork` (stake, notify, withdraw) | PASS: unallowlisted notify reverts; after the admin allowlists the token, an honest notify succeeds and the staker withdraws 1 LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed logic. "Go to the fix" stops on the `allowlist` check in `depositRewards`.

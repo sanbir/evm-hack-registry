@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return 0 from earned while the pool is in deficit",
+  "summary": "When `token.balanceOf(address(this))` is below `totalStaked`, `earned` returns 0 instead of the user's share of the remaining balance. `giveReward` then pays nothing, so a distribution during a deficit cannot take principal out of a pool that is already short.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-05.md",
+    "note": "Pashov H-01 recommends returning 0 if totalTokenBalance < info.totalStaked. The PDF marks H-01 Resolved against fixes-review commit a3b2f1e75eed8c76aa3c4e03211540eb9b2aca99, but play-turbo/coinflip-contracts is not publicly accessible (GitHub 404), so the shipped source cannot be inspected. The patch applies the report's one-line recommendation to this PoC's earned(). StakingFixed is left unchanged. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "patched": "patch/src/test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol"
+    }
+  ],
+  "test": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deficit still earns 8",
+    "label": "Reverts with deficit still earns 8: earned returns 0, Alice receives nothing, the pool keeps its 80"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+    "line": 57,
+    "title": "Fix: earned returns 0 while the pool is in deficit",
+    "text": "The pool holds 80 against 100 staked. The deficit branch now returns 0 instead of Alice's share of the remaining 80, which was 8."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "line": 115,
+      "title": "Same setup: Alice staked 10 of 100, the pool holds 80",
+      "text": "run() starts as before. seed records Alice's 10, totalStaked 100, and mints 80 FLIP to the staking contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "line": 51,
+      "title": "The pool balance is read",
+      "text": "totalStaked is 100. The token balance of the contract is 80."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "line": 56,
+      "title": "The pool is in deficit",
+      "text": "80 is below 100 staked, so this branch still runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "line": 57,
+      "title": "Fix: earned returns 0",
+      "text": "The deficit branch returns 0. The quoted formula would have returned 8."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55484-h-01-stakingearned-calculates-the-rewards-wrongly-pashov-aud.sol",
+      "line": 117,
+      "title": "The run's check that earned returned 8 reverts",
+      "text": "require(reward == 8 ether) fails with deficit still earns 8. giveReward never runs. Alice holds 0 and the pool keeps 80."
+    }
+  ]
+}

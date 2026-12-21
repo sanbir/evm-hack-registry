@@ -1,0 +1,20 @@
+--- a/test/54691-requirevalidadjustmentincurrentmode-bypass-when-not-in-mintl.sol
++++ b/test/54691-requirevalidadjustmentincurrentmode-bypass-when-not-in-mintl.sol
+@@ -145,16 +145,7 @@
+         bool _isDebtIncrease,
+         LocalVariables_adjustTrove memory _vars
+     ) internal view {
+-        /*
+-         * If contract has been removed from the thUSD mintlist remove the adjustment restrictions
+-         * // TODO: Can we just run away once deprecated?
+-         */
+-        // FIX: do not return early — enforce the same collateralization invariants
+-        if (!thusdToken.mintList(address(this))) { // @> VULN: early return skips ICR checks when not on mintList
+-            return;
+-        }
+-
+-        // --- normal-mode checks (skipped when not on mintList) ---
++        // Same ICR and recovery checks whether or not this contract is on the mint list.
+         if (_isRecoveryMode) {
+             require(!_isDebtIncrease, "no debt increase in recovery");
+             require(_collWithdrawal == 0, "no coll withdraw in recovery");

@@ -83,6 +83,40 @@ The gas-token funder pays 2e16 raw units into the inbox. The fee owed in a 6-dec
 
 Scale `getL1CallValue` by `10^(18 - tokenDecimals)` before `CUSTOM_GAS_TOKEN_FUNDER.withdraw` and before the `tokenTotalFeeAmount` passed to `createRetryableTicket`. For a 6-decimal token the divisor is `1e12`.
 
+## Fix
+
+**Scale the 18-decimal call value to the custom gas token's decimals.** The funder debit, the inbox credit, and `pulled` now use `ceil(requiredL1CallValue / SCALE)` instead of the raw 18-decimal fee. For this 6-decimal token `SCALE` is `1e12`, so a `2e16` call value withdraws `20000` units. `requiredL1CallValue` stays the 18-decimal sum. Storage layout and the external interface are unchanged. This is the conversion Across shipped ([PR #589](https://github.com/across-protocol/contracts/pull/589)): `getL1CallValue` returns `_from18ToNativeDecimals(...)`, which ceil-divides when native decimals are below 18.
+
+```diff
+         fair = requiredL1CallValue / SCALE;
+-        // @> VULN: 18-decimal getL1CallValue is withdrawn in the token's own decimals
+-        balanceOf[FUNDER] -= requiredL1CallValue;
+-        balanceOf[INBOX] += requiredL1CallValue;
+-        pulled = requiredL1CallValue;
++        // FIX: scale the 18-decimal call value to the 6-decimal token (ceil, as Across PR #589)
++        balanceOf[FUNDER] -= (requiredL1CallValue + SCALE - 1) / SCALE;
++        balanceOf[INBOX] += (requiredL1CallValue + SCALE - 1) / SCALE;
++        pulled = (requiredL1CallValue + SCALE - 1) / SCALE;
+```
+
+**Why it stops the exploit.** `getL1CallValue` is still `1e16 + 5e9 * 2_000_000 = 2e16`. The patched withdraw ceil-divides that by `1e12`, so the funder is charged `20000` units and the inbox receives `20000`. The run still requires `pulled == 2e16`, so it reverts with `pulled` and the transfer is rolled back: the funder keeps `2e16` and the inbox holds `0`. An honest relay of the same fee withdraws `20000` and leaves the funder with `2e16 - 20000`.
+
+**Provenance.** OpenZeppelin recommended scaling the amount returned by `getL1CallValue` by the custom token's decimals, then using that scaled value for the funder withdraw and for `tokenTotalFeeAmount`. Across shipped that in [PR #589](https://github.com/across-protocol/contracts/pull/589) (merge `bf55da02`): `getL1CallValue` now returns `_from18ToNativeDecimals` of the 18-decimal sum, with ceil when native decimals are below 18. This model hardcodes a 6-decimal token and `SCALE = 1e12`, and it records the 18-decimal sum as `requiredL1CallValue`, so the patch applies the same ceil conversion at the three places that treat that sum as a token amount. `GasScaled` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol](patch/src/test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr.sol); [test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr_patch.sol](test/56752-wrong-scaling-for-amount-of-gas-tokens-openzeppelin-none-acr_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraws_unscaled_fee` (control, original code) | PASS: funder charged 2e16, inbox 2e16, fair 20000, ratio 1e12 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `pulled`; funder keeps 2e16, inbox 0 |
+| `test_patched_scaledFeeLeavesFunderRemainder` (functionality) | PASS: honest scaled withdraw moves 20000 and leaves the funder with `2e16 - 20000` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed adapter. "Go to the fix" stops on the funder debit that now withdraws 20000 units.
+
 ## How to reproduce
 
 ```bash

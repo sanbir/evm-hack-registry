@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price deposits with a live pending LP withdrawal",
+  "summary": "`deposit` now reads `amountToken1PendingLPWithdrawal()`, which subtracts surplus native token1 from the stored pending amount. With 6 of token1 already arrived, live pending LP is 6, the denominator is 18, and a deposit of 18 mints 18 shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ValantisLabs/valantis-stex/blob/main/src/withdrawal-modules/stHYPEWithdrawalModule.sol",
+    "note": "Hexens VLTS3-5 recommended calling update() on every deposit or withdrawal, or adding a getter that keeps amountToken1PendingLPWithdrawal current. The public stHYPEWithdrawalModule ships that getter: stored pending minus _getExcessNativeBalance(), the same pattern amountToken0PendingUnstaking() already used. Current STEXAMM.deposit also calls update() first. This reduction has no native-balance field, so excessNative is appended and initialized to the 6 ether of token1 the PoC comments say has arrived. AMMFixed is left unchanged. Existing storage slots and the deposit interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "patched": "patch/src/test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol"
+    }
+  ],
+  "test": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "27 shares",
+    "label": "Reverts with 27 shares: the deposit mints 18, the sink is not credited 9 extra, and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+    "line": 32,
+    "title": "Fix: pending LP is read live as 6",
+    "text": "deposit reads amountToken1PendingLPWithdrawal() instead of the stored pendingLP of 12. Six of token1 has arrived, so the live pending figure is 6, matching pending unstaking."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 29,
+      "title": "reserve1 is 18",
+      "text": "The pool reserves used by the share formula are 18, as in the original run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 31,
+      "title": "Pending unstaking is 6",
+      "text": "This leg of the formula is already up to date."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 32,
+      "title": "Fix: pending LP withdrawal is read as 6",
+      "text": "The getter subtracts the 6 of token1 that arrived from the stored 12. The stored pendingLP stays 12 until update()."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 35,
+      "title": "Total assets are stored as 18",
+      "text": "18 + 6 - 6 = 18. The deposit then does 18 * 18 / 18."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 40,
+      "title": "18 is recorded",
+      "text": "The depositor is credited 18 shares, not 27."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56682-vlts3-5-the-calculation-of-shares-in-stexamm-is-incorrect-be.sol",
+      "line": 92,
+      "title": "The run still requires 27 shares",
+      "text": "require(minted == 27 ether, \"27 shares\") fails. The revert rolls the run back: no AMM stays deployed from this call, and the sink is not credited 9 extra shares."
+    }
+  ]
+}

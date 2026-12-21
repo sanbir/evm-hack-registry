@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count the FT just minted before measuring the shortfall",
+  "summary": "`_buyToken` adds `debtTokenAmtIn` to the transient FT snapshot before comparing it with `netOut + feeAmt`. The shortfall is 60 instead of 160, so the buy does not open the extra 100 of GT debt, and the exploit's check that 160 was issued reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-structure/termmax-contract/blob/da560796e9116c3d890b7263a7a19785acf725ea/contracts/v1/TermMaxOrder.sol#L438-L440",
+    "note": "Cantina February 2025 finding 3.1.3 (https://cdn.cantina.xyz/reports/cantina_competition_term_structure_february2025.pdf). The report's sample moves the reserve check above market.mint but still passes the pre-mint transient word, which would still over-issue by debtTokenAmtIn. Term Structure marked it addressed in PR 4 and PR 5; the March 2025 fix review verified all eight highs. The published TermMaxOrder._buyToken passes getInitialFtReserve() + debtTokenAmtIn into _issueFtToSelf, and _issueFtToSelf returns when that reserve already covers the target (same file, L755-L756). This model keeps the comparison at the call site and adds debtTokenAmtIn to getTransientFtReserve(), the same shortfall. _buyExactToken is the same bug in the real contract and is not in this model. setTransientFtReserve(target) is unchanged: once the issued amount is correct, the target equals the balance at that point."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft.sol",
+      "patched": "patch/src/test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft.sol"
+    }
+  ],
+  "test": "test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "issued",
+    "label": "Reverts with issued: the router opens 60 of GT debt, not 160, so the exploit's check fails and the buy is rolled back"
+  },
+  "fix": {
+    "contract": "0x9c6caf9c6f0bdae92e6fdd1ae7c0caa6a7733d94",
+    "file": "test/54896-incorrect-ft-reserve-used-in-buytoken-leads-to-incorrect-ft.sol",
+    "line": 112,
+    "title": "Fix: the shortfall includes the FT just minted",
+    "text": "ftReserve is the transient snapshot plus debtTokenAmtIn. The snapshot is 0 and the mint added 100, so the reserve used below is 100, not 0. The target is 160, and the issue is 60."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The caller buys FT with 100 debt tokens",
+      "text": "run() starts as before. tokenAmtOut is 50 and the fee is 10, so netOut is 150 and the target balance is 160."
+    },
+    {
+      "contract": "0x9c6caf9c6f0bdae92e6fdd1ae7c0caa6a7733d94",
+      "line": 106,
+      "title": "The transient FT reserve is snapshotted at 0",
+      "text": "setTransientFtReserve stores ft.balanceOf before the mint, which is 0."
+    },
+    {
+      "contract": "0x9c6caf9c6f0bdae92e6fdd1ae7c0caa6a7733d94",
+      "line": 110,
+      "title": "market.mint prints 100 FT onto the router",
+      "text": "The real FT balance is now 100. The transient word is still 0."
+    },
+    {
+      "contract": "0x9c6caf9c6f0bdae92e6fdd1ae7c0caa6a7733d94",
+      "line": 112,
+      "title": "Fix: the shortfall includes the FT just minted",
+      "text": "The reserve passed into the check is 0 + 100. Compared with 160, the shortfall is 60, not the 160 the stale snapshot would have issued."
+    },
+    {
+      "contract": "0x9c6caf9c6f0bdae92e6fdd1ae7c0caa6a7733d94",
+      "line": 94,
+      "title": "60 FT of debt is recorded",
+      "text": "The fee ratio is 0, so ftAmtToIssue is 160 minus the corrected reserve of 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The exploit still expects 160",
+      "text": "require(issued == 160) fails with issued. The buy reverts, so the caller keeps the 100 debt tokens and holds no GT debt and no FT."
+    }
+  ]
+}

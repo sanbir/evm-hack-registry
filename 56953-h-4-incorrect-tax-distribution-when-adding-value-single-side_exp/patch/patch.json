@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Distribute the single-sided tax against previous valueStaked, then credit the new stake",
+  "summary": "`addValueSingle` now calls `_addEarnings(tax)` while `valueStaked` is still the prior total, then harvests the recipient and only afterwards increments `valueOf` and `valueStaked`. Alice, who held all 200e18 of prior stake, receives 4999999999999999999 of the 5e18 tax; Bob accrues 0 of the tax he just paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/3e12059ea14291f0de1c739833905c4543dbebe7",
+    "note": "Sherlock issue 196 recommended adding the tax according to previous valueStaked. Burve shipped that ordering in commit 3e12059 (PR 83): finalize() adds earnings first when value is being added, then increments valueStaked; Store.assets().add still checkpoints the recipient after earnings and before crediting the new value. This PoC folds Closure and AssetBook into one contract, so the patch applies the same order inside addValueSingle: distribute tax, harvest, then stake. PR 76 (commit b1dc2aa) was an earlier extract of the same finalize change and was closed as already included elsewhere. The write-up Key info Fix link still names PR 76."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "patched": "patch/src/test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol"
+    }
+  ],
+  "test": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob wrongly accrued own tax share",
+    "label": "Reverts with bob wrongly accrued own tax share: Bob's pending tax is 0, Alice is owed 4999999999999999999 of the 5e18 tax, and the dilution is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+    "line": 98,
+    "title": "Fix: tax is indexed against the stake already in the pool",
+    "text": "addValueSingle calls _addEarnings(tax) while valueStaked is still 200e18. The earnings index therefore rises by the 5e18 tax over the prior LPs only. Harvest and the new 500e18 stake happen after that update, so Bob checkpoints at the post-tax index and cannot claim a share of the tax he paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 200,
+      "title": "Same setup: Alice seeds and stakes 200e18",
+      "text": "run() starts as before. Alice seeds 100e18 and adds 100e18, so she holds all of the prior stake."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 210,
+      "title": "Bob still single-sides 500e18 and pays 5e18 tax",
+      "text": "Bob's addSingle goes through the same 1% tax. The tax is still meant for the LPs who were already in the pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 98,
+      "title": "Fix: earnings are added before the new stake",
+      "text": "_addEarnings(5e18) runs while valueStaked is still 200e18. The new LP is not in the denominator."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 111,
+      "title": "The tax index uses the previous 200e18",
+      "text": "earningsPerValueX128 increases by (5e18 << 128) / 200e18. Alice's pending share is 4999999999999999999; the remaining 1 wei is rounding dust."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 101,
+      "title": "Bob checkpoints after the tax update",
+      "text": "_harvest(Bob) runs while Bob's value is still 0, so his earnings index is set to the post-tax value. His later 500e18 credit earns none of this tax."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56953-h-4-incorrect-tax-distribution-when-adding-value-single-side.sol",
+      "line": 228,
+      "title": "The own-tax check reverts",
+      "text": "run() requires bobGot > 0. Bob's pending earnings are 0, so the require reverts with bob wrongly accrued own tax share and Alice never collects a diluted payout."
+    }
+  ]
+}

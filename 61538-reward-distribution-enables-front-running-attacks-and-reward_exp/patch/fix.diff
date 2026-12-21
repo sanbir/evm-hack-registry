@@ -1,0 +1,67 @@
+--- a/test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol
++++ b/test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol
+@@ -6,9 +6,9 @@
+     May 2025).
+ 
+     SYNTHETIC, cheatcode-free, one block. Vault A already backs the agent
+-    with 100. Interest of 1000 RWD sits on the delegation contract. Vault B
+-    delegates 300 and then distribute() pays B 750 and A 250. Control freezes
+-    eligibility before the new deposit, so A receives the full 1000. */
++    with 100. Interest of 1000 RWD sits on the delegation contract. After the
++    patch, distribute pays only stake that predates the current epoch, so a
++    same-epoch 300 deposit cannot take 750 of 1000. */
+ 
+ contract Token {
+     string public name;
+@@ -58,24 +58,48 @@
+     address[] public vaults;
+     mapping(address => uint256) public delegated;
+     uint256 public total;
++    // FIX: audit-time CAP Delegation used 1-day epochs; current-epoch stake is not yet eligible.
++    uint256 public constant EPOCH_DURATION = 1 days;
++    mapping(address => uint256) public lastEpoch;
++    mapping(address => uint256) public addedInEpoch;
+ 
+     constructor(Token _reward) {
+         reward = _reward;
+     }
+ 
++    function epoch() public view returns (uint256) {
++        return block.timestamp / EPOCH_DURATION;
++    }
++
++    function eligible(address vault) public view returns (uint256) {
++        uint256 live = delegated[vault];
++        if (lastEpoch[vault] != epoch()) return live;
++        return live - addedInEpoch[vault];
++    }
++
+     function delegate(address vault, uint256 amount) external {
+         if (delegated[vault] == 0) vaults.push(vault);
++        uint256 e = epoch();
++        if (lastEpoch[vault] != e) {
++            addedInEpoch[vault] = 0;
++            lastEpoch[vault] = e;
++        }
++        addedInEpoch[vault] += amount;
+         delegated[vault] += amount;
+         total += amount;
+     }
+ 
+     function distribute() external {
+         uint256 pot = reward.balanceOf(address(this));
+-        uint256 base = total;
++        uint256 base;
+         for (uint256 i; i < vaults.length; i++) {
++            base += eligible(vaults[i]);
++        }
++        if (base == 0) return;
++        for (uint256 i; i < vaults.length; i++) {
+             address vault = vaults[i];
+-            // @> VULN: the share uses delegation at distribute time, including this block
+-            uint256 pay = pot * delegated[vault] / base;
++            // FIX: the share uses only delegation that predates the current epoch
++            uint256 pay = pot * eligible(vault) / base;
+             if (pay != 0) reward.transfer(vault, pay);
+         }
+     }

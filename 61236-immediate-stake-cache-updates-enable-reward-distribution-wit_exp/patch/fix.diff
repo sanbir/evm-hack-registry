@@ -1,0 +1,34 @@
+--- a/test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol
++++ b/test/61236-immediate-stake-cache-updates-enable-reward-distribution-wit.sol
+@@ -38,6 +38,7 @@
+     uint48 public epochNow;
+     mapping(uint48 => mapping(bytes32 => uint256)) public nodeStakeCache;
+     mapping(bytes32 => bool) public nodePendingUpdate;
++    mapping(bytes32 => uint256) public pendingStake;
+ 
+     constructor() {
+         validationID = bytes32(uint256(1));
+@@ -74,12 +75,19 @@
+     }
+ 
+     function initializeValidatorStakeUpdate(uint256 newStake) external {
+-        uint48 currentEpoch = getCurrentEpoch();
+         nodePendingUpdate[validationID] = true;
+-        // FIX: store newStake in _pendingStake and write nodeStakeCache only in completeStakeUpdate
+-        // @> VULN: next-epoch stake is cached before the P-Chain confirms the weight update
+-        nodeStakeCache[currentEpoch + 1][validationID] = newStake;
++        // FIX: store newStake in pendingStake; write nodeStakeCache only in completeStakeUpdate
++        pendingStake[validationID] = newStake;
+     }
++
++    function completeStakeUpdate() external {
++        require(nodePendingUpdate[validationID], "no pending");
++        uint48 currentEpoch = getCurrentEpoch();
++        // FIX: cache the new stake only after the P-Chain confirms
++        nodeStakeCache[currentEpoch + 1][validationID] = pendingStake[validationID];
++        nodePendingUpdate[validationID] = false;
++        delete pendingStake[validationID];
++    }
+ }
+ 
+ contract MiddlewareFixed {

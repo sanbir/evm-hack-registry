@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale sub-18-decimal reward accrual and unscale it on claim",
+  "summary": "`rewardPerToken` multiplies the accrual by `10^(18 - decimals)`, with decimals stored when the reward token is whitelisted. Claim divides that factor back out, so a 498s USDC update accrues `996_000` units instead of rounding to zero.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SYMM-IO/token/pull/6",
+    "note": "SYMM-IO/token#6 (merge 8dc5780) scales rewardPerToken by 10^(18 - decimals) captured in configureRewardToken, and _claimRewardsFor divides before the transfer. Commit 00acc00 subtracts that unscaled amount from pendingRewards. The new tokenDecimals mapping is appended after pendingRewards, not inserted after isRewardToken, so rewardState stays in slot 3 and the playground seed of lastUpdated still lands. NatSpec from the PR is omitted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "patched": "patch/src/test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol"
+    }
+  ],
+  "test": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "increment should truncate to 0",
+    "label": "Reverts with increment should truncate to 0: the 498s increment is 996_000_000_000, so the poke rolls back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+    "line": 127,
+    "title": "Fix: the USDC increment is scaled by 1e12",
+    "text": "USDC was whitelisted with 6 decimals, so getScalingFactor returns 1e12. (498 * 2000 * 1e18 * 1e12) / 1e24 = 996_000_000_000, and that value is what rewardPerToken returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "line": 387,
+      "title": "498s of USDC has accrued",
+      "text": "run() reads lastUpdated 498s in the past and rate 2000. accruedButLost is 498 * 2000 = 996_000 USDC-wei."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "line": 393,
+      "title": "The 1-wei deposit pokes reward state",
+      "text": "deposit(1) calls _updateRewardsStates for the USDC reward, the same update a griefing poke uses."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "line": 127,
+      "title": "Fix: the increment is scaled by 1e12",
+      "text": "rewardPerToken multiplies by getScalingFactor(USDC) = 1e12. (498 * 2000 * 1e18 * 1e12) / 1e24 = 996_000_000_000 instead of 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "line": 278,
+      "title": "The clock advances with the accrual kept",
+      "text": "perTokenStored is 996_000_000_000 and lastUpdated moves to now. The 996_000 USDC-wei is no longer discarded."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol",
+      "line": 396,
+      "title": "The run required a zero increment",
+      "text": "require(rewardPerToken == 0) fails: the stored value is 996_000_000_000. run() reverts with increment should truncate to 0 and the deposit rolls back."
+    }
+  ]
+}

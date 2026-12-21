@@ -102,6 +102,38 @@ A full slash of the unwinding bucket freezes every position that still has to ca
 
 When `applyLosses` leaves `totalReceiptTokens == 0`, set `slashIndex = 1e18` before any further unwind. The report also notes that `totalRewardWeight` slopes have to be cleared across the same boundary, or the restored index will disagree with historical reward weight. The control in this PoC only demonstrates the index reset that unblocks `withdraw`.
 
+## Fix
+
+**Restore slashIndex to 1e18 when the unwinding bucket is empty.** `applyLosses` still scales `slashIndex` by the receipts that remain, then sets it back to `1e18` when `totalReceiptTokens` is 0. Storage layout and the external interface stay the same. `UnwindingModuleFixed`, the control that already did this reset, is unchanged.
+
+```diff
+         receipt.burn(_amount);
+         slashIndex = slashIndex.mulDivDown(_totalReceiptTokens - _amount, _totalReceiptTokens);
+         totalReceiptTokens = _totalReceiptTokens - _amount;
+-        // FIX: if (totalReceiptTokens == 0) slashIndex = 1e18;
++        if (totalReceiptTokens == 0) slashIndex = 1e18;
+```
+
+**Why it stops the exploit.** `run()` still burns the 250 iUSD unwinding bucket, which stores `slashIndex` 0 for one assignment. The new line puts it back to `1e18` before `applyLosses` returns. `withdraw` then divides the user's reward weight by `1e18` and transfers the locked 1000 iUSD. `assertHarm` requires `slashIndex == 0`, so `run()` reverts with `slashIndex not zero` and the transaction does not leave 1000 iUSD in the controller. Replaying the same steps without that require pays the user `1000000000000000000000` wei and leaves the controller at 0.
+
+**Provenance.** This is the reset in Spearbit's recommendation for finding 5.1.7 ([Cantina review](https://cantina.xyz/portfolio/d6c09146-05b0-4784-943e-17171b921edd)). The sample also says the reward-weight slopes have to be cleared, or the restored index disagrees with history. This reduction has no slope map, so only the index reset is applied. InfiniFi's commits `66182a3` and `06dca30` ([06dca303](https://github.com/InfiniFi-Labs/infinifi-contracts/commit/06dca303880581647f4908e5c28101c244b77c87)) pause `LockingController` when the unwinding bucket is wiped; that repository is private and the commit URL returns 404. Cantina's retest says the pause check can miss the wipe or revert. The public [`UnwindingModule.applyLosses`](https://github.com/InfiniFi-Labs/infinifi-protocol/blob/master/src/locking/UnwindingModule.sol) still stores 0, and `LockingController` comments that a later upgrade is required because `slashIndex` stays 0. A pause would leave the 1000 iUSD locked, which is the harm this PoC measures.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol](patch/src/test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no.sol). [test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no_patch.sol](test/55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 55055-lock-of-user-funds-due-to-zero-slashindex-update-spearbit-no_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_reverts_while_controller_holds_N` (control, original code) | PASS: `slashIndex` 0, withdraw pays 0, controller still holds `1000000000000000000000` wei |
+| `test_control_reset_slashIndex_pays_user_N` (original `UnwindingModuleFixed`) | PASS: `slashIndex` `1000000000000000000`, user receives `1000000000000000000000` wei |
+| `test_patched_exploitBlocked` (same `run()`, patched code) | PASS: `run()` reverts `slashIndex not zero`; the same steps then pay the user `1000000000000000000000` wei and the controller balance is 0 |
+| `test_patched_partialLossScalesAndWithdrawPays` (index still scales) | PASS: a 100 iUSD loss on a 250 iUSD bucket sets `slashIndex` to `600000000000000000` and withdraw still pays `1000000000000000000000` wei; after a full wipe the next partial loss scales from `1e18` again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same `run()` against the fixed module. "Go to the fix" stops on the assignment that sets `slashIndex` back to `1e18` when the bucket is empty.
+
 ## How to reproduce
 
 ```bash

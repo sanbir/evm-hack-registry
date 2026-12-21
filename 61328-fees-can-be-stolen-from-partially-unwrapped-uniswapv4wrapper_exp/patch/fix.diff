@@ -1,0 +1,60 @@
+--- a/test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol
++++ b/test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol
+@@ -7,13 +7,13 @@
+ 
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+ 
+-    Root cause: UniswapV4Wrapper::_unwrap pays proportionalShare of tokensOwed
+-    fees on partial unwrap but NEVER decrements tokensOwed. After a
+-    full-via-partial unwrap + recover + re-wrap, the stale tokensOwed still
+-    claims fees that now sit in the wrapper for OTHER partially-unwrapped
+-    holders — the attacker drains them.
++    Patched: UniswapV4Wrapper::_unwrap pays proportionalShare of tokensOwed
++    fees on partial unwrap and decrements tokensOwed by the fees paid. After a
++    full-via-partial unwrap + recover + re-wrap, tokensOwed no longer claims
++    fees that now sit in the wrapper for OTHER partially-unwrapped holders.
+ 
+-    Vulnerable transfer lines preserved with @> VULN.
++    Fee-share decrement is applied before the principal-plus-share transfers.
++    Original transfer lines are replaced by the decrement-then-transfer sequence.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ contract MockERC20 {
+@@ -100,7 +100,7 @@
+         recovered[tokenId] = true;
+     }
+ 
+-    /// @dev Re-wrap a recovered position. Stale tokensOwed is NOT cleared — the bug surface.
++    /// @dev Re-wrap a recovered position. tokensOwed is left as-is; _unwrap already decremented fees paid.
+     function rewrap(uint256 tokenId, address to, uint256 supply, uint256 liquidity) external {
+         require(recovered[tokenId], "not recovered");
+         require(totalSupplyOf[tokenId] == 0, "still live");
+@@ -108,10 +108,10 @@
+         totalSupplyOf[tokenId] = supply;
+         balanceOfToken[to][tokenId] = supply;
+         liquidityOf[tokenId] = liquidity;
+-        // tokensOwed[tokenId] deliberately left as-is (stale fee claim survives re-wrap)
++        // tokensOwed[tokenId] left as-is; residual claim is whatever _unwrap did not pay
+     }
+ 
+-    /// @notice Reduced UniswapV4Wrapper::_unwrap — fees paid from tokensOwed but NOT decremented.
++    /// @notice Reduced UniswapV4Wrapper::_unwrap — pays proportional fees and decrements tokensOwed.
+     function _unwrap(address to, uint256 tokenId, uint256 amount) internal {
+         uint256 liq = liquidityOf[tokenId];
+         uint256 liquidityToRemove = proportionalShare(tokenId, liq, amount);
+@@ -125,9 +125,12 @@
+ 
+         //amount0 and amount1 is the part of the liquidity
+         //token0Owed - amount0 and token1Owed - amount1 are the total fees
+-        poolKey_currency0_transfer(to, amount0 + proportionalShare(tokenId, tokensOwed[tokenId].fees0Owed, amount)); // @> VULN: tokensOwed never decremented after fee payout
+-        poolKey_currency1_transfer(to, amount1 + proportionalShare(tokenId, tokensOwed[tokenId].fees1Owed, amount)); // @> VULN: tokensOwed never decremented after fee payout
+-        // FIX: uint256 f0 = proportionalShare(...); tokensOwed[tokenId].fees0Owed -= f0; then transfer amount0+f0
++        uint256 fees0ToSend = proportionalShare(tokenId, tokensOwed[tokenId].fees0Owed, amount);
++        uint256 fees1ToSend = proportionalShare(tokenId, tokensOwed[tokenId].fees1Owed, amount);
++        tokensOwed[tokenId].fees0Owed -= fees0ToSend;
++        tokensOwed[tokenId].fees1Owed -= fees1ToSend;
++        poolKey_currency0_transfer(to, amount0 + fees0ToSend);
++        poolKey_currency1_transfer(to, amount1 + fees1ToSend);
+     }
+ 
+     function poolKey_currency0_transfer(address to, uint256 amt) internal {

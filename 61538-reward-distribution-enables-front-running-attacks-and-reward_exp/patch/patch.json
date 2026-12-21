@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay rewards only from delegation that predates the current epoch",
+  "summary": "`distribute` now splits the pot by `eligible(vault)`: live stake minus anything added in the current 1-day epoch. A same-epoch deposit of 300 cannot take 750 of 1000 RWD; with no prior-epoch stake the eligible total is 0, nobody is paid, and `run()` reverts on `B share`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf",
+    "note": "Trail of Bits TOB-CAP-15 recommends excluding collateral added in the current epoch from reward eligibility. CAP Labs did not ship a code fix: the April 2025 fix review records an operational single-delegator policy with no enforcing code. The reduced Delegation had no epoch clock, so the patch adds a 1-day epoch (`block.timestamp / 1 days`) matching the audit-time `Delegation.initialize(..., 1 days)` argument in the Trail of Bits report, and pays `eligible = delegated - addedInEpoch`. TOB-CAP-15 names the current epoch and does not specify a duration. Current CAP docs list a 3-day Delegation epoch and a 7-day Symbiotic vault epoch; this reduced model uses the May 2025 initialize argument. Existing slots reward/vaults/delegated/total are unchanged; the new mappings are appended. `delegate` still updates live `delegated` and `total`. `DelegationFixed` is left unchanged. Constructor signature is unchanged so the Exploit still deploys."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "patched": "patch/src/test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol"
+    }
+  ],
+  "test": "test/61538-reward-distribution-enables-front-running-attacks-and-reward_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "B share",
+    "label": "Reverts with B share: eligible total is 0, nobody is paid, the 1000 RWD stays on Delegation"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+    "line": 98,
+    "title": "Fix: eligible total is 0, distribute pays nobody",
+    "text": "A delegated 100 and B delegated 300 in this same epoch, so eligible(A) and eligible(B) are both 0. base is 0 and distribute returns without transferring. The 1000 RWD stays on the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 128,
+      "title": "Vault B still delegates 300 just before repayment",
+      "text": "run() starts as before. Vault A already has 100 delegated. B adds 300 in this transaction."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 81,
+      "title": "B is appended as a new vault",
+      "text": "The first time a vault delegates it is pushed onto the payout list. Live delegated still records B's 300; that live figure is no longer the payout weight."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 88,
+      "title": "B's live delegation is 300 and the total is 400",
+      "text": "A stays at 100. total becomes 400. Those live amounts would have been the old split; they are not eligible yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 129,
+      "title": "Distribute the 1000 RWD pot",
+      "text": "The interest is already on the delegation contract. distribute now pays by eligible stake, not by live total."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 98,
+      "title": "Fix: eligible total is 0, nobody is paid",
+      "text": "Both vaults added their stake in the current epoch, so eligible(A) = 0 and eligible(B) = 0. base is 0 and distribute returns. The 1000 RWD is not split 250/750."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61538-reward-distribution-enables-front-running-attacks-and-reward.sol",
+      "line": 132,
+      "title": "B's share is 0, so run() reverts",
+      "text": "paidB is 0, not 750. require(paidB == 750 ether, \"B share\") reverts and rolls back B's delegate. The pot of 1000 RWD stays on Delegation."
+    }
+  ]
+}

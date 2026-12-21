@@ -1,0 +1,11 @@
+--- a/test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol
++++ b/test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol
+@@ -184,7 +184,7 @@
+         uint256 realRemoved = AdjustorLib.toReal(token, removedNominal, false);
+         vertex_.withdraw(cid, realRemoved, false);
+         uint256 realTax = FullMath.mulDiv(
+-            removedBalance,        // @> VULN: removedBalance is the still-unassigned return var (== 0); should be realRemoved → realTax == 0, the entire fee is bypassed
++            realRemoved,           // FIX: prorate the nominal fee from the tokens actually withdrawn
+             nominalTax,
+             removedNominal
+         );

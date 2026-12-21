@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject borrowTokenFromGt unless the caller owns the GT",
+  "summary": "borrowTokenFromGt reverts with GtNotOwnedBySender unless msg.sender is gt.ownerOf(gtId), the check in the published TermMaxRouter. issueFtByExistedGt runs only for that owner, so a call from anyone else leaves the GT's debt and the debt-token balances unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-structure/termmax-contract/blob/88a88597948ca1aca216986ec73de5e37a57de7b/contracts/v1/router/TermMaxRouter.sol#L344-L346",
+    "note": "Cantina's February 2025 Term Structure review (finding by Nyksx) recommended checking that msg.sender owns the gtId. Term Structure addressed it in the contest PRs 4 and 5; the fix review (7–14 Mar 2025) marked it verified (https://cdn.cantina.xyz/reports/cantina_competition_term_structure_february2025.pdf). The published TermMaxRouter.borrowTokenFromGt, TermMaxRouterV1Plus, and TermMaxRouter_Repay_Gt all revert GtNotOwnedBySender() when gt.ownerOf(gtId) != msg.sender, and testBorrowTokenFromGtInvalidSender expects that selector. Those routers read the GT from market.tokens(); this model keeps the GT on the router, which is the same token the market uses, so the check calls that gt.ownerOf. The same function also gained whenNotPaused and switched the fee read to mintGtFeeRatio; those are separate changes and are not part of this patch. The error is declared at file scope because the synthetic file has no RouterErrors.sol."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54894-an-attacker-can-steal-debt-tokens-by-using-the-user-s-gtid-c.sol",
+      "patched": "patch/src/test/54894-an-attacker-can-steal-debt-tokens-by-using-the-user-s-gtid-c.sol"
+    }
+  ],
+  "test": "test/54894-an-attacker-can-steal-debt-tokens-by-using-the-user-s-gtid-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GtNotOwnedBySender",
+    "label": "Reverts with GtNotOwnedBySender: the victim's GT takes on no debt and the attacker receives no debt tokens"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 129,
+    "title": "Fix: the caller does not own the GT",
+    "text": "borrowTokenFromGt compares gt.ownerOf(1) with msg.sender before it issues FT. The caller is the attacker and the owner is the victim, so the call reverts with GtNotOwnedBySender. issueFtByExistedGt never runs: gtId 1 records no debt and no debt tokens are minted to the attacker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Same attack: the attacker mints XT",
+      "text": "run() starts as before. 100e8 debt is minted and spent in market.mint, so the attacker holds XT the router would pull."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 145,
+      "title": "The victim approves the router for gtId 1",
+      "text": "The victim still owns gtId 1 and approves the router. That approval is what the market checks. The new check looks at the owner, not the approval."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The attacker calls borrowTokenFromGt for gtId 1",
+      "text": "The attacker names themselves as recipient and passes the victim's gtId with borrowAmt 80e8, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 129,
+      "title": "Fix: the owner check reverts",
+      "text": "gt.ownerOf(1) is the victim, not the attacker, so borrowTokenFromGt reverts with GtNotOwnedBySender. The victim's GT debt stays 0 and the attacker receives no debt tokens."
+    }
+  ]
+}

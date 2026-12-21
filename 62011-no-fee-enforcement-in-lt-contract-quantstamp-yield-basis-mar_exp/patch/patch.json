@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the Factory default 10 percent min_admin_fee on LT",
+  "summary": "LT now writes `minAdminFee` at construction, using `0.1e18` when the deployer passes 0, matching Factory's `min_admin_fee = 10**17`. `_adminFee` uses that floor, so a 1000 gain at stake ratio 0 charges 100 instead of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yield-basis/yb-core/commit/30bf611d68363724044c281ec60afda151aeb4ca",
+    "note": "Quantstamp YIELD-2 recommended assigning min_admin_fee at LT deployment. Yield Basis commit 30bf611 instead initializes Factory.min_admin_fee to 10**17 and has LT read that value. This PoC has no Factory and the Exploit deploys LT with minimum 0, so the patch stores the same 10**17 floor on LT when the constructor argument is 0, and _adminFee uses 0.1e18 if storage is still 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "patched": "patch/src/test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol"
+    }
+  ],
+  "test": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no fee",
+    "label": "Reverts with no fee: the 1000 gain pays the 100 floor, so feePaid is 100 and the LP does not keep all 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+    "line": 60,
+    "title": "Fix: the fee floor is the Factory default 10 percent",
+    "text": "_adminFee reads minAdminFee, which the constructor stored as 0.1e18 even though Exploit passed 0. The floor is 0.1e18, so at stake ratio 0 the fee fraction is 10 percent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 94,
+      "title": "Same run: a 1000 gain sits on LT",
+      "text": "run() starts as before. Stake ratio is 0, which is where the minimum fee should bind."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 95,
+      "title": "Charge the admin fee",
+      "text": "charge evaluates the curve with staked 0 and supply 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 60,
+      "title": "Fix: the floor is 10 percent",
+      "text": "The constructor stored minAdminFee as 0.1e18 even though Exploit passed 0, so the floor is 0.1e18. At stake ratio 0 the fee fraction is 10 percent."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 61,
+      "title": "The curve returns 10 percent",
+      "text": "The result is 0.1e18. charge then takes 100 of the 1000 gain and sends it to the fee receiver."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 96,
+      "title": "Recorded fee is 100",
+      "text": "feePaid is 100e18, not 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62011-no-fee-enforcement-in-lt-contract-quantstamp-yield-basis-mar.sol",
+      "line": 98,
+      "title": "The LP would hold 900, then the check reverts",
+      "text": "lpGot is 900e18 after the sweep. require(feePaid == 0) then reverts with no fee, so the mint, the 100 fee transfer and the sweep are rolled back."
+    }
+  ]
+}

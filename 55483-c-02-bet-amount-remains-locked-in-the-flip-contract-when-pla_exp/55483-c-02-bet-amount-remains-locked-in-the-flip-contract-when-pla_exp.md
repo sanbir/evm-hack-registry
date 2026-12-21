@@ -69,6 +69,47 @@ Every settled win freezes `bet - fee` inside Flip. On these parameters that is 9
 
 Transfer `betAmount - managerFee` to staking, not `fee - managerFee`.
 
+## Fix
+
+**Forward the winning bet minus the manager share to staking.** On the vulnerable branch of `resolveWin`, Flip now computes `stakingAmount = betAmount - managerFee` and transfers that amount to staking. Storage layout and the `resolveWin` signature stay the same. The existing `fixedForward` control branch is left as written.
+
+```diff
+         } else {
+-            // @> VULN: only the fee is forwarded; the rest of the bet stays here
+-            uint256 stakingFee = fee - managerFee;
++            // FIX: forward the bet minus the manager share; the rest of the bet returns to staking
++            uint256 stakingAmount = betAmount - managerFee;
+             if (managerFee > 0) {
+                 require(token.transfer(manager, managerFee), "manager");
+             }
+-            if (stakingFee > 0) {
+-                require(token.transfer(address(staking), stakingFee), "fee");
++            if (stakingAmount > 0) {
++                require(token.transfer(address(staking), stakingAmount), "full bet");
+             }
+             locked = token.balanceOf(address(this));
+         }
+```
+
+**Why it stops the exploit.** `run()` bets 100 and settles a win. Staking still pays 190. `managerFee` is 0, so `stakingAmount` is 100. Flip forwards 100 and `locked` is 0. `run()` requires `locked == 90 ether` and reverts with `locked`. The revert rolls the transfers back: Flip holds 0, staking holds 1000, the player still holds 200, and the recorded profit is 0.
+
+**Provenance.** This is the change Pashov C-02 recommends ([Coinflip security review, 2025-02-05](https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-05.md)): replace `stakingFee = fee - managerFee` with `stakingAmount = game.betAmount - managerFee` and transfer that amount to staking. The report names a fixes-review commit `a3b2f1e75eed8c76aa3c4e03211540eb9b2aca99`, but `play-turbo/coinflip-contracts` is not publicly reachable, so the shipped tree could not be checked. The patch applies the recommendation on this reduction's vulnerable branch. The original settlement paid the manager and staking before `transferPayout`; this reduction pays the player first and then returns the bet. That order is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol](patch/src/test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol). [test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_patch.sol](test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_patch.sol) runs the same `Exploit` against it. The original [test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_exp.sol](test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_exp.sol) is the control.
+
+```bash
+cd 55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_harm_and_control` (control, original code) | PASS: `run()` completes; Flip keeps 90 of the 100 bet and staking ends at 820 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `locked`; Flip stays 0, staking stays 1000, the player still holds 200 |
+| `test_patched_winForwardsFullBet` (functionality) | PASS: an honest win pays the player 190, returns 100 to staking, leaves Flip at 0, and staking ends at 910 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the transfer of `stakingAmount`, where Flip sends the whole 100 bet to staking.
+
 ## How to reproduce
 
 ```bash

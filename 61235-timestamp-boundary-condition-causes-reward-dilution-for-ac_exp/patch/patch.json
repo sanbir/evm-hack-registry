@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat an operator disabled at the epoch timestamp as inactive",
+  "summary": "`_wasActiveAt` now requires `disabledTime > timestamp`, matching Suzaku commit 9bbbcfc. An operator disabled exactly at the epoch start is skipped, so `totalStake` stays 100 ETH and the remaining active operator keeps the full 100 ETH reward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/9bbbcfce7bedd1dd4e60fdf55bb5f13ba8ab4847",
+    "note": "Cyfrin recommended excluding operators disabled at the exact timestamp. Suzaku shipped that change in commit 9bbbcfc: `_wasActiveAt` uses `disabledTime > timestamp` in AvalancheL1Middleware and MiddlewareVaultManager. This PoC models only AvalancheL1Middleware._wasActiveAt; the patch applies the same comparison there. AvalancheL1MiddlewareFixed in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "patched": "patch/src/test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol"
+    }
+  ],
+  "test": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Boundary-disabled operator is excluded; totalStake is 100 ETH, Charlie's reward stays 100 ETH, and the marker records 0 diluted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+    "line": 63,
+    "occurrence": 1,
+    "title": "Fix: the boundary-disabled operator is no longer active",
+    "text": "Alice was disabled at timestamp 1000, the epoch start. `_wasActiveAt` now requires `disabledTime > timestamp`, so this first check returns false and Alice is not counted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 190,
+      "title": "Same setup: Alice disabled at the epoch start",
+      "text": "`run()` still registers Alice with `disabledTime` equal to the epoch start 1000, and Charlie with `disabledTime` 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 195,
+      "title": "calcAndCacheStakes still walks both operators",
+      "text": "The epoch stake cache is filled the same way as before. The only change is the active check inside `_wasActiveAt`."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 63,
+      "occurrence": 1,
+      "title": "Fix: Alice is inactive at the boundary",
+      "text": "`disabledTime > timestamp` is false when both are 1000, so Alice is not treated as active for this epoch."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 80,
+      "occurrence": 1,
+      "title": "Alice is skipped",
+      "text": "`_wasActiveAt` returned false, so `calcAndCacheStakes` continues without adding Alice's 100 ETH stake."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 85,
+      "occurrence": 1,
+      "title": "Only Charlie's stake is counted",
+      "text": "Charlie is still active (`disabledTime == 0`). `totalStake` becomes 100 ETH, so his reward share stays the full 100 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61235-timestamp-boundary-condition-causes-reward-dilution-for-ac.sol",
+      "line": 209,
+      "title": "Nothing is diluted",
+      "text": "Charlie's computed reward matches the undiluted 100 ETH, so the marker mints 0 to the sink. The 50 ETH shortfall from the vulnerable run does not appear."
+    }
+  ]
+}

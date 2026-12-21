@@ -1,0 +1,35 @@
+--- a/test/55142-unstake-causes-all-users-to-lose-rewards.sol
++++ b/test/55142-unstake-causes-all-users-to-lose-rewards.sol
+@@ -12,8 +12,8 @@
+     claimRewardsToOwed() divides by zero / uses 0 total shares and all users
+     lose reward accrual.
+ 
+-    Vulnerable line preserved with @> VULN marker.
+-    FIX: `uint256 shares = _userShares[user][poolId];` before subtracting. */
++    Patched: shares is this user's userShares[user][poolId], then subtracted.
++    The cycle total falls by that amount only. */
+ 
+ contract MockStakingToken {
+     mapping(address => uint256) public balanceOf;
+@@ -106,17 +106,16 @@
+         _unstake(user);
+     }
+ 
+-    /// @dev Vulnerable _unstake (StakingVault.sol): subtracts TOTAL pool shares.
++    /// @dev _unstake subtracts only this user's shares from the cycle total.
+     function _unstake(address user) internal {
+         uint256 poolId = POOL_ID;
+         uint256 cycleId = userCycle[user][poolId];
+         uint256 personal = userShares[user][poolId];
+         require(personal > 0, "nothing staked");
+ 
+-        // BUG: reads TOTAL pool shares, not the user's personal amount.
+-        uint256 shares = rewardPoolShares[poolId][cycleId]; // @> VULN: total pool shares, not user shares
+-        // FIX: uint256 shares = userShares[user][poolId];
+-        rewardPoolShares[poolId][cycleId] -= shares; // zeroes the entire cycle
++        // Subtract only the shares this user is unstaking, not the cycle total.
++        uint256 shares = userShares[user][poolId];
++        rewardPoolShares[poolId][cycleId] -= shares;
+ 
+         uint256 principal = stakedAmount[user];
+         stakedAmount[user] = 0;

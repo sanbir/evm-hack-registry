@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip reward checkpoints on a transfer to oneself",
+  "summary": "`_update` now checkpoints the sender and receiver only when `_from != _to`, as the deployed `ResolvStakingV2` does. A self-transfer leaves `balanceOf` unchanged, so skipping both checkpoints keeps the caller's effective balance and `totalEffectiveSupply` at their pre-transfer values.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xd1062547981471b821755c13cafa0f13d099705a#code",
+    "note": "Pashov C-01 recommended `require(_from != _to)`. MixBytes recommended skipping checkpoint logic when `_from == _to` and records the fix as resolv-im/resolv-contracts commit 2f71574 (the GitHub repo is private). The verified ResolvStakingV2 implementation at 0xd1062547981471b821755c13cafa0f13d099705a adds `_from != _to` to the checkpoint condition in `_update`, so a self-transfer still succeeds and checkpoints are skipped. The patch applies that shipped condition to this reduction's `_update`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol",
+      "patched": "patch/src/test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol"
+    }
+  ],
+  "test": "test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "effective balance is not the whole supply",
+    "label": "Reverts: the self-transfer leaves effective balances at 100 and 100, so the attacker is not the whole supply and the 140 reward pot is not taken"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol",
+    "line": 74,
+    "title": "Fix: the self-transfer skips both checkpoints",
+    "text": "`_update` now requires `_from != _to` before checkpointing. The attacker transfers 100 to themselves, so the condition fails, both checkpoints are skipped, and the effective balance stays 100. `totalEffectiveSupply` stays 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The attacker stakes 100",
+      "text": "Effective balance and total effective supply both become 100, as in the original run."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The other staker stakes 100",
+      "text": "Two equal positions. Total effective supply is 200. A later reward deposit of 140 should split 70 and 70."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The attacker transfers 100 staking tokens to themselves",
+      "text": "The same self-transfer as before. `_update` still runs, but the new `_from != _to` check now decides whether checkpoints fire."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61872-c-01-rewards-can-be-stolen-by-transferring-tokens-to-oneself.sol",
+      "line": 74,
+      "title": "Fix: both checkpoints are skipped",
+      "text": "`_from` equals `_to`, so the checkpoint block is skipped. Effective balance stays 100 and total effective supply stays 200. The later `balanceOf` write is also a no-op on a self-transfer."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The attacker claims only a fair share",
+      "text": "With weight 100 of 200, `claim` pays 70 of the 140 pot, not 140. The other staker still holds weight 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The whole-supply check reverts",
+      "text": "`require(attackerEffective == totalEffective)` fails: 100 is not 200. The run reverts, so the attacker does not keep the pot and the other staker is not left with 0."
+    }
+  ]
+}

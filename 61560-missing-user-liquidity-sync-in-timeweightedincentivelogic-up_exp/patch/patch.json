@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sync user liquidity in _updateAllUserState before the reward checkpoint",
+  "summary": "`_updateAllUserState` now copies `manager.userLiquidity(account)` the first time a staker is seen, matching the other incentive logics. The claim then multiplies the index by the real 100 liquidity and pays the 1000 RWD that was due.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/10383a15bdd21f8ad61676fc3ec4959fcda01574",
+    "note": "Cyfrin recommended adding the same user-liquidity sync that BaseIncentiveLogic._updateAllUserState already performs. Paladin fixed it in Valkyrie commit 10383a1; Cyfrin verified the missing sync was added to TimeWeightedIncentiveLogic._updateAllUserState. The Valkyrie GitHub repo is not publicly reachable, so the patch applies that verified recommendation to this synthetic Logic: a userLiquiditySynced flag appended after pending, and the copy at the start of _updateAllUserState. LogicFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "patched": "patch/src/test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol"
+    }
+  ],
+  "test": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user liquidity was synced",
+    "label": "Reverts with user liquidity was synced: the claim copies 100 liquidity and pays 1000 RWD, so the exploit's check that the logic still held user liquidity 0 fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+    "line": 117,
+    "title": "Fix: claim copies the staker's manager liquidity first",
+    "text": "_updateAllUserState sees userLiquiditySynced is false, copies manager.userLiquidity of 100 into the logic, and marks the staker synced. The later earned product then multiplies the index by 100 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 167,
+      "title": "Same attack: register 100 liquidity on the manager",
+      "text": "run() starts as before. The staker is the whole pool, and this add still happens before the logic has copied any user balance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 61,
+      "title": "The manager stores the staker's liquidity",
+      "text": "Manager user liquidity and total liquidity are both 100. The fair share of later rewards is 100 percent."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 170,
+      "title": "Fund 1000 RWD and open the distribution",
+      "text": "depositRewards pulls 1000 RWD. Duration is 1000 seconds so the rate is exactly 1 RWD per second."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 95,
+      "title": "The pool total is synced as before",
+      "text": "totalLiquidity is copied from the manager. User liquidity is still 0 at this point; the claim will copy it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 172,
+      "title": "The staker claims after the full window",
+      "text": "claim calls _updateAllUserState. On the original code this checkpointed against user liquidity 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 117,
+      "title": "Fix: the claim copies user liquidity 100",
+      "text": "The new sync writes 100 into the logic's userLiquidity before _updateRewardState. The earned product pays 1000 RWD."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61560-missing-user-liquidity-sync-in-timeweightedincentivelogic-up.sol",
+      "line": 176,
+      "title": "The logic holds 0 RWD after paying the staker",
+      "text": "The first claim paid 1000 RWD, so the leftover balance is 0. The run then requires user liquidity to still be 0 and reverts with user liquidity was synced."
+    }
+  ]
+}

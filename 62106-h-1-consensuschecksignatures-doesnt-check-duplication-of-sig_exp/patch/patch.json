@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject duplicate or out-of-order signers in checkSignatures",
+  "summary": "`checkSignatures` now requires each signer address to be strictly greater than the previous one, the check Mellow shipped in Consensus. A length-2 list that repeats one signer no longer meets the threshold of 2, so `run()` cannot record `accepted`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mellow-finance/flexible-vaults/commit/bb29e5c0085727a9f0bc62a90a43d12fff43e556",
+    "note": "Sherlock H-1 recommended checking for duplicated signers. Mellow shipped that in Consensus.checkSignatures (commit bb29e5c, PR 5): inside the signature loop, `if (i > 0 && signatures[i - 1].signer >= signatures[i].signer) return false`. This PoC models signatures as addresses and skips ECDSA recovery, so the patch applies the same strictly-increasing signer check to that reduction and exposes checkSignatures so an honest two-signer list can still pass."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "patched": "patch/src/test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol"
+    }
+  ],
+  "test": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dedup check",
+    "label": "run() reverts with \"dedup check\": the duplicated 0xBEEF signer is rejected, accepted stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+    "line": 14,
+    "title": "Fix: the duplicated signer makes checkSignatures return false",
+    "text": "On the second entry both addresses are 0xBEEF, so signatures[0] >= signatures[1]. checkSignatures returns false and accepted is written as false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 5,
+      "title": "Same attack: threshold 2, signer 0xBEEF twice",
+      "text": "run() still builds a length-2 list whose two entries are the same address 0xBEEF."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 7,
+      "title": "run() asks checkSignatures instead of trusting length",
+      "text": "The length-2 list still meets the threshold of 2, so the old length-only test would have accepted it. The patched line now calls checkSignatures."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 11,
+      "title": "Length still meets the threshold",
+      "text": "checkSignatures first rejects an empty or short list. Length 2 is enough, so that guard passes."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 13,
+      "occurrence": 3,
+      "title": "The second entry repeats 0xBEEF",
+      "text": "The loop reaches index 1. signatures[0] >= signatures[1] holds because both entries are 0xBEEF."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 14,
+      "title": "Fix: checkSignatures returns false",
+      "text": "The duplicate fails the strictly-increasing signer check. checkSignatures returns false, so accepted is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62106-h-1-consensuschecksignatures-doesnt-check-duplication-of-sig.sol",
+      "line": 7,
+      "occurrence": 4,
+      "title": "The dedup assertion reverts",
+      "text": "require(accepted && uniqueSigners < threshold) reverts with \"dedup check\". uniqueSigners and the Proof event are rolled back, and accepted stays false."
+    }
+  ]
+}

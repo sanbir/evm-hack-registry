@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay each LP only the fee-index growth since they joined",
+  "summary": "`syncFees` credits a fee-per-liquidity `feeIndex`. A first `place` checkpoints that index; an add re-checkpoints so fees already owed stay payable over the new share. `withdraw` pays `share * (feeIndex - paidIndex) / UNIT`. Liquidity added after the 100 FEE accrued checkpoints the already-grown index, so it withdraws 0 of those fees.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OpenZeppelin/uniswap-hooks/pull/138",
+    "note": "RC1 H-02 asked for per-user fee snapshots. OpenZeppelin first shipped total-pot checkpoints in PR #77 (v1.1.0-rc.2): withdraw paid (currencyTotal - checkpoint) * share / liquidity. On this fees-only PoC that formula pays an earlier LP only a pro-rata cut if they withdraw first, and underflows for the later LP. PR #138 replaced it with fee-per-liquidity accumulators and per-owner checkpoints; current LimitOrderHook pays (accFeePerLiq - feeCheckpoint) * liquidity and, when an owner adds liquidity, computes fees already owed with _feesOwed and sets the checkpoint with _feeCheckpoint so those fees remain payable over the new liquidity. The patch applies that accumulator form to the reduced LimitOrder, appending feeIndex and paidIndex and leaving the original slots and the external interface unchanged. LimitOrderFixed in the same file is the PoC control and is not edited."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "patched": "patch/src/test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol"
+    }
+  ],
+  "test": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker did not take 90",
+    "label": "Reverts with \"attacker did not take 90\": the late 90 liquidity withdraws 0 of the 100 FEE accrued before it joined"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+    "line": 98,
+    "title": "Fix: payout uses fee-index growth since the checkpoint",
+    "text": "withdraw pays share * (feeIndex - paidIndex[lp]) / UNIT. The attacker placed after syncFees had already raised feeIndex to 10e18, so paidIndex equals feeIndex and the payout is 0. The 100 FEE stays in the book for the earlier LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 127,
+      "title": "Same attack: add 90 liquidity beside the existing 10",
+      "text": "run() starts as before. The earlier LP already has 10 liquidity and the order already holds 100 FEE. The attacker adds 90."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 84,
+      "title": "place checkpoints the fee index",
+      "text": "This is the attacker's first place, so place stores paidIndex = feeIndex. syncFees already set feeIndex to 10e18 for the 100 FEE earned by the original 10 liquidity, so the attacker's checkpoint is 10e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 128,
+      "title": "Cross the tick and fill the order",
+      "text": "The fill still happens in the same block as the added liquidity. Filling does not raise feeIndex: no new fees arrived after the attacker joined."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 90,
+      "title": "The order is marked filled",
+      "text": "filled flips to true. Withdrawals are allowed, and each payout now uses that LP's fee-index checkpoint."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 129,
+      "title": "The attacker withdraws",
+      "text": "Their share is still 90 of 100, but the fee index has not grown since their checkpoint."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 98,
+      "title": "Fix: the late liquidity is paid 0",
+      "text": "90e18 * (10e18 - 10e18) / 1e18 = 0. None of the 100 FEE accrued before this liquidity is paid out. The earlier LP then withdraws 100 FEE."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61378-accrued-limit-order-fees-can-be-stolen-openzeppelin-none-ope.sol",
+      "line": 131,
+      "title": "run() reverts: the attacker did not take 90",
+      "text": "attackerGot is 0, not 90, so require(attackerGot == ATTACK) reverts with \"attacker did not take 90\". The whole run rolls back and the book still holds the 100 FEE."
+    }
+  ]
+}

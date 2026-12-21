@@ -81,6 +81,75 @@ Controls proving the harm is the timing, not the setup:
   honest LP `alice` withdraws **28.09 token1 less** when the attacker is present —
   matching the attacker's skim (the small remainder goes to the dead shares).
 
+## Fix
+
+**Reserve uncompounded fees for shares already outstanding.** Shares minted while fees sit on Burve and cannot compound are marked excluded, and those idle balances are snapshotted. When the idle fees later compound into `totalNominalLiq`, only the snapshotted amount is recorded in `reservedNominalLiq` and paid to non-excluded shares. Rounding leftover after a successful compound, and one-sided dust that is too small to be stuck fees, do not open exclusion, so a later LP still earns fees that accrue after joining. External `mint` / `burn` signatures stay the same; the new accounting is appended after `islandSharesPerOwner`.
+
+```diff
+     mapping(address owner => uint256 islandShares) public islandSharesPerOwner;
++    mapping(address => uint256) public excludedSharesOf;
++    uint256 public excludedShares;
++    uint128 public reservedNominalLiq;
++    bool public feeExclusionOpen;
++    uint256 public idleFee0;
++    uint256 public idleFee1;
+```
+
+```diff
+         compoundV3Ranges();
++        if (totalShares != 0 && _idleFeesSit()) {
++            feeExclusionOpen = true;
++            idleFee0 = token0.balanceOf(address(this));
++            idleFee1 = token1.balanceOf(address(this));
++        }
+         ...
+         _mint(recipient, shares);
++        if (feeExclusionOpen) {
++            excludedSharesOf[recipient] += shares;
++            excludedShares += shares;
++        }
+```
+
+```diff
+         totalNominalLiq += compoundedNominalLiq;
++        if (feeExclusionOpen && excludedShares != 0) {
++            uint128 reserved = _liqFromBalances(idleFee0, idleFee1);
++            if (reserved > compoundedNominalLiq) reserved = compoundedNominalLiq;
++            if (reserved != 0) {
++                reservedNominalLiq += reserved;
++                feeExclusionOpen = false;
++                idleFee0 = 0;
++                idleFee1 = 0;
++            }
++        }
+```
+
+```diff
+-            FullMath_1.mulDiv(shares, uint256(totalNominalLiq), totalShares)
++            FullMath_1.mulDiv(shares, uint256(principalLiq), totalShares)
++        // non-excluded shares also receive reservedNominalLiq
+```
+
+**Why it stops the exploit.** The JIT deposit still happens while the 100 token1 fees are idle, and those new shares are marked excluded. After the price re-enters the range, `burn` still compounds the fees, but `reservedNominalLiq` keeps that liquidity for the shares that were already outstanding. The attacker withdraws `239988360746108263666` token1, equal to the fair principal, so `run()` reverts on `require(w1 > fairToken1, "no fee capture")` and the sink receives 0. The honest LP then withdraws `698980802855369669064` token1, matching the no-attacker control.
+
+**Provenance.** Sherlock issue 288 was Sponsor Confirmed and Won't Fix. The finding's mitigation is to add a small weighted big range so some Burve range stays in-range. That does not close this reproduction: with only token1 sitting on the contract, `collectAndCalcCompound` still takes the min of the two token-derived liquidities and compounds ~0. Issue 318 suggested tracking uncompounded fees in a reserve. This patch is that reserve accounting, derived for the audited `Burve.sol`. Exclusion opens only when leftover balances cannot compound; post-compound remainder and one-sided dust do not mark the next mint excluded.
+
+**Verified with Foundry.** The patched copy of the Playground synthetic is [patch/src/test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol](patch/src/test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol); [test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with_patch.sol](test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_capturesUnclaimedFees` (control, original code) | PASS: attacker skims `28368794326241134750` token1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no fee capture`; attacker withdraws the fair `239988360746108263666` token1; sink holds 0 |
+| `test_patched_mintBurnAndCompoundStillWork` (functionality) | PASS: in-range mint/burn returns `159571669364166497779` of each token after a 10e18/10e18 fee compound |
+| `test_patched_secondLpReceivesLaterFees` (functionality) | PASS: after a 10e18/10e18 compound leaves 86/86 remainder, a second LP is not excluded and later burns `31507828818319850895` of each token |
+| `test_patched_oneSidedDustDoesNotExcludeLaterFees` (functionality) | PASS: a 2 wei token1 donation does not exclude the next mint; burn pays `31592893821402891329` of each token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Burve. "Go to the fix" stops on the `burn` line that prices excluded shares off principal liquidity only.
+
 ## Reproduction
 
 ```bash

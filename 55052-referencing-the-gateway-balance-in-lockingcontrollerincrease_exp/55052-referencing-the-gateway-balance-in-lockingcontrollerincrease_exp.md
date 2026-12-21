@@ -62,3 +62,74 @@ Denial of service on epoch increases for all users while any third-party tokens 
 - [AuditVault #55052](https://github.com/Auditware/AuditVault/blob/main/findings/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.md)
 - [Spearbit InfiniFi March 2025](https://github.com/spearbit/portfolio/blob/master/pdfs/InfiniFi-Spearbit-Security-Review-March-2025.pdf)
 - Reduced LockingController.increaseUnwindingEpochs from the finding (fixed in 708f8bf)
+
+## Fix
+
+**Burn the caller's shares instead of the gateway balance.** `Gateway.increaseUnwindingEpochs` reads `balanceOf(msg.sender)` and passes that amount into `LockingController.increaseUnwindingEpochs`. The controller burns that amount from the gateway. Its storage layout is unchanged. The controller function gains an `amount` argument; the gateway's external signature stays `increaseUnwindingEpochs(uint256,uint256)`. This is the fix infiniFi shipped ([708f8bf](https://github.com/InfiniFi-Labs/infinifi-contracts/commit/708f8bf277454a4306db910d02ba72cedd18ec67)), which Spearbit verified.
+
+```diff
+         balanceOf[from] -= amt;
+         totalSupply -= amt;
+     }
++
++    function transferFrom(address from, address to, uint256 amt) external returns (bool) {
++        uint256 allowed = allowance[from][msg.sender];
++        require(allowed >= amt, "transfer allowance");
++        allowance[from][msg.sender] = allowed - amt;
++        balanceOf[from] -= amt;
++        balanceOf[to] += amt;
++        return true;
++    }
+ }
+
+-    /// @dev Vulnerable increaseUnwindingEpochs (LockingController.sol#L253).
+-    function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch) external {
++    /// @dev Burns `amount` shares. The gateway passes the caller's balance (708f8bf).
++    function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch, uint256 amount) external {
+         require(msg.sender == gateway, "only gateway");
+         LockedPositionToken fromTok = shareToken[fromEpoch];
+         LockedPositionToken toTok = shareToken[toEpoch];
+-
+-        // FIX: gateway should pass uint256 shares = liusd.balanceOf(msg.sender).
+-        uint256 amount = fromTok.balanceOf(gateway); // @> VULN: gateway balance includes blind transfers
+-
+-        fromTok.burnFrom(gateway, amount);
++        fromTok.burnFrom(gateway, amount); // FIX: caller shares, not balanceOf(gateway)
+         toTok.mint(gateway, amount);
+     }
+
+     function increaseUnwindingEpochs(uint256 fromEpoch, uint256 toEpoch) external {
+-        controller.increaseUnwindingEpochs(fromEpoch, toEpoch);
++        LockedPositionToken fromTok = controller.shareToken(fromEpoch);
++        uint256 shares = fromTok.balanceOf(msg.sender); // caller's shares, not the gateway balance
++        if (shares > 0) {
++            fromTok.transferFrom(msg.sender, address(this), shares);
++            fromTok.approve(address(controller), shares);
++        }
++        controller.increaseUnwindingEpochs(fromEpoch, toEpoch, shares);
+         LockedPositionToken toTok = controller.shareToken(toEpoch);
+         uint256 bal = toTok.balanceOf(address(this));
+         if (bal > 0) {
+-            // Would return to msg.sender on success — never reached under the bug.
+             toTok.transfer(msg.sender, bal);
+         }
+     }
+```
+
+**Why it stops the exploit.** The recorded `run()` calls the gateway from the exploit contract, which holds 0 shares, while the gateway holds 2000 epoch-10 tokens and has approved the controller for 1000. The controller now burns the passed 0, so `burnFrom` does not revert. `run()` then hits `require(aliceIncreaseReverted, "harm not demonstrated: alice should be DoSed")` and reverts. The run rolls back: gateway balance 0, total supply 0. A caller who holds 1000 shares and approves the gateway still receives 1000 epoch-12 tokens while 1000 of someone else's epoch-10 tokens stay on the gateway.
+
+**Provenance.** Spearbit's recommendation is that the gateway pass `liusd.balanceOf(msg.sender)` into the controller, which needs an interface change. infiniFi's response is "Fixed in 708f8bf"; Spearbit marked the fix verified ([Cantina](https://cantina.xyz/portfolio/d6c09146-05b0-4784-943e-17171b921edd)). The commit is no longer publicly readable. The deployed `LockingController` burns the passed `_shares` from `msg.sender` and returns when `_shares` is 0. This reduction burns the passed amount, including a `burnFrom` of 0, so the burn line is on the path this run takes. `transferFrom` was added on the reduced token, which previously had only `transfer`, so a caller who still holds shares can be pulled the way the audit PoC approves and then calls.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol](patch/src/test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease.sol); [test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease_patch.sol](test/55052-referencing-the-gateway-balance-in-lockingcontrollerincrease_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `run()` completes, which requires the increase to have reverted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: alice should be DoSed`; after rollback the gateway balance is 0 and total supply is 0 |
+| `test_patched_callerSharesMoveDespiteDust` (functionality) | PASS: a zero-share call leaves 1000 epoch-10 tokens on the gateway; the holder of 1000 shares receives 1000 epoch-12 tokens and the 1000 dust stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same `run()` against the fixed controller. "Go to the fix" stops on the `burnFrom` that uses the passed amount.

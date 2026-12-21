@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the bronze byte by walking all four gacha tiers",
+  "summary": "`_calculateBonusRewards` now loops `i < 4`, so bits 24-31 of `BONUS_REWARD_TABLE` are tested. At rarity 0, zone 6 the bronze chance is 4462, which beats the roll 4117, and `claimBonus` mints token id 1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/OnchainHeroes-S2(Phase2)-Security-Review.md",
+    "note": "Shieldify H-01 recommends changing the loop bound from i < 3 to i < 4. The report marks the finding Fixed and lists fixes-review commit 88dd42b03b5fa041e3b84a0bb93248041c538580, but github.com/onchain-heroes/och-contracts is not public and the Abstract explorer no longer serves the Dragma source, so the shipped diff could not be checked. The patch applies the recommendation to this PoC's Dragma; storage layout and the external interface are unchanged. DragmaFixed in the same file is left as the original control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s.sol",
+      "patched": "patch/src/test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s.sol"
+    }
+  ],
+  "test": "test/61818-h-01-hero-owner-can-never-receive-bronze-tier-gacha-tokens-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bronze claim was not zero",
+    "label": "Reverts with bronze claim was not zero: the patched claim returns token id 1 and mints 1 bronze"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "occurrence": 8,
+    "title": "Fix: the fourth iteration reads the bronze byte",
+    "text": "The loop now runs i = 0..3. Rainbow, gold, and silver bytes are 0, so the first three iterations miss. i = 3 loads bits 24-31 (255). At zone 6 the chance is 4462, which beats the roll 4117, so gachaTokenId becomes 1 and items.mint pays the hero 1 bronze."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The hero owner is the caller",
+      "text": "run() starts as before. Minted bronze would land on this address."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Seat the hero at rarity 0, zone 6",
+      "text": "The packed word is 255 << 24. Only the bronze byte is non-zero."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 44,
+      "title": "The hero record is stored",
+      "text": "claimBonus reads this owner, rarity, and zone."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Claim bonus rewards",
+      "text": "requestId 0 and random 0. The hash modulo 10000 is 4117."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "Hash the roll before the loop",
+      "text": "Chance 4462 beats 4117 once the bronze byte is read."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 8,
+      "title": "Fix: the loop bound is i < 4",
+      "text": "The fourth iteration loads bits 24-31. Chance 4462 > 4117, so token id 1 is minted to the hero."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "occurrence": 4,
+      "title": "The run's zero-claim check reverts",
+      "text": "fairBronze still owes token id 1, so owed is 1. claimed is also 1, and require(claimed == 0) reverts with bronze claim was not zero. via-IR maps that require onto this line. The mint is rolled back with the rest of run()."
+    }
+  ]
+}

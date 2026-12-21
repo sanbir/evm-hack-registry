@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a blacklisted version at the start of create",
+  "summary": "`create` now reverts `DelegatorFactory__VersionBlacklisted` when `blacklisted[type_]` is set, as Suzaku shipped in commit 292d5b7. A blacklisted implementation is never cloned, registered, or initialized, so the treasury never pays that entity.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/commit/292d5b71ac3a377351d66f239405c4d38af53830",
+    "note": "Cyfrin recommended adding a blacklist check in create (the sample used the misspelled error DelagatorFactory__TypeBlacklisted). Suzaku shipped DelegatorFactory__VersionBlacklisted in commit 292d5b7; the patch applies that check and error to this PoC's DelegatorFactory. DelegatorFactoryFixed in the same file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "patched": "patch/src/test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol"
+    }
+  ],
+  "test": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DelegatorFactory__VersionBlacklisted",
+    "label": "Reverts with DelegatorFactory__VersionBlacklisted: no entity is created and the treasury keeps 1000 SZK"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+    "line": 168,
+    "title": "Fix: create rejects the blacklisted version",
+    "text": "create reads blacklisted[0], which the owner set earlier in this run. The flag is true, so the call reverts DelegatorFactory__VersionBlacklisted before cloneDeterministic. No clone is deployed, nothing is registered as an entity, and initialize never runs, so the treasury is not asked to release 1000 SZK."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 210,
+      "title": "Same attack: fund the treasury with 1000 SZK",
+      "text": "run() starts exactly as before. N = 1000 SZK is minted into the treasury, which still pays any address the factory has registered as an entity."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 211,
+      "title": "Whitelist version 0",
+      "text": "The implementation matches IEntity and its TYPE is 0, so it becomes the only whitelisted version, as in the original run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 104,
+      "title": "Version 0 is stored",
+      "text": "The implementation is pushed into the version list. Blacklisting it afterwards is supposed to make create reject it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 212,
+      "title": "The owner blacklists version 0",
+      "text": "blacklist(0) is called after the whitelist. The patched factory will now honor that flag."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 109,
+      "title": "The blacklist call is accepted",
+      "text": "The version exists and was not already blacklisted, so the flag is stored. create now reads it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 214,
+      "title": "create is called on the blacklisted version",
+      "text": "The operator calls create(0, payload) with the same treasury, operator, and 1000 SZK arguments as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61232-in-delegatorfactory-new-entity-can-be-created-for-a-blacklis.sol",
+      "line": 168,
+      "title": "Fix: create reverts VersionBlacklisted",
+      "text": "blacklisted[0] is true, so create reverts DelegatorFactory__VersionBlacklisted. The clone is never deployed, the treasury is not drained, and the whole run is rolled back."
+    }
+  ]
+}

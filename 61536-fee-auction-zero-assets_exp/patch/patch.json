@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a fee-auction buy that would transfer zero assets",
+  "summary": "`buy` now requires the basket balance to be greater than zero before charging `auctionPrice`. After the first purchase empties the 100-unit basket, the second `buy` reverts with `zero assets`, so the losing caller is not charged and `auctionPrice` does not double again.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-caplabs-coveredagentprotocol-securityreview.pdf",
+    "note": "Trail of Bits TOB-CAP-13 recommended a short-term check that the sum of asset balances is greater than zero before accepting payment. CAP Labs instead shipped PR #92 (commit 2008ba0): buy gained a buyer-supplied _maxPrice (the finding's recorded resolution) and _minAmounts (TOB-CAP-1). This reduced buy() takes no arguments, so those parameters cannot be added without changing the selector the exploit calls. In this sequential PoC the second buy() also observes the already-doubled price, so a maxPrice equal to the current price would still succeed. The patch applies the report's zero-output check to the reduced basket."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61536-fee-auction-zero-assets.sol",
+      "patched": "patch/src/test/61536-fee-auction-zero-assets.sol"
+    }
+  ],
+  "test": "test/61536-fee-auction-zero-assets_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero assets",
+    "label": "Reverts with zero assets: the second buy is rejected, run() rolls back, and the auction still holds 100 with totalPaid 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61536-fee-auction-zero-assets.sol",
+    "line": 34,
+    "occurrence": 1,
+    "title": "Fix: the second buy reverts on an empty basket",
+    "text": "The first buy transferred 100 and left assetBalance at 0. The second buy() reads that empty basket, then require(balances[0] > 0) reverts with zero assets before totalPaid or auctionPrice is updated. FeeAuction has no separate source view, so the fix is marked on this call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61536-fee-auction-zero-assets.sol",
+      "line": 32,
+      "title": "run() starts the same two buys",
+      "text": "The exploit enters run() exactly as in the vulnerable recording. The auction still holds 100 and auctionPrice is 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61536-fee-auction-zero-assets.sol",
+      "line": 33,
+      "title": "First buyer takes the 100-unit basket",
+      "text": "The first buy() sees assetBalance 100, the new check passes, totalPaid becomes 1, the basket is emptied, and auctionPrice doubles to 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61536-fee-auction-zero-assets.sol",
+      "line": 34,
+      "title": "Fix: the second buy reverts",
+      "text": "The same second buy() as in the vulnerable run. assetBalance is already 0, so buy reverts with zero assets. Because both buys sit inside run(), the whole call rolls back to 100 assets, price 1, and totalPaid 0."
+    }
+  ]
+}

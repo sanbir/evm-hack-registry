@@ -98,6 +98,77 @@ Every mint and every redeem at a non-zero fee rate drops protocol revenue. In th
 
 Keep a treasury address. On mint, mint the fee to it. On redeem, transfer the fee to it and burn only the net the user is redeeming. That is what the control does.
 
+## Fix
+
+**Credit mint and redeem fees to the token treasury.** `custodianMint` mints the fee to `treasury`, and `redeem` transfers the fee there before burning only the net. `treasury` is one new address at the end of storage, set to the token in the constructor. `custodianMint` and `redeem` keep the same arguments. `BeraBitcoinFixed` is unchanged.
+
+```diff
+     uint256 public lastNet;
++    address public treasury;
+
+     event CustodianMinted(address indexed to, uint256 value);
+     event Redeemed(address indexed from, uint256 burned, uint256 value, string recipient);
+
++    constructor() {
++        treasury = address(this);
++    }
+
+     function custodianMint(address to, uint256 value) public {
++        uint256 fee;
+         if (mintFeeRate > 0) {
+-            // @> VULN: mint fee is removed from the minted amount and never forwarded to a treasury
+-            value -= (value * mintFeeRate) / BASE_RATE;
++            fee = (value * mintFeeRate) / BASE_RATE;
++            value -= fee;
+         }
+         lastMinted = value;
+         _mint(to, value);
++        if (fee != 0) _mint(treasury, fee);
+         emit CustodianMinted(to, value);
+     }
+
+     function redeem(uint256 value, string memory recipient) public {
+         uint256 burned = value;
+-        // @> VULN: the full redeem amount, fee included, is burned and nothing is forwarded to a treasury
+-        _burn(msg.sender, burned);
++        uint256 fee;
+         if (redeemFeeRate > 0) {
+-            value -= (burned * redeemFeeRate) / BASE_RATE;
++            fee = (burned * redeemFeeRate) / BASE_RATE;
++            value -= fee;
+         }
++        if (fee != 0) _transfer(msg.sender, treasury, fee);
++        _burn(msg.sender, burned - fee);
+         lastBurned = burned;
+         lastNet = value;
+         emit Redeemed(msg.sender, burned, value, recipient);
+     }
+
++    function _transfer(address from, address to, uint256 amount) internal {
++        balanceOf[from] -= amount;
++        balanceOf[to] += amount;
++    }
+```
+
+**Why it stops the exploit.** The same `run()` redeems 1,000 beraBTC and then mints 1,000. The redeem fee of 100 is transferred to the token and 900 is burned. The mint fee of 100 is minted to the token after the user receives 900. `balanceOf(token)` is 200 beraBTC, so `assertHarm`'s `contractBalance == 0` check reverts with `fee sitting in token contract` and the call rolls back. Replaying those calls without that check leaves the token holding 200 beraBTC, the user holding 900, and total supply at 1,100.
+
+**Provenance.** Shieldify C-01 recommends a treasury address that receives the mint and redeem fees ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Terplayer-BeraBTC-Security-Review.md)). The report marks the finding fixed at `4e6ba26757bed822416a51de3feba96ad469c158`; that repository is not public. This patch uses the accounting already in `BeraBitcoinFixed`: mint the fee, transfer the redeem fee, and burn only the net. `Exploit` still deploys `new BeraBitcoin()` with no address argument, so `treasury` is the token.
+
+**Verified with Foundry.** Patched source: [patch/src/test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol](patch/src/test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury.sol). Tests: [test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury_patch.sol](test/55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury_patch.sol).
+
+```bash
+cd 55099-c-01-protocol-loses-mintredeem-fees-due-to-missing-treasury_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fees_burned_and_treasury_stays_zero` (control, original code) | PASS: redeem fee burned 100e18, mint fee never minted 100e18, treasury balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fee sitting in token contract`; the same calls then leave 200e18 on the token and 900e18 with the user, total supply 1100e18 |
+| `test_patched_mintAndRedeemKeepTheFee` (functionality) | PASS: redeem keeps 100e18 and burns the 900e18 net; mint pays 900e18 to the caller and the second 100e18 to the token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the redeem transfer that moves the 100 beraBTC fee onto the token.
+
 ## How to reproduce
 
 ```bash

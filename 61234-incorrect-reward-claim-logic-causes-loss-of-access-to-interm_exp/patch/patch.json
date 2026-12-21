@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop the claim cursor at the last distributed epoch",
+  "summary": "`claimOperatorFee` now breaks on the first epoch that has not been distributed and stores `newLast` instead of `currentEpoch - 1`. An epoch distributed after a claim stays ahead of the cursor and can still be paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/commit/6a0cbb1faa796e8925decad1ce9860eb20f184e7",
+    "note": "Cyfrin recommended updating lastEpochClaimedOperator only to the maximum epoch the user successfully claimed. Suzaku shipped commit 6a0cbb1: break the claim loop when epochStatus.distributionComplete is false, advance newLast through every completed epoch, and store newLast. This PoC has no epochStatus; distributeRewards writes epochRewards when an epoch is distributed, so the patch breaks on epochRewards[epoch] == 0 and stores newLast. The zero-reward pointer advance and NoRewardsToClaimEpoch rename from the same commit are omitted; they are not needed to keep intermediate epochs claimable. RewardsFixed in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "patched": "patch/src/test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol"
+    }
+  ],
+  "test": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cursor jumped to current-1",
+    "label": "Reverts because the first claim leaves the cursor at 1, not 4; epoch-2 rewards stay claimable"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+    "line": 79,
+    "occurrence": 2,
+    "title": "Fix: the claim loop stops at undistributed epoch 2",
+    "text": "At epoch 5 the loop pays epoch 1, then epoch 2 still has epochRewards 0. The patched loop breaks instead of scanning past that hole, so newLast stays 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 151,
+      "title": "Same setup: fund epoch 1 and epoch 2",
+      "text": "run() starts as before. The rewards contract is funded with 100 RWD for epoch 1 and 1000 RWD for epoch 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 153,
+      "title": "Distribute epoch 1 only",
+      "text": "Epoch 1 is given a 100 percent operator share of 100 RWD. Epoch 2 is still undistributed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 155,
+      "title": "Operator claims at epoch 5",
+      "text": "The claim loop still starts at epoch 1 and pays the 100 RWD that has already been distributed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 84,
+      "title": "newLast records epoch 1",
+      "text": "After paying epoch 1, newLast is set to 1. The later store writes that value instead of currentEpoch - 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 79,
+      "occurrence": 2,
+      "title": "Fix: loop breaks on undistributed epoch 2",
+      "text": "epochRewards[2] is still 0, so the patched loop breaks. Epochs 3 and 4 are not scanned, and newLast stays 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 156,
+      "title": "The cursor reads back as 1",
+      "text": "cursorAfterFirstClaim is lastEpochClaimedOperator, which is 1. The operator was paid 100 RWD and the cursor did not jump to 4."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol",
+      "line": 157,
+      "title": "The PoC assertion reverts",
+      "text": "require(cursorAfterFirstClaim == 4) reverts with \"cursor jumped to current-1\". Epoch 2 is still ahead of the cursor and remains claimable."
+    }
+  ]
+}

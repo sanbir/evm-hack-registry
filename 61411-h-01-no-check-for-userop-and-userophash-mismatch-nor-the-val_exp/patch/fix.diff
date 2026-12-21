@@ -1,0 +1,32 @@
+--- a/test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol
++++ b/test/61411-h-01-no-check-for-userop-and-userophash-mismatch-nor-the-val.sol
+@@ -41,6 +41,8 @@
+     mapping(address => address) public sessionOwner; // sessionKey => modular account
+     mapping(address => uint256) public lockedTokens; // modular account => locked amount
+ 
++    error CredibleAccountModule_InvalidCaller();
++
+     event SessionClaimed(address sessionKey, address by);
+ 
+     function enableSessionKey(address sessionKey, address account, uint256 locked) external {
+@@ -71,6 +73,10 @@
+         external
+         returns (uint256)
+     {
++        // Etherspot shipped: reject a caller that is not the account named in userOp.
++        if (msg.sender != userOp.sender) {
++            revert CredibleAccountModule_InvalidCaller();
++        }
+         if (userOp.signature.length < 65) return VALIDATION_FAILED;
+         bytes memory sig = _digestSignature(userOp.signature);
+         // >> address sessionKeySigner = ECDSA.recover(ECDSA.toEthSignedMessageHash(userOpHash), sig);
+@@ -79,9 +85,6 @@
+         if (!validateSessionKeyParams(sessionKeySigner, userOp)) {
+             return VALIDATION_FAILED;
+         }
+-        // Missing: require(userOp.sender == msg.sender) and userOpHash == hash(userOp)
+-        // FIX: require(userOp.sender == msg.sender, "sender");
+-        //      require(userOpHash == getUserOpHash(userOp), "hash mismatch");
+ 
+         // Claim session (releases / consumes the session key path)
+         sessionClaimed[sessionKeySigner] = true; // @> VULN: claims session without binding msg.sender to userOp.sender / hash

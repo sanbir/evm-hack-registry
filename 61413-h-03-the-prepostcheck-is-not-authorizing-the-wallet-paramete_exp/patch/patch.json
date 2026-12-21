@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require preCheck's decoded wallet to be the caller",
+  "summary": "`preCheck` now reverts with `WalletMismatch` unless the `sender` decoded from `msgData` is `msg.sender`. Wallet B can no longer name wallet A and pull A's 1000 GLUE.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md",
+    "note": "Shieldify H-03 recommended checking that the sender in preCheck and postCheck is msg.sender. Etherspot marked the finding Fixed. In commit bbbbf94 they instead restricted preCheck to the HookMultiPlexer (`msg.sender != address(hookMultiPlexer)` reverts InvalidCaller) and required the named sender to have the hook initialized. That multiplexer gate is a caller allowlist and does not fit this reduction: the wallet calls preCheck directly, and the synthetic transfer pays msg.sender. The patch applies the audit recommendation (and this PoC's existing CredibleAccountModuleFixed control): revert WalletMismatch unless msg.sender == sender. postCheck is not in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "patched": "patch/src/test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol"
+    }
+  ],
+  "test": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WalletMismatch",
+    "label": "Reverts with WalletMismatch: wallet A keeps 1000 GLUE and wallet B receives 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+    "line": 64,
+    "title": "Fix: a mismatched wallet reverts",
+    "text": "preCheck now requires the decoded sender to equal msg.sender. Wallet B calls with wallet A in the payload, so the check reverts with WalletMismatch before transferFrom and before locked[A] is increased."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "line": 102,
+      "title": "Same attack: wallet A is funded with 1000 GLUE",
+      "text": "run() starts as before. Wallet A is minted 1000 GLUE. Wallet B, the caller, still holds none."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "line": 104,
+      "title": "Wallet B still encodes wallet A as the sender",
+      "text": "The payload is abi.encode(wallet A, 1000). B will pass it to preCheck while calling as itself."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "line": 103,
+      "title": "Wallet A still approves the module",
+      "text": "A grants the module an allowance of 1000 GLUE, the same approval the vulnerable run used."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "line": 105,
+      "title": "Wallet B still calls preCheck",
+      "text": "msg.sender is B. The payload still names wallet A."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61413-h-03-the-prepostcheck-is-not-authorizing-the-wallet-paramete.sol",
+      "line": 64,
+      "title": "Fix: the mismatched wallet reverts",
+      "text": "The decoded sender is wallet A and msg.sender is wallet B, so preCheck reverts with WalletMismatch. transferFrom never runs, A is not charged, and B receives 0 GLUE."
+    }
+  ]
+}

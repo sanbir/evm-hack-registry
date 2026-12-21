@@ -1,0 +1,11 @@
+--- a/test/55208-c-01-incorrect-parenthesis-usage-results-in-a-completely-wro.sol
++++ b/test/55208-c-01-incorrect-parenthesis-usage-results-in-a-completely-wro.sol
+@@ -38,7 +38,7 @@
+             return ((x << 128) / y) << 64;
+         }
+         // @> VULN: parentheses shift x by (128 / y) instead of (x << 128) / y
+-        xyX192 = (x << (128 / y)) << 64;
++        xyX192 = ((x << 128) / y) << 64;
+     }
+ 
+     function payQuote(uint256 x, uint256 y) external returns (uint256 paid) {

@@ -1,0 +1,11 @@
+--- a/test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol
++++ b/test/56419-user-can-claim-rewards-before-the-start-zokyo-none-cwbc-mark.sol
+@@ -42,7 +42,7 @@
+     function claimReward(uint256 tokenId) external {
+         require(ownerOf[tokenId] == msg.sender, "holder");
+         holdersChecked += 1;
+-        // rewardGenerationStartTime == 0 is not rejected.
++        require(rewardGenerationStartTime != 0, "not started");
+         require(block.timestamp >= rewardGenerationStartTime, "before start");
+         passedStartGate += 1;
+         uint256 daysHeld = (block.timestamp - acquiredAt[tokenId]) / 1 days;

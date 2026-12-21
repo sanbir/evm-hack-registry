@@ -1,0 +1,81 @@
+--- a/test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol
++++ b/test/55104-h-1-usdc-rewards-will-not-be-distributed-if-updaterewardsst.sol
+@@ -30,6 +30,7 @@
+ import { ReentrancyGuardUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+ import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
++import { IERC20Metadata } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+ import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+ 
+ /**
+@@ -41,6 +42,7 @@
+ 	using SafeERC20 for IERC20;
+ 
+ 	uint256 public constant DEFAULT_REWARDS_DURATION = 1 weeks;
++	uint256 public constant STANDARD_DECIMALS = 18;
+ 
+ 	bytes32 public constant REWARD_MANAGER_ROLE = keccak256("REWARD_MANAGER_ROLE");
+ 	bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+@@ -53,6 +55,8 @@
+ 	error ArraysMismatched();
+ 	error OngoingRewardPeriodForToken(address token, uint256 pendingRewards);
+ 	error TokenWhitelistStatusUnchanged(address token, bool currentStatus);
++	error InvalidTokenDecimals(address token, uint8 decimals);
++	error FailedToReadDecimals(address token);
+ 
+ 	event RewardNotified(address[] rewardsTokens, uint256[] rewards);
+ 	event Deposit(address indexed sender, uint256 amount, address indexed receiver);
+@@ -82,6 +86,7 @@
+ 	mapping(address => mapping(address => uint256)) public rewards;
+ 
+ 	mapping(address => uint256) public pendingRewards;
++	mapping(address => uint8) public tokenDecimals;
+ 
+ 	function initialize(address admin, address _stakingToken) external initializer {
+ 		__AccessControlEnumerable_init();
+@@ -104,15 +109,22 @@
+ 
+ 	function lastTimeRewardApplicable(address _rewardsToken) public view returns (uint256) {
+ 		return block.timestamp < rewardState[_rewardsToken].periodFinish ? block.timestamp : rewardState[_rewardsToken].periodFinish;
++	}
++
++	function getScalingFactor(address token) public view returns (uint256) {
++		uint8 decimals = tokenDecimals[token];
++		if (decimals == 0 || decimals >= STANDARD_DECIMALS) return 1;
++		return 10 ** (STANDARD_DECIMALS - decimals);
+ 	}
+ 
+ 	function rewardPerToken(address _rewardsToken) public view returns (uint256) {
+ 		if (totalSupply == 0) {
+ 			return rewardState[_rewardsToken].perTokenStored;
+ 		}
++		uint256 scalingFactor = getScalingFactor(_rewardsToken);
+ 		return
+ 			rewardState[_rewardsToken].perTokenStored +
+-			(((lastTimeRewardApplicable(_rewardsToken) - rewardState[_rewardsToken].lastUpdated) * rewardState[_rewardsToken].rate * 1e18) /
++			(((lastTimeRewardApplicable(_rewardsToken) - rewardState[_rewardsToken].lastUpdated) * rewardState[_rewardsToken].rate * 1e18 * scalingFactor) /
+ 				totalSupply);
+ 	}
+ 
+@@ -198,6 +210,12 @@
+ 		} else {
+ 			rewardTokens.push(token);
+ 			rewardState[token].duration = DEFAULT_REWARDS_DURATION;
++			try IERC20Metadata(token).decimals() returns (uint8 decimals) {
++				if (decimals == 0) revert InvalidTokenDecimals(token, decimals);
++				tokenDecimals[token] = decimals;
++			} catch {
++				revert FailedToReadDecimals(token);
++			}
+ 		}
+ 
+ 		emit UpdateWhitelist(token, status);
+@@ -237,6 +255,8 @@
+ 			address token = rewardTokens[i];
+ 			uint256 reward = rewards[user][token];
+ 			if (reward > 0) {
++				uint256 scalingFactor = getScalingFactor(token);
++				if (scalingFactor > 1) reward = reward / scalingFactor;
+ 				rewards[user][token] = 0;
+ 				pendingRewards[token] -= reward;
+ 				IERC20(token).safeTransfer(user, reward);

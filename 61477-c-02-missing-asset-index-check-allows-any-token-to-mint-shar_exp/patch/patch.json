@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require index 0 deposits to be the registered USDC token",
+  "summary": "`deposit` still looks up `assetIndexes[asset]`, but when that index is `USDC_SPOT_INDEX` the asset must be `usdc`. An unregistered ERC20 no longer mints USDC-priced shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/6e0b7ac9ed24e050a1af1adb148452fbf90ce27c",
+    "note": "Pashov C-02 recommended disallowing assetIndex_ == 0 unless the asset is USDC. Blueberry shipped commit 6e0b7ac (\"Add USDC specific logic to avoid various index issues\"): after the support check, deposit requires assetDetails[assetIndex_].evmContract == asset, which reverts INVALID_EVM_ADDRESS for an unregistered token whose mapping default is index 0. The Pashov fixes-review commit is d299166b968039bec4978fdd8a4c782d113dae9b. This reduced router has no assetDetails mapping; USDC is the immutable registered at index 0, so the same bind is require(assetIndex_ != USDC_SPOT_INDEX || asset == address(usdc)). Layout and the deposit interface are unchanged. The commit's usdcSupported flag and redeem-rate changes address other index issues and are not needed for this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+      "patched": "patch/src/test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol"
+    }
+  ],
+  "test": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_EVM_ADDRESS",
+    "label": "Reverts with INVALID_EVM_ADDRESS: junk deposit mints no shares, the router keeps Alice's 100e8 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+    "line": 112,
+    "occurrence": 2,
+    "title": "Fix: index 0 is accepted only for USDC",
+    "text": "Bob's junk token still reads assetIndexes[junk] == 0, so _isAssetSupported passes. The new require then checks that index 0 belongs to usdc. junk != usdc, so deposit reverts with INVALID_EVM_ADDRESS before any junk is pulled or shares are minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+      "line": 162,
+      "title": "Alice still deposits 100 real USDC",
+      "text": "run() starts as before. USDC is registered at index 0, so the new bind passes and Alice receives 100e18 shares. TVL is 100e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+      "line": 171,
+      "title": "Bob still tries to deposit 100 worthless junk tokens",
+      "text": "The attack path is unchanged: junk is minted, approved, and deposit(junk, 100e8) is called."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+      "line": 110,
+      "occurrence": 3,
+      "title": "The support check still treats index 0 as USDC",
+      "text": "assetIndexes[junk] is still the mapping default 0, and _isAssetSupported(0) still returns true. The old check alone would have accepted the junk token."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61477-c-02-missing-asset-index-check-allows-any-token-to-mint-shar.sol",
+      "line": 112,
+      "occurrence": 2,
+      "title": "Fix: the index-0 bind rejects the junk token",
+      "text": "require(assetIndex_ != 0 || asset == usdc) fails because junk is not USDC. deposit reverts with INVALID_EVM_ADDRESS, run() rolls back, and no shares are minted against Alice's 100e8 USDC."
+    }
+  ]
+}

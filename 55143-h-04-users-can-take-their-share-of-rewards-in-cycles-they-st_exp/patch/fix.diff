@@ -1,0 +1,45 @@
+--- a/test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol
++++ b/test/55143-h-04-users-can-take-their-share-of-rewards-in-cycles-they-st.sol
+@@ -39,6 +39,8 @@
+     mapping(address => mapping(uint256 => ClaimableReward)) public _userRewardPoolClaimableReward;
+     mapping(uint256 => mapping(uint256 => uint256)) public _rewardPoolShares;
+     mapping(uint256 => mapping(uint256 => uint256)) public _rewardPoolRewards;
++    // Share of the open cycle frozen at unstake. Appended; earlier slots stay put.
++    mapping(address => uint256) internal frozenCycleReward;
+ 
+     constructor(RewardToken token_) {
+         rewardsToken = token_;
+@@ -64,7 +66,13 @@
+     function closeCycle(address user, uint256 cycleId) external {
+         require(msg.sender == address(this), "vault");
+         ClaimableReward storage r = _userRewardPoolClaimableReward[user][POOL];
+-        // @> VULN: cycleEnd is the in-progress cycle, so rewards funded after this unstake stay inside the claim window.
++        uint256 poolShares = _rewardPoolShares[POOL][cycleId];
++        uint256 reward = _rewardPoolRewards[POOL][cycleId];
++        // FIX: freeze this user's share of the open cycle and take it out of the pool.
++        uint256 owed = reward * r.shares / poolShares;
++        frozenCycleReward[user] = owed;
++        _rewardPoolRewards[POOL][cycleId] = reward - owed;
++        _rewardPoolShares[POOL][cycleId] = poolShares - r.shares;
+         r.cycleEnd = cycleId;
+         require(r.cycleEnd == cycleId, "cycle not closed");
+     }
+@@ -92,7 +100,8 @@
+         require(r.cycleEnd != 0, "still staked");
+         require(currentCycleId > r.cycleEnd, "cycle open");
+         uint256 c = r.cycleStart;
+-        while (c <= r.cycleEnd) {
++        // Completed cycles only. The closing cycle was frozen in closeCycle.
++        while (c < r.cycleEnd) {
+             uint256 reward = _rewardPoolRewards[POOL][c];
+             uint256 shares = _rewardPoolShares[POOL][c];
+             uint256 slice = reward * r.shares / shares;
+@@ -100,6 +109,8 @@
+             _rewardPoolRewards[POOL][c] = reward - slice;
+             c += 1;
+         }
++        paid += frozenCycleReward[msg.sender];
++        frozenCycleReward[msg.sender] = 0;
+         rewardsToken.transfer(msg.sender, paid);
+     }
+ }

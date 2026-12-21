@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the iUSD transfer lock on mint",
+  "summary": "`restrictActionUntil` no longer stores `restrictedUntil`, and `_update` no longer reverts when that timestamp is in the future. A 1 wei mint to the victim does not freeze their redeem; this run reverts on its check that the lock equals `block.timestamp + 1`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/InfiniFi-Spearbit-Security-Review-March-2025.pdf",
+    "note": "Spearbit finding 5.1.1 records InfiniFi's fix as commit e893df4: ActionRestriction removed from iUSD and siUSD, and Spearbit verified it. That commit is not in the public InfiniFi-Labs/infinifi-protocol history. Current ReceiptToken (https://github.com/InfiniFi-Labs/infinifi-protocol/blob/master/src/tokens/ReceiptToken.sol) has no restriction and no restrictActionUntil; MintController.mint and InfiniFiGatewayV1.mint still accept an arbitrary recipient and do not call a lock setter. The audit recommendation (mint only to msg.sender, raise minMintAmount, or whitelist) is not what shipped. This model inlines the setter and the _update check; the patch stops the store and drops the transfer check. The gateway still calls restrictActionUntil so the same mint compiles; the call no longer writes the lock."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55049-griefing-vector-via-arbitrary-minting-of-iusd-tokens-spearbi.sol",
+      "patched": "patch/src/test/55049-griefing-vector-via-arbitrary-minting-of-iusd-tokens-spearbi.sol"
+    }
+  ],
+  "test": "test/55049-griefing-vector-via-arbitrary-minting-of-iusd-tokens-spearbi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock",
+    "label": "Reverts with lock: restrictedUntil stays 0, so the redeem pays the 1000 USDC and the run's lock check fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 77,
+    "title": "Fix: the lock is not stored",
+    "text": "restrictActionUntil still checks the minter, then returns without writing restrictedUntil. The victim's lock stays 0. The later transfer of their iUSD is not blocked, and run() reverts on require(restrictedUntil == block.timestamp + 1)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Victim deposits 1000 USDC and receives 1000 iUSD",
+      "text": "The position is seeded the same way. The victim approves the gateway to pull iUSD on redeem."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Attacker mints 1 wei of iUSD to the victim",
+      "text": "mint(victim, 1) pulls 1 wei of USDC and credits 1 wei of iUSD. The iUSD is backed. The recipient is still chosen by the caller."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 77,
+      "title": "Fix: the lock is not stored",
+      "text": "The gateway still calls restrictActionUntil. The function returns without writing restrictedUntil, so the victim's lock stays 0 instead of block.timestamp + 1."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 104,
+      "title": "The victim's redeem transfers the iUSD",
+      "text": "_update debits the victim and credits the gateway. There is no restriction check, and there is no lock to fail. The gateway then sends 1000e18 USDC to the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Victim USDC balance is 1000e18",
+      "text": "The redeem paid the position. The gateway still holds the attacker's 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "The run reverts on the lock check",
+      "text": "require(restrictedUntil == block.timestamp + 1) fails with lock. The whole run rolls back, including the redeem."
+    }
+  ]
+}

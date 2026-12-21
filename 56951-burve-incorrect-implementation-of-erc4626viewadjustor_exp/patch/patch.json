@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Swap toNominal and toReal back to the ERC4626 conversion directions",
+  "summary": "`toNominal` now returns `convertToAssets` and `toReal` returns `convertToShares`, matching Burve commit c14995d. A 100e18 nominal single-token deposit then pulls the fair 90909090909090909090 shares instead of the inflated 110e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/c14995d806cdabc20bfedb094d585ed7b8668c8c",
+    "note": "Sherlock judging issue 113 recommended reversing toNominal/toReal; the protocol shipped that swap in commit c14995d (uint256 and int256 overloads). This PoC only reproduces the uint256 overloads, so the patch applies the same two-line swap there."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "patched": "patch/src/test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol"
+    }
+  ],
+  "test": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "toReal did not return the inflated convertToAssets amount",
+    "label": "Reverts on the PoC's inflated-amount check: the user is charged 90909090909090909090 shares, not 110e18"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+    "line": 140,
+    "title": "Fix: toReal converts nominal assets into shares",
+    "text": "toReal now returns vault.convertToShares(nominal). For a 1.1x peg that is 100e18 * 10 / 11 = 90909090909090909090 shares, so addValueSingle pulls the fair amount instead of convertToAssets(100e18) = 110e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 190,
+      "title": "Same attack: run() starts",
+      "text": "Exploit.run() starts exactly as before: the user is funded with LST shares and the pool is approved."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 198,
+      "title": "addValueSingle still sizes the deposit via toReal",
+      "text": "The same 100e18 nominal deposit goes through pool.addValueSingle, which asks the adjustor for the real share amount."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 138,
+      "title": "toReal sizes the deposit",
+      "text": "The pool calls toReal to convert the 100e18 nominal value into the real share amount to pull from the user."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 139,
+      "title": "Resolve the ERC4626 LST vault",
+      "text": "toReal still resolves the ERC4626 LST vault for the token so it can query the peg between shares and assets."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 140,
+      "title": "Fix: toReal returns convertToShares",
+      "text": "toReal returns convertToShares(100e18) = 90909090909090909090 instead of 110e18, so the pool pulls the fair share amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56951-burve-incorrect-implementation-of-erc4626viewadjustor.sol",
+      "line": 209,
+      "title": "The inflated-amount check reverts",
+      "text": "The PoC requires userPaid == 110e18. That check fails, run() reverts, and the 19090909090909090910-share overpayment is never credited."
+    }
+  ]
+}

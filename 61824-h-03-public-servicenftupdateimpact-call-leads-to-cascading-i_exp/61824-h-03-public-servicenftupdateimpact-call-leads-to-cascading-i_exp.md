@@ -67,6 +67,54 @@ flowchart TD
 
 Make impact mutation internal or restrict it to the protocol component that owns the accounting transition. If a governance migration is needed, use a bounded, explicitly authorized batch operation and snapshot the weight used for each settled record.
 
+## Fix
+
+**Make `ServiceNft.updateImpact` internal.** The function keeps the same body and storage layout; only its visibility changes from `public` to `internal`, which is the mitigation Code4rena recommended. After the change, an outside `updateImpact(uint256,uint256)` call matches no function and reverts. The reduced model's `setDatasetImpactWeight`, `configure`, `getImpact` and `claimDataset` stay as they were. This is the recommended fix; Virtuals marked H-03 informative, and the current protocol `ServiceNft` still declares `updateImpact` as `public`.
+
+```diff
+-    function updateImpact(uint256 virtualId, uint256 proposalId) public {
++    function updateImpact(uint256 virtualId, uint256 proposalId) internal {
+         virtualId;
+         uint256 datasetId = datasetOf[proposalId]; uint256 rawImpact = raw[proposalId];
+         if (datasetId > 0) {
+-            _impacts[datasetId] = (rawImpact * datasetImpactWeight) / 10000; // @> VULN: any caller can rewrite reward-bearing impact after governance changes the weight
++            _impacts[datasetId] = (rawImpact * datasetImpactWeight) / 10000; // FIX: impact is rewritten only from this contract's own mint/governance flow
+             _impacts[proposalId] = rawImpact - _impacts[datasetId];
+-            // FIX: make updateImpact internal or restrict it to the governance mint flow.
++            // FIX: make updateImpact internal so an outside caller cannot recompute a recorded impact.
+         }
+     }
+```
+
+The patched copy of the PoC's `Exploit` and `PublicCaller` still send the same `updateImpact(uint256,uint256)` calldata. They go through a one-function interface, because the patched contract no longer declares that function as public:
+
+```diff
+-contract PublicCaller { function recompute(ServiceNft service, uint256 proposalId) external { service.updateImpact(1, proposalId); } }
++contract PublicCaller { function recompute(ServiceNft service, uint256 proposalId) external { IServiceNftV1(address(service)).updateImpact(1, proposalId); } }
+...
+-        service.setDatasetImpactWeight(2000); service.configure(101, 9, 100, address(this)); service.updateImpact(1, 101);
++        service.setDatasetImpactWeight(2000); service.configure(101, 9, 100, address(this)); IServiceNftV1(address(service)).updateImpact(1, 101);
+```
+
+**Why it stops the exploit.** The original run records a dataset impact of 20, changes `datasetImpactWeight` from 2000 to 9000, lets `PublicCaller` recompute, and claims 90 reward units. With the fix, `run()` still sets the weight and configures the dataset, then the first `updateImpact(1, 101)` call reverts with empty data. `run()` reverts with it. Dataset impact stays 0, the rewrite to 90 never happens, and the reward token balance of the exploit stays 0.
+
+**Provenance.** Code4rena recommended changing `updateImpact` from `public` to `internal` ([Virtuals report, H-03](https://code4rena.com/reports/2025-04-virtuals-protocol)). Virtuals marked the finding informative and did not ship that change; `protocol-contracts` `ServiceNft.updateImpact` is still `public`. An admin check would not close this PoC's model: `Exploit` deploys `ServiceNft`, so it becomes `admin`. The patch applies the recommended visibility change. The reduced model has no `mint` wrapper, so the honest path is a derived contract that calls the internal function.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol](patch/src/test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol); [test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i_patch.sol](test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_publicUpdateRewritesImpactAndRewards` (control, original code) | PASS: baseline impact 20, rewritten impact 90, 90 reward units minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; impacts stay 0; reward balance stays 0 |
+| `test_patched_untrustedCallerCannotUpdateImpact` | PASS: a direct call to the old selector by an outside account fails; dataset impact stays 20 after the weight change |
+| `test_patched_mintAndClaimStillWork` | PASS: the mint path records 20 / 80, a later weight change leaves 20, and `claimDataset` pays 20 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `ServiceNft`. "Go to the fix" stops on the first `updateImpact` call, which now reverts.
+
 ## How to reproduce
 
 ```bash

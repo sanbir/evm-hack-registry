@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record and pay msg.value instead of whole REEF",
+  "summary": "`run()` now stores `msg.value` and pays that same wei amount to the seller. The `/ 1e18` and `* 1e18` conversion is gone, so a 2.5 REEF entry is no longer truncated to 2 REEF and no fractional remainder is left in the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-06-16-Sqwid.md",
+    "note": "Zokyo recommended removing the division. The post-audit note says the Sqwid team kept the integer conversion for the raffle draw, relied on the official frontend to send whole REEF, and added a @notice; that is not a code fix. This PoC's reduced run() is the enter/end settlement, so the patch records and pays msg.value, matching the write-up remediation and the RaffleFixed control already in the file. Layout and the external interface are unchanged. The PoC harness still asserts the truncated 2 / 2 ether / 0.5 ether values, so the patched run reverts on require(wholeReef == 2)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "patched": "patch/src/test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol"
+    }
+  ],
+  "test": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "whole",
+    "label": "Reverts with whole: 2.5 REEF is recorded in full, so the PoC's check that the entry was truncated to 2 fails and the 0.5 REEF is not left behind"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+    "line": 22,
+    "title": "Fix: the entry records the full msg.value",
+    "text": "wholeReef is now msg.value, 2500000000000000000, instead of 2500000000000000000 / 1e18. The later payout uses that same wei amount, so the 0.5 REEF fraction is not dropped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "line": 20,
+      "title": "The entrant still sends 2.5 REEF",
+      "text": "msg.value is 2500000000000000000. entered records that full amount, as in the original run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "line": 22,
+      "title": "Fix: the value is stored without dividing by 1e18",
+      "text": "wholeReef is 2500000000000000000. The old division kept 2 and discarded the 0.5 REEF fraction."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "line": 23,
+      "title": "The payout is the same wei amount",
+      "text": "payout is wholeReef, 2.5 REEF, not 2 * 1e18. The seller is paid the amount that was sent."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "line": 25,
+      "title": "The seller is paid 2.5 REEF",
+      "text": "The payout call sends 2500000000000000000 to the seller. stuck is 0, so nothing is left for this settlement to lock."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56646-not-the-whole-amount-of-reef-is-transferred-due-to-accuracy.sol",
+      "line": 28,
+      "title": "The truncated-entry check reverts",
+      "text": "run() still requires wholeReef == 2. The recorded value is 2.5 ether, so the call reverts with whole and the payment is rolled back. The marketplace does not keep 0.5 REEF."
+    }
+  ]
+}

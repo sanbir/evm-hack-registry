@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require onUninstall's calldata sender to match the caller",
+  "summary": "`onUninstall` now reverts with `CredibleAccountModule_SenderMismatch` unless the decoded `sender` is `msg.sender`, or the caller is the `HookMultiPlexer`. An outside caller can no longer clear `validatorInitialized` on another wallet, so the owner's later `execute` still moves the 1,000 USDC.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62",
+    "note": "Shieldify C-06 recommended requiring sender == msg.sender. Etherspot shipped that check in the first-round audit-fix commit bbbbf94, with an extra allowance for the HookMultiPlexer because ERC-7579 hook uninstalls are invoked by the multiplexer. The patch applies that shipped onUninstall check and the SenderMismatch error to this PoC's module. Later protocol changes to onUninstall (session-key cleanup, data.length) are unrelated to this finding and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "patched": "patch/src/test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol"
+    }
+  ],
+  "test": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CredibleAccountModule_SenderMismatch",
+    "label": "Reverts with CredibleAccountModule_SenderMismatch: the validator stays installed and the 1,000 USDC is never stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+    "line": 93,
+    "title": "Fix: a mismatched sender reverts",
+    "text": "onUninstall now requires the calldata sender to equal msg.sender, unless the caller is the HookMultiPlexer. The exploit names the victim wallet while calling from itself, so the check reverts with CredibleAccountModule_SenderMismatch before validatorInitialized is cleared."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 269,
+      "title": "Same attack: the wallet is funded with 1,000 USDC",
+      "text": "run() starts as before. 1,000.000000 USDC moves from the exploit to the victim wallet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 270,
+      "title": "The owner installs the validator",
+      "text": "The owner contract calls installValidator. msg.sender of onInstall is the wallet, which is the legitimate path."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 271,
+      "title": "The owner executes while the validator is installed",
+      "text": "execute is called with amount 0. executions becomes 1, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 275,
+      "title": "The attacker calls onUninstall and names the victim wallet",
+      "text": "The payload is abi.encode(MODULE_TYPE_VALIDATOR, wallet). The caller is the exploit, not the wallet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 92,
+      "title": "sender is still loaded from calldata",
+      "text": "The assembly load is unchanged. The new check then compares that word to msg.sender."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61408-c-06-anyone-can-uninstall-the-validator-module-from-any-wall.sol",
+      "line": 93,
+      "title": "Fix: the mismatched sender reverts",
+      "text": "sender is the wallet and msg.sender is the exploit, and the exploit is not the HookMultiPlexer. onUninstall reverts with CredibleAccountModule_SenderMismatch, so validatorInitialized stays true and run() rolls back."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol
++++ b/test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol
+@@ -123,8 +123,8 @@
+         }
+         checkedWallet = msg.sender;
+         checkedUntil = sessionData[_sessionKey][msg.sender].validUntil;
+-        // @> VULN: validUntil is read for msg.sender, not targetWallet, so a disabler's 0 skips the lock
+-        if (sessionData[_sessionKey][msg.sender].validUntil >= block.timestamp && !isSessionClaimed(_sessionKey)) {
++        // FIX: validUntil is read for targetWallet, the session owner, so a live unclaimed lock reverts
++        if (sessionData[_sessionKey][targetWallet].validUntil >= block.timestamp && !isSessionClaimed(_sessionKey)) {
+             revert LockedTokensNotClaimed(_sessionKey);
+         }
+         _removeSessionKey(_sessionKey, targetWallet);

@@ -1,0 +1,13 @@
+--- a/test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol
++++ b/test/61563-precision-loss-can-result-in-funds-becoming-stuck-in-incenti.sol
+@@ -77,8 +77,8 @@
+         require(duration > 0 && amount > 0, "amount");
+         require(totalLiquidity > 0, "liquidity");
+         uint256 rate = amount / duration;
+-        // @> VULN: amount / duration drops the remainder, and nothing ever pays it
+-        // FIX: on the final claim, also transfer amount - rate * duration
++        // FIX: reject deposits whose remainder exceeds 1% of the amount
++        require((amount % duration) * 100 <= amount, "dust");
+         ratePerSec = rate;
+         endTimestamp = nowTs + duration;
+         lastUpdateTime = nowTs;

@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward msg.value from handle() into OracleTrigger.dispatch()",
+  "summary": "`OracleRequestRecipient.handle()` now calls `OracleTrigger.dispatch{value: msg.value}(...)`. The relayer's fee reaches the Mailbox, so a funded callback can dispatch the reply. Storage layout and the external interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/DIA/Multi%20Scope/README.md#3-issue-with-fee-payment-during-interchain-callback",
+    "note": "MixBytes recommended adding `{value: msg.value}` to the `OracleTrigger.dispatch()` call and recorded the finding as fixed in Spectra-interoperability commit 4699c617cfc90508a184d57e12bb2d2ab8c3ddc6 (the GitHub repo currently returns 404, so that commit could not be re-fetched). DIA's published OracleRequestRecipient.handle() uses `dispatch{ value: msg.value }`. The patch applies that one-line change to the inlined audited handle(); the existing FixedOracleRequestRecipient negative control is left as it was. The write-up Remediation cites commit 0c4418c, which could not be verified."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+      "patched": "patch/src/test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol"
+    }
+  ],
+  "test": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected DoS: audited callback should revert",
+    "label": "Reverts with expected DoS: audited callback should revert: the funded callback dispatched the reply, so the run's own DoS assertion fails"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+    "line": 1866,
+    "title": "Fix: handle() forwards msg.value into dispatch()",
+    "text": "handle() now calls OracleTrigger.dispatch{value: msg.value}(_origin, sender, key). The 1e15 wei fee attached to Mailbox.process() is forwarded into the reply dispatch instead of being stranded in the recipient."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+      "line": 2451,
+      "title": "Same run: the relayer delivers a funded request",
+      "text": "run() starts as before. deliver() sends the 1e15 wei protocol fee into Mailbox.process(), which forwards it into OracleRequestRecipient.handle()."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+      "line": 1866,
+      "title": "Fix: the callback forwards the fee",
+      "text": "The patched handle() calls OracleTrigger.dispatch{value: msg.value}. The attached 1e15 wei is passed through instead of being dropped."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+      "line": 2351,
+      "title": "The Mailbox fee check passes",
+      "text": "dispatch() receives the forwarded 1e15 wei. require(msg.value >= protocolFee) holds, so the reply is accepted instead of reverting with Insufficient fee paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55410-issue-with-fee-payment-during-interchain-callback-mixbytes-n.sol",
+      "line": 2452,
+      "title": "The run's DoS assertion fails",
+      "text": "deliver() to the audited recipient succeeded, so the try-success branch reverts with expected DoS: audited callback should revert. The whole run is rolled back."
+    }
+  ]
+}

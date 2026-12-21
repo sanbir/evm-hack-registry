@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a LiquidityPool withdraw in the same block as the deposit",
+  "summary": "`deposit` records `lastDepositBlock[msg.sender]` and `withdraw` requires a later block. A staker who deposits, waits for the launch fee to land, and tries to exit in the same block reverts with `same block`, so the 90 fee stays in the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://hexens.io/audit-reports/rush-trading-token-deployment-liquidity-bootstrapping-jan-2025",
+    "note": "Hexens RUSH1-7 recommends protecting flash-loan staking by not allowing deposit and withdraw in the same block. Rush acknowledged the finding and did not ship a code change: LiquidityPool.sol is unchanged between the audited commit 60504a66 and the report's fix commit 2ba660b1, and main still has no same-block lock. The client relied on RushRouterAlpha signatures. The patch applies the recommendation to this PoC's LiquidityPool: a lastDepositBlock mapping appended after the existing state, recorded in deposit, checked at the start of withdraw. Layout of the original variables is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol",
+      "patched": "patch/src/test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake.sol"
+    }
+  ],
+  "test": "test/56660-rush1-7-rusherc20-launch-fee-bypass-due-to-flash-loan-stake_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same block",
+    "label": "Reverts with same block: the 99-share withdraw never runs, the pool keeps 190, the attacker keeps 0 of the 90 fee"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 93,
+    "title": "Fix: the same-block withdraw reverts",
+    "text": "withdraw() first checks block.number > lastDepositBlock[msg.sender]. The attacker deposited 99 in this same block, so the require fails with same block. The 188.1 withdrawal never happens and the 90 fee stays in the pool."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "The attacker deposits 99",
+      "text": "An honest staker already holds 1, so the attacker has 99 of 100 shares. The patched deposit also records lastDepositBlock for this caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The pool holds 100",
+      "text": "That balance is only the two deposits. The fee has not arrived."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 133,
+      "title": "The reserve fee is 10",
+      "text": "The quoted default split is 10 reserve and 90 pool fee out of 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 138,
+      "title": "90 is transferred into the vault",
+      "text": "The vault still prices shares off its token balance, so this transfer raises the share price. The fee is meant to stay as yield for stakers who remain in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "The attacker tries to withdraw in the same call",
+      "text": "run() still calls pool.withdraw(99) immediately after the launch, the same step that took 188.1 on the original code."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "Fix: the same-block withdraw reverts",
+      "text": "lastDepositBlock is this block, so require(block.number > lastDepositBlock[msg.sender]) reverts with same block. Nothing is withdrawn, the pool keeps 190, and the attacker keeps 0 of the 90 fee."
+    }
+  ]
+}

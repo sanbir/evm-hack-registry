@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make payWithERC20 internal",
+  "summary": "`payWithERC20` is `internal`, the one-line change Crestal shipped. An outside call no longer matches a function, so the same calldata reverts before `transferFrom` and the victim's 1000 USDC stays in place.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/crestalnetwork/crestal-omni-contracts/pull/16",
+    "note": "Sherlock H-1 (judging issue 260) recommends making Payment.payWithERC20 internal. Commit 37ed043 does only that: public becomes internal, and fromAddress stays a parameter for internal gasless callers. The synthetic source comment also said to set fromAddress = msg.sender; that alternative was not shipped, and this patch does not do it. The patched Exploit reaches the old selector through IPaymentV1 because the function is no longer external."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er.sol",
+      "patched": "patch/src/test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er.sol"
+    }
+  ],
+  "test": "test/55092-h-1-anyone-who-is-approving-blueprintv5-contract-to-spend-er_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data on payWithERC20: the victim keeps 1000 USDC"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 93,
+    "title": "Fix: payWithERC20 is no longer an external function",
+    "text": "The exploit sends the same payWithERC20(usdc, 1000, victim, attacker) calldata as before. The patched Payment only has an internal payWithERC20, so nothing matches the selector and the call reverts with empty data. transferFrom never runs. The victim still holds 1000 USDC and the allowance is unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same attack: read the victim's balance",
+      "text": "run() starts as before and reads the victim's 1000 USDC balance to use as the amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The same payWithERC20 calldata goes out",
+      "text": "The call still names USDC, amount 1000, the victim as from, and the attacker as to. It uses the pre-fix selector."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Fix: the call reverts",
+      "text": "payWithERC20 is internal, so Payment has no function for that selector and reverts with empty data. The victim still holds 1000 USDC and the 1000 allowance is untouched."
+    }
+  ]
+}

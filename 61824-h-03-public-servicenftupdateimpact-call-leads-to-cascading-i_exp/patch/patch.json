@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make ServiceNft.updateImpact internal",
+  "summary": "`updateImpact` is `internal`, as Code4rena recommended for Virtuals H-03. Only this contract's own mint/governance flow can persist a reward-bearing impact, so an outside `updateImpact(uint256,uint256)` call hits no function and reverts before any recorded allocation is rewritten.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-virtuals-protocol",
+    "note": "The finding's recommended mitigation is to change `updateImpact` from `public` to `internal`. Virtuals marked H-03 informative; the current Virtual-Protocol/protocol-contracts ServiceNft still declares `updateImpact` public, so there is no shipped protocol fix to adopt. An admin check would not close this PoC's model: Exploit deploys ServiceNft, so it becomes `admin`. Because the patched contract no longer has the external function, the patched Exploit and PublicCaller reach the old selector through IServiceNftV1, so they still send the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol",
+      "patched": "patch/src/test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol"
+    }
+  ],
+  "test": "test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first updateImpact call: impact stays 0 and no 90-unit reward is minted"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 34,
+    "occurrence": 7,
+    "title": "Fix: the public updateImpact entry no longer exists",
+    "text": "run() still sends updateImpact(1, 101) after setting the 20 percent weight, the same selector and arguments as in the vulnerable run. The patched ServiceNft only has an internal updateImpact, so the call reverts with empty data and run() reverts with it. No impact is stored and claimDataset never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same attack: run() is called",
+      "text": "The exploit starts exactly as before. ServiceNft, the reward token and the public caller are already deployed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol",
+      "line": 14,
+      "title": "Governance-style weight is set to 20 percent",
+      "text": "setDatasetImpactWeight(2000) still runs: the admin path is unchanged. The stored weight becomes 2000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61824-h-03-public-servicenftupdateimpact-call-leads-to-cascading-i.sol",
+      "line": 15,
+      "title": "The dataset record is configured",
+      "text": "configure(101, 9, 100, attacker) stores the proposal, dataset id, raw impact and owner, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 34,
+      "occurrence": 7,
+      "title": "Fix: the first updateImpact call reverts",
+      "text": "The same updateImpact(1, 101) calldata goes out, but ServiceNft has no public function for that selector and no fallback. The call reverts with empty data, so the 20 percent impact is never written and the later rewrite to 90 cannot happen."
+    }
+  ]
+}

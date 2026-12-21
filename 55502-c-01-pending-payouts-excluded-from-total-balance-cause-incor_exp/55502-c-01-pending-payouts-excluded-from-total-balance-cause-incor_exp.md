@@ -82,6 +82,38 @@ The staker receives 1100 instead of 900 and the winner's 200 is no longer in the
 
 Track `pendingTotal` per token and subtract it in every balance used for share pricing and for solvency checks: `totalAssets`, stake finalization, and unstake finalization.
 
+## Fix
+
+**Subtract pending payouts from the token balance used as total assets.** `totalAssets` now returns `token.balanceOf(address(this)) - pendingTotal`. Storage layout and the external interface are unchanged. This reduced `Staking` already tracks `pendingTotal`; the change is the subtraction Pashov asked for in every balance used for share pricing.
+
+```diff
+     function totalAssets() public virtual returns (uint256) {
+-        // @> VULN: pending payouts sit in the token balance and are still counted as staker equity.
+-        cachedAssets = token.balanceOf(address(this));
++        // FIX: pending payouts sit in the token balance and must not count as staker equity.
++        cachedAssets = token.balanceOf(address(this)) - pendingTotal;
+         return cachedAssets;
+     }
+```
+
+**Why it stops the exploit.** After the failed 200 payout the pool still holds 1100 and `pendingTotal` is 200. The patched `totalAssets` returns 900, so `withdraw` pays `900 * 1000 / 1000 = 900` and leaves 200 in the contract. The run then hits `require(out == 1100, "withdrew 1100")` and reverts, so the staker's balance stays 0 and the pool keeps 1100.
+
+**Provenance.** Pashov C-01 recommends introducing a total pending-payout tracker and subtracting pending payouts from every balance used for share calculations ([report](https://github.com/pashov/audits/blob/master/team/md/Coinflip-security-review_2025-02-19.md)). The report marks C-01 Resolved and lists fixes-review commit `6e7bb0621911f07939ec0aeacacd6ac9b76190b4` of `play-turbo/coinflip-contracts`, but that repository is not public, so the shipped diff could not be checked. This patch applies the recommendation to the reduced model's only share-pricing balance.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol](patch/src/test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor.sol); [test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor_patch.sol](test/55502-c-01-pending-payouts-excluded-from-total-balance-cause-incor_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraws_200_too_much` (control, original code) | PASS: staker took 1100; 200 still owed to the winner |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `withdrew 1100`; after rollback the pool still holds 1100. Replaying the same steps pays 900 and leaves 200 |
+| `test_patched_withdrawPaysFairShare` (functionality) | PASS: failed payout then withdraw pays 900; a successful payout still pays the winner 200 and the staker 900; a withdraw with no pending payout pays 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `totalAssets` subtracting `pendingTotal`.
+
 ## How to reproduce
 
 ```bash

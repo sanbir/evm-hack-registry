@@ -91,6 +91,57 @@ The disabler closes a session that is still inside its validity window and still
 
 Compare `sessionData[_sessionKey][targetWallet].validUntil`, not `msg.sender`, and keep the `!isSessionClaimed` conjunct. A disabler can still remove a session that has expired or whose locked tokens are fully claimed, which is what `batchDisableSessionKeys` already does.
 
+## Fix
+
+**Check the session owner's validUntil in disableSessionKey.** `disableSessionKey` now reads
+`sessionData[_sessionKey][targetWallet].validUntil` instead of `msg.sender`. Storage layout and
+the external interface are unchanged. `CredibleAccountModuleFixed`, the control contract already
+in the PoC file, is left as it was. This is the C-03 change Etherspot shipped
+([commit bbbbf94](https://github.com/etherspot/etherspot-modular-accounts/commit/bbbbf94613b481f829e7e50904b676ee12bedc62)).
+
+```diff
+         checkedWallet = msg.sender;
+         checkedUntil = sessionData[_sessionKey][msg.sender].validUntil;
+-        // @> VULN: validUntil is read for msg.sender, not targetWallet, so a disabler's 0 skips the lock
+-        if (sessionData[_sessionKey][msg.sender].validUntil >= block.timestamp && !isSessionClaimed(_sessionKey)) {
++        // FIX: validUntil is read for targetWallet, the session owner, so a live unclaimed lock reverts
++        if (sessionData[_sessionKey][targetWallet].validUntil >= block.timestamp && !isSessionClaimed(_sessionKey)) {
+             revert LockedTokensNotClaimed(_sessionKey);
+         }
+```
+
+**Why it stops the exploit.** The disabler still passes the role check, and `targetWallet` is
+still the victim. The lock guard now reads the victim's `validUntil`, which is `uint48` max, and
+the 1,000 USDC is unclaimed, so `disableSessionKey` reverts `LockedTokensNotClaimed`. The session
+stays live, `lockedOf` stays 1,000, `spend` of that 1,000 reverts, and the wallet still holds
+1,000 USDC. The disabler receives 0.
+
+**Provenance.** Shieldify C-03 recommended indexing `targetWallet` instead of `msg.sender`
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-CredibleAccountModule-Security-Review.md)).
+Etherspot shipped that change in commit bbbbf94, together with a 30-second
+`DISABLE_SESSION_KEY_TIME_BUFFER` from finding L-05. This patch adopts only the C-03 wallet
+index: the PoC model has no time buffer, and L-05 is a separate finding.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol](patch/src/test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle.sol);
+[test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle_patch.sol](test/61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle_patch.sol)
+runs the same `Exploit` contracts against it.
+
+```bash
+cd 61405-c-03-wrong-wallet-validation-in-disablesessionkey-when-calle_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_disabler_clears_victim_lock` (control, original code) | PASS: disabler receives 1,000 USDC, lock gone, wallet emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `disableSessionKey` reverts `LockedTokensNotClaimed`; `lockedOf` stays 1,000, wallet still holds 1,000 USDC, caller receives 0 |
+| `test_patched_disableAfterExpiryStillWorks` (functionality) | PASS: a live unclaimed session stays locked; after expiry the disabler removes it and the wallet spends the 1,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the lock check that now reads
+`targetWallet` and reverts.
+
 ## How to reproduce
 
 ```bash

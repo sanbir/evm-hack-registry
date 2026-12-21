@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store type(uint256).max when a weight equals totalWeight",
+  "summary": "`normalize` writes `type(uint256).max` when `weights[i] == totalWeight` and still calls `mulDivX256` otherwise. A one-element array no longer hits `require(denominator > num, \"0\")`, so `swap` pays its 1000 underlying.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/blob/e89ebff2c7daafc98e94c66e4273e4c366949c76/src/multi/Closure.sol",
+    "note": "Pashov H-02 recommends storing type(uint256).max when a weight equals totalWeight. Burve shipped that branch in ClosureDistImpl.normalize: present at the fixes-review commit e89ebff, absent at the review commit f0597768. The synthetic normalize applies only that equality branch. mulDivX256, including require(denominator > num), is unchanged. The real function already set totalWeight = 0 after the loop; this model has no normalized sentinel, so that write is not added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55213-h-02-normalizing-token-weights-can-result-in-a-revert-pashov.sol",
+      "patched": "patch/src/test/55213-h-02-normalizing-token-weights-can-result-in-a-revert-pashov.sol"
+    }
+  ],
+  "test": "test/55213-h-02-normalizing-token-weights-can-result-in-a-revert-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "single weight swapped",
+    "label": "Reverts with single weight swapped: the one-weight swap pays, the run's own check reverts, and the pool does not keep 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 60,
+    "title": "Fix: the equal weight is stored as type(uint256).max",
+    "text": "weights[0] is 100 and totalWeight is 100, so normalize writes type(uint256).max and does not call mulDivX256. require(denominator > num) is not reached, and swap continues."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The pool still has a single weight",
+      "text": "run() starts as before. weights[0] and totalWeight are both 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "1000 underlying is deposited",
+      "text": "The trader transfers 1000 underlying into the single-weight pool before the swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The trader calls swap",
+      "text": "swap still normalizes the weights before it pays."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "Fix: the equal weight is stored at full scale",
+      "text": "weights[0] equals totalWeight, so the new branch stores type(uint256).max. mulDivX256 is not called, and its require(denominator > num) does not revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "The swap pays the 1000",
+      "text": "With normalization finished, the pool transfers its 1000 underlying to the trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The run rejects a completed swap",
+      "text": "The swap returned, so run() reverts with single weight swapped. That revert rolls the deposit and the payment back: the pool keeps 0 and the trader receives 0."
+    }
+  ]
+}

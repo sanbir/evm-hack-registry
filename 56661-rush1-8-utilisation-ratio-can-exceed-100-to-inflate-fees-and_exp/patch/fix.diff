@@ -1,0 +1,22 @@
+--- a/test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol
++++ b/test/56661-rush1-8-utilisation-ratio-can-exceed-100-to-inflate-fees-and.sol
+@@ -79,7 +79,7 @@
+ 
+     function calculateFee(Params calldata params) external returns (uint256 totalFee, uint256 reserveFee) {
+         uint256 feeRate = BASE_FEE_RATE;
+-        lastUtilization = _mulDiv(params.outstandingLiquidity + params.newLiquidity, 1e18, params.totalLiquidity); // @> VULN: snapshot total is the divisor, and the ratio is not capped at 1e18
++        lastUtilization = _min(_mulDiv(params.outstandingLiquidity + params.newLiquidity, 1e18, params.totalLiquidity), 1e18); // FIX: utilization cannot exceed 100%
+         uint256 utilizationRatio = lastUtilization;
+ 
+         if (utilizationRatio > OPTIMAL_UTILIZATION_RATIO) {
+@@ -97,6 +97,10 @@
+ 
+     function _mulDiv(uint256 x, uint256 y, uint256 d) internal pure returns (uint256) {
+         return (x * y) / d;
++    }
++
++    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
++        return a < b ? a : b;
+     }
+ }
+ 

@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count each curator's epoch shares once in claimUndistributedRewards",
+  "summary": "`claimUndistributedRewards` now adds `curatorShares[epoch][curator]` only the first time that curator appears among the epoch's vaults. A curator who owns two vaults is counted once, so `totalDistributedShares` stays 6000 bp and the distributor claims the full 40,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/8f4adaaca91402b1bde166f2d02c3ac9d72fc96c",
+    "note": "Suzaku shipped commit 8f4adaa: record unique curators in `_epochCurators` while vault shares are stored, then sum `curatorShares` over that set in `claimUndistributedRewards`. This PoC has no share-calculation path and no EnumerableSet; `setEpochData` writes `curatorShares` directly. The patch applies the same unique-curator summation at claim time with a local seen list, which is also the pattern in Suzaku's own patched PoC helper. `RewardsFixed` in the original file is left unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "patched": "patch/src/test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol"
+    }
+  ],
+  "test": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Distributor claims 40,000; the marker records 0 stranded and the Rewards contract keeps only the distributed 60,000"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+    "line": 180,
+    "occurrence": 2,
+    "title": "Fix: the second vault's curator is already counted",
+    "text": "The same curator owns both vaults. On the second vault `seen` is true, so `if (!seen)` skips adding `curatorShares[epoch][curator]` again. `totalDistributedShares` stays 6000 bp."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 306,
+      "title": "Same setup: one curator, two vaults",
+      "text": "`run()` deploys two vaults owned by the same curator and funds the Rewards contract with 100,000 reward tokens, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 349,
+      "title": "Distributor claims undistributed rewards",
+      "text": "`claimUndistributedRewards` still sums operator, vault, and curator shares for the epoch."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 183,
+      "occurrence": 1,
+      "title": "Curator shares added once",
+      "text": "The first vault records the curator and adds the 1000 bp curator share once."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 180,
+      "occurrence": 2,
+      "title": "Fix: second vault does not add the curator again",
+      "text": "The second vault has the same owner. The curator is already in the seen list, so the 1000 bp share is not added a second time. `totalDistributedShares` stays 6000 bp, so the undistributed amount is 40,000."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 190,
+      "title": "Distributor receives 40,000",
+      "text": "The Rewards contract transfers 40,000 to the distributor. 60,000 remains for the already-accounted shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61233-incorrect-summation-of-curator-shares-in-claimundistribute.sol",
+      "line": 357,
+      "title": "Nothing is stranded",
+      "text": "The claimed amount matches the correct 40,000, so the marker mints 0 to the sink. The 10,000 shortfall from the vulnerable run does not appear."
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject TGT deposits that would pass TGT_TO_EXCHANGE",
+  "summary": "`_onTokenTransfer` reverts with `TGTExceeded` once `totalTgtDeposited + amount` would pass `TGT_TO_EXCHANGE`, and with `MaxLimitExceeded` once the quoted TITN would pass the TITN the contract holds. The second deposit in this run is 99 TGT over the cap, so it reverts and neither user's TGT stays in the contract.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/THORWallet/TGT-TITN-merge-contracts/pull/2",
+    "note": "THORWallet PR #2. Commit cfc06a9 adds the TITN-balance check (`MaxLimitExceeded`); commit a6f64ad adds `totalTgtDeposited` and `TGTExceeded`, which is also the audit's recommended deposit cap. Both guards are applied inside this reduction's `_onTokenTransfer`. The synthetic has no `withdrawRemainingTitn` and no 360-day window, so those parts of MergeTgt.sol are not in the file. The in-file comment `balanceOf + amount` would count the amount twice after `transferFrom`; the shipped counter is used instead."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55396-h-1-mergetgt-has-no-handling-if-tgttoexchange-is-exceeded-du.sol",
+      "patched": "patch/src/test/55396-h-1-mergetgt-has-no-handling-if-tgttoexchange-is-exceeded-du.sol"
+    }
+  ],
+  "test": "test/55396-h-1-mergetgt-has-no-handling-if-tgttoexchange-is-exceeded-du_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TGTExceeded()",
+    "label": "Reverts with TGTExceeded: user2's 100 TGT is 99 over the cap, both deposits roll back, and the 173700000 TITN reserve stays in MergeTgt"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 101,
+    "occurrence": 1,
+    "title": "Fix: the second deposit reverts with TGTExceeded",
+    "text": "totalTgtDeposited is already 578999999e18 from user1. Adding user2's 100e18 would pass TGT_TO_EXCHANGE (579000000e18) by 99e18, so this line reverts. The revert unwinds both deposits: no claimable TITN is left booked and both users keep their TGT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: user1 deposits 578999999 TGT",
+      "text": "run() starts as before. user1 deposits 578999999e18 TGT, 1e18 under TGT_TO_EXCHANGE."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 109,
+      "occurrence": 1,
+      "title": "That deposit is recorded",
+      "text": "The cap check passes. The quote is booked and totalTgtDeposited is increased by 578999999e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "user2 deposits another 100 TGT",
+      "text": "user2 deposits 100e18 TGT, which would put the total 99e18 over TGT_TO_EXCHANGE."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 101,
+      "occurrence": 1,
+      "title": "Fix: that deposit reverts",
+      "text": "578999999e18 + 100e18 is 579000099e18, past 579000000e18. The call reverts with TGTExceeded and the whole run rolls back."
+    }
+  ]
+}

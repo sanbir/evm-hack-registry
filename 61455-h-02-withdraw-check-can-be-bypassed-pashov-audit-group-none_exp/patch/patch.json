@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accumulate same-block withdrawals against the block-start vault equity",
+  "summary": "withdraw() now records lastWithdraws for the current block and requires vaultEquity >= lastWithdraws, as Blueberry shipped. A second same-block withdrawal of 1000 USDC makes lastWithdraws 2000 against equity 1000 and reverts INSUFFICIENT_VAULT_EQUITY.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/8a0733b40a3421b5451396aa3cccb32437007f1a",
+    "note": "Pashov recommended caching remaining equity per block. Blueberry instead shipped L1-block withdraw caching in commit 8a0733b: lastWithdraws accumulates within the block and is checked against the precompile equity. This PoC has no L1-block precompile at 0x0809, so l1Block() returns block.number, the same-block id the stale-equity window is defined on. The later lock-timestamp check and _vaultEquity() return-type change are unrelated and left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_VAULT_EQUITY",
+    "label": "Reverts with INSUFFICIENT_VAULT_EQUITY: the second same-block withdrawal is refused, the reserve keeps 2000 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+    "line": 196,
+    "occurrence": 5,
+    "title": "Fix: the second same-block withdrawal exceeds accumulated lastWithdraws",
+    "text": "The first withdraw records lastWithdraws = 1000e6, which equals the block-start equity, and pays out. The second withdraw in the same block adds another 1000e6, so lastWithdraws is 2000e6 against vaultEquity 1000e6. The require reverts INSUFFICIENT_VAULT_EQUITY and run() rolls back, leaving the pooled reserve at 2000 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 287,
+      "title": "First withdrawal of the real 1000 USDC equity",
+      "text": "run() starts as before. The first withdraw reads the precompile equity of 1000 USDC and asks the escrow to pay that amount."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 196,
+      "occurrence": 1,
+      "title": "First check: lastWithdraws 1000 equals equity 1000",
+      "text": "The patched withdraw records lastWithdraws = 1000e6. That equals the block-start equity, so the require passes."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 203,
+      "occurrence": 1,
+      "title": "First sendSpot still pays the honest amount",
+      "text": "The first withdrawal is within equity, so sendSpot delivers 1000 USDC to the vault wrapper. The pooled reserve still holds the honest depositor's 1000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 291,
+      "title": "Second same-block withdrawal is attempted",
+      "text": "The attacker calls withdraw(1000e6) again. The precompile still reports 1000 USDC, because it is not updated mid-block."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 190,
+      "occurrence": 3,
+      "title": "Stale precompile equity is still 1000 USDC",
+      "text": "_vaultEquity() still returns the block-start 1000 USDC. The new check no longer trusts that snapshot alone: it adds this request to lastWithdraws first."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/61455-h-02-withdraw-check-can-be-bypassed-pashov-audit-group-none.sol",
+      "line": 196,
+      "occurrence": 5,
+      "title": "Fix: lastWithdraws 2000 exceeds equity 1000",
+      "text": "lastWithdraws is now 2000e6 and vaultEquity is 1000e6, so the require reverts INSUFFICIENT_VAULT_EQUITY. The second payout never happens, run() unwinds, and the reserve still holds 2000 USDC."
+    }
+  ]
+}

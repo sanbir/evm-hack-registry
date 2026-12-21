@@ -103,3 +103,31 @@ Extend `WEAPON_SHARD_TABLE` from 48 bits to 56 and store the Mythic coefficient 
 
 - `severity/high`
 - `vuln/logic/reward-calculation`
+
+## Fix
+
+**Extend WEAPON_SHARD_TABLE so Mythical rarity 6 reads byte 0xD2.** `WEAPON_SHARD_TABLE` grows from 48 bits to 56 and stores `0xD2` for rarity 6. A Mythical claim in zone 3 now computes chance 2,100 and mints 2 shards instead of 0. Storage layout and the claim interface are unchanged.
+
+```diff
+ contract Dragma {
+-    uint256 public constant WEAPON_SHARD_TABLE = 0xD282321E140A;
++    uint256 public constant WEAPON_SHARD_TABLE = 0xD2D282321E140A; // FIX: 56-bit table, Mythic byte 0xD2
+```
+
+**Why it stops the exploit.** The run equips a Mythical weapon (rarity 6) in zone 3 and claims bonus shards. On the original 48-bit table that shift produced byte 0, `guaranteedMint` was 0, and the hero was paid 0 while 2 were owed. With `0xD2` in the new byte the same claim mints 2. The run's check that the claim returned 0 (`require(claimed == 0)`) reverts with `mythical claim was not zero`, the whole run is rolled back, and a fresh Mythical claim on the patched Dragma pays 2 shards.
+
+**Provenance.** Shieldify H-02 recommends expanding `WEAPON_SHARD_TABLE` from 48 bits to 56 so rarity 6 has a byte ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/OnchainHeroes-S2(Phase2)-Security-Review.md)). The team marked the finding Fixed and the report lists fixes-review commit `88dd42b03b5fa041e3b84a0bb93248041c538580`, but `onchain-heroes/och-contracts` is not publicly reachable, so the shipped constant could not be read. The new Mythic byte is `0xD2` (210): the published Head-zone Mythic weapon-shard rate is 210% ([Battle: Dragma](https://docs.onchainheroes.xyz/archive/season-2-dragma/phase-2-dragma/battle-dragma)), and this PoC's `DragmaFixed` control already uses `0xD2D282321E140A`. Rarities 0-5 keep the bytes of the vulnerable 48-bit table.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol](patch/src/test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo.sol); [test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo_patch.sol](test/61819-h-02-hero-owner-with-mythical-weapon-can-never-receive-weapo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mythical_hero_is_paid_zero` (control, original code) | PASS: Mythical claim returns 0, 2 shards owed, Legendary claim still pays 2 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `mythical claim was not zero`; a fresh Mythical claim pays 2 |
+| `test_patched_mythicalAndLowerRaritiesStillPay` (functionality) | PASS: Mythical and Legendary zone-3 claims each pay 2; rarities 0-5 keep the original table bytes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed table. "Go to the fix" stops on the shift that now reads Mythic byte `0xD2`.

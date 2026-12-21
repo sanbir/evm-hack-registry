@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap timeDiff at endTimestamp in _earnedTimeWeighted",
+  "summary": "`_earnedTimeWeighted` now measures `timeDiff` only up to `endTimestamp`. A claim five weeks after a one-week stream then pays the same 499.999173280423147200 RWD as a claim at the end, so the extra 400.000661375661269760 RWD is never paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PaladinFinance/Valkyrie/pull/5/commits/f8dc21e765f6b2568ae221dc5e2855181896c6bb",
+    "note": "Cyfrin recommended capping timeDiff at the distribution endTimestamp. Paladin fixed it in Valkyrie commit f8dc21e; Cyfrin verified the time difference can no longer exceed the distribution end timestamp. The Valkyrie GitHub repo is not publicly reachable, so the patch applies that verified recommendation to this synthetic Logic (nowTs stands in for block.timestamp). LogicFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "patched": "patch/src/test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol"
+    }
+  ],
+  "test": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "late claim",
+    "label": "Reverts with late claim: the five-week claim pays 499.999173280423147200 RWD, so the exploit's check that the payout is 899.999834656084416960 RWD fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+    "line": 123,
+    "title": "Fix: timeDiff is capped at the distribution end",
+    "text": "nowTs is five weeks after the start, past endTimestamp, so timeDiffEnd stays at endTimestamp. timeDiff is then one week, not five, and the ratio stays at the end-of-window value."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 165,
+      "title": "Same attack: the sole staker deposits liquidity",
+      "text": "run() starts as before. 100 liquidity is the whole pool. The checkpoint timestamp is now, and the stored duration is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 84,
+      "title": "The checkpoint starts at now",
+      "text": "checkpointTimestamp is nowTs. A later timeDiff is still measured from here, but it will stop at the distribution end."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 167,
+      "title": "Open a one-week distribution",
+      "text": "depositRewards streams 1000 RWD for 1 week. The reward index itself will stop growing at that end."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 168,
+      "title": "Five weeks pass",
+      "text": "nowTs advances by 5 weeks. The distribution ended after the first week. The finding's late claim is this case."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 169,
+      "title": "The staker claims once, late",
+      "text": "There was no claim at the end of week one. This single claim now uses a timeDiff capped at endTimestamp."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 123,
+      "title": "Fix: the four weeks after the end are dropped",
+      "text": "timeDiffEnd is min(nowTs, endTimestamp). The claim pays 499.999173280423147200 RWD, the end-of-window amount, not 899.999834656084416960."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61564-rewards-distributed-with-timeweightedincentivelogic-can-cont.sol",
+      "line": 170,
+      "title": "The inflated-payout check reverts",
+      "text": "claimed is the fair 499.999173280423147200 RWD, so require(claimed == LATE, \"late claim\") reverts and the run is rolled back. The extra 400.000661375661269760 RWD is never kept."
+    }
+  ]
+}

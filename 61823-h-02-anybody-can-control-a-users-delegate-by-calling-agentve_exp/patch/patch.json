@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delegate only when the staker is the receiver",
+  "summary": "`stake()` now calls `_delegate(receiver, delegatee)` only when `sender == receiver`. A 1-wei stake for another holder still mints to that holder, but it can no longer rewrite their delegate or move their voting power.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-virtuals-protocol",
+    "note": "Code4rena H-02 recommended either removing the automatic `_delegate` or calling it only when `sender == receiver`. Virtuals marked the finding informative; the contest repo and Virtual-Protocol/protocol-contracts `AgentVeToken.stake()` still call `_delegate(receiver, delegatee)` unconditionally. This patch applies the `sender == receiver` gate so honest self-stake still auto-delegates."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "patched": "patch/src/test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol"
+    }
+  ],
+  "test": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "delegate not hijacked",
+    "label": "run() reverts with \"delegate not hijacked\": the whale still holds its 1e18 votes"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+    "line": 186,
+    "title": "Fix: skip _delegate unless the caller is the receiver",
+    "text": "The attacker calls stake(1, whale, attacker), so sender is the attacker and receiver is the whale. The new `if (sender == receiver)` check fails, `_delegate` is skipped, and the whale's delegate stays the whale."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 243,
+      "title": "Baseline: the whale controls its own votes",
+      "text": "run() starts as before. The whale has staked 1e18 LP and self-delegated, so getVotes(whale) is 1e18 and the attacker holds 0 votes."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 248,
+      "title": "Attacker stakes 1 wei for the whale",
+      "text": "The attacker still holds 1 wei of LP and calls stake(1, whale, attacker): receiver is the whale, delegatee is the attacker."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 169,
+      "title": "Only the caller's balance is checked",
+      "text": "stake() still validates the caller's own LP balance and allowance. The 1-wei stake itself is allowed; the fix does not block staking for another address."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 184,
+      "title": "1 wei of veToken is minted to the whale",
+      "text": "The 1 wei is still minted to receiver (the whale). That gift does not move the whale's existing votes, because the whale already delegates to itself."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 186,
+      "title": "Fix: sender is not the receiver, so delegation is skipped",
+      "text": "`if (sender == receiver)` is false. `_delegate(whale, attacker)` does not run, so delegates[whale] stays the whale and the whale keeps its voting power."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61823-h-02-anybody-can-control-a-users-delegate-by-calling-agentve.sol",
+      "line": 253,
+      "title": "The hijack assertion reverts",
+      "text": "run() then requires delegates[whale] == attacker. That check fails with \"delegate not hijacked\", so the attack transaction reverts and the whale still controls its votes."
+    }
+  ]
+}

@@ -108,3 +108,39 @@ Accept the token only when `claimedAmount` is still zero, then set it to `locked
 
 - `vuln/logic/missing-check`
 - `vuln/logic/state-update`
+
+## Fix
+
+**Require claimedAmount to be zero before consuming a lock.** `_validateTokenData` now accepts a matching token only when `claimedAmount` is still 0. Storage layout and the external interface are unchanged. This is the fix Etherspot shipped ([commit 1fd7c99](https://github.com/etherspot/etherspot-modular-accounts/commit/1fd7c99c9e9f33b54e77dea06b547cb99b9866e2)).
+
+```diff
+             if (tokens[i].token == token) {
+-                if (_walletTokenBalance(wallet, token) >= amount && amount == tokens[i].lockedAmount) {
+-                    // FIX: also require tokens[i].claimedAmount == 0
+-                    // @> VULN: claimedAmount grows again with no check that this lock was already consumed
++                if (
++                    _walletTokenBalance(wallet, token) >= amount && amount == tokens[i].lockedAmount
++                        && tokens[i].claimedAmount == 0
++                ) {
+                     tokens[i].claimedAmount += amount;
+                     return true;
+                 }
+```
+
+**Why it stops the exploit.** The two-item batch still validates each item against the 1000 lock. The first item sets `claimedAmount` to 1000. The second item then fails `claimedAmount == 0`, so only 1000 moves to the invoice. `run()` requires `claimedAmount` to be 2000 and reverts with `lock was counted twice`. The extra 1000 is not taken.
+
+**Provenance.** Shieldify's recommendation was to add `tokens[i].claimedAmount == 0` in `_validateTokenData`. Etherspot applied that check in commit 1fd7c99. The patch uses the same condition on this PoC's `CredibleAccountModule`. `CredibleAccountModuleFixed` is left as the original control.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol](patch/src/test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr.sol); [test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr_patch.sol](test/61395-c-01-consumers-can-double-the-lockedamount-in-the-session-dr_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_takes_extra_and_claim_pays_zero` (control, original code) | PASS: claimedAmount 2000, caller holds the extra 1000, claim pays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `lock was counted twice`; a follow-up batch on the same module moves 1000, the caller gets 0, claim pays 1000 |
+| `test_patched_sessionConsumesLockOnceAndClaims` (honest session) | PASS: two-item batch consumes the lock once, wallet keeps 1000, claim pays 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the second item's `claimedAmount == 0` check.

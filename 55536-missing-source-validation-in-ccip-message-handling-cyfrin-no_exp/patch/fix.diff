@@ -1,0 +1,32 @@
+--- a/test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol
++++ b/test/55536-missing-source-validation-in-ccip-message-handling-cyfrin-no.sol
+@@ -98,19 +98,28 @@
+ contract BridgeCCIP is CCIPReceiver {
+     address public localYToken;
+     mapping(bytes32 => bool) public processedMessages;
++    mapping(uint64 => mapping(address => bool)) public allowedPeers;
++    address public owner;
+ 
+     constructor(address _router, address _localYToken) CCIPReceiver(_router) {
+         localYToken = _localYToken;
++        owner = msg.sender;
+     }
+ 
++    function setAllowedPeers(uint64 peerChainId, address peer, bool allowed) external {
++        require(msg.sender == owner, "!owner");
++        allowedPeers[peerChainId][peer] = allowed;
++    }
++
+     function _ccipReceive(Client.Any2EVMMessage memory any2EvmMessage) internal override {
+         bytes memory message = abi.decode(any2EvmMessage.data, (bytes));
+         BridgeSendPayload memory payload = Codec.decodeBridgeSendPayload(message);
+         bytes32 _hash = keccak256(abi.encode(message, any2EvmMessage.messageId));
+         require(!processedMessages[_hash], "processed");
++        address sender = abi.decode(any2EvmMessage.sender, (address));
++        require(allowedPeers[any2EvmMessage.sourceChainSelector][sender], "!allowed");
+         processedMessages[_hash] = true;
+         require(payload.amount > 0, "!amount");
+-        // @audit-issue NO validation of any2EvmMessage.sourceChainSelector / sender
+         // audited "..." action: unlock (L1) / mint (L2) to payload.to
+         IBridgeToken(localYToken).transfer(payload.to, payload.amount);
+     }

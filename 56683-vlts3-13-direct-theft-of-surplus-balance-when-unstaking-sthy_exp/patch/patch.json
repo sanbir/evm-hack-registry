@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse update() while the pool is inside a swap",
+  "summary": "`Module.update()` now reverts when `pool.inSwap()` is true, matching Valantis's `whenPoolNotLocked` check on `stHYPEWithdrawalModule.update`. A swap callback can no longer wrap the module's surplus and have the pool count that token1 as the caller's payment.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ValantisLabs/valantis-stex/blob/main/src/withdrawal-modules/stHYPEWithdrawalModule.sol",
+    "note": "Hexens recommended a nonReentrant donate() on SovereignPool, or dummy calls that detect the pool lock. Valantis instead exposed the pool lock as isLocked() and added whenPoolNotLocked to update(), which reverts stHYPEWithdrawalModule__PoolNonReentrant while the pool is locked. This PoC already exposes that lock as pool.inSwap(), so the patch adds the same check at the start of Module.update(). ModuleFixed, the control contract, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "patched": "patch/src/test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol"
+    }
+  ],
+  "test": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "in swap",
+    "label": "Reverts with in swap: the callback cannot spend the surplus, so the caller receives 0 token0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+    "line": 103,
+    "title": "Fix: update reverts while the pool is inside swap",
+    "text": "The callback still calls update(), but the new check sees pool.inSwap() and reverts with in swap. The surplus is never wrapped or transferred, so the pool's later balance check never sees a payment of 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "line": 148,
+      "title": "Same attack: the module is funded with 100",
+      "text": "run() deploys the pool and the module and funds the module with 100, as before. It then calls swap with the callback flag and no token1 of its own."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "line": 71,
+      "title": "The token1 balance before the callback is stored",
+      "text": "The pool holds 100 token0 and no token1. The caller has no token1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "line": 73,
+      "title": "The callback path is taken",
+      "text": "isSwapCallback is true, so the caller is invoked before payment is measured. inSwap is already true."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "line": 160,
+      "title": "The callback still calls update",
+      "text": "onSwap calls module.update(), the same step that previously wrapped the 100 surplus and sent it to the pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol",
+      "line": 103,
+      "title": "Fix: update reverts because the pool is in swap",
+      "text": "require(!pool.inSwap()) fails. The revert unwinds the callback and the swap, so the module keeps its 100 and the caller receives 0 token0."
+    }
+  ]
+}

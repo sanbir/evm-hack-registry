@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap coverage at the slashable collateral",
+  "summary": "`coverage()` now returns the minimum of `currentCollateral` and `slashableCollateral`, the reduced form of CAP Labs returning `Math.min(slashableCollateral, currentDelegation)`. A fresh deposit still raises current collateral, but it no longer raises coverage above what liquidation can slash.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cap-labs-dev/cap-contracts/pull/115",
+    "note": "Trail of Bits TOB-CAP-14 recommended making every health-contributing deposit slashable. CAP Labs instead capped coverage at slashable collateral in PR #115 (commit a598d78): coverage() returns Math.min(slashableCollateral, currentDelegation). The report's fix log records the finding as resolved that way. The patch applies only that coverage cap to this reduced model. PR #115's slashTimestamp decrement when the timestamp equals block.timestamp is a separate same-block guard and is left out. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61537-health-vs-slashable-collateral.sol",
+      "patched": "patch/src/test/61537-health-vs-slashable-collateral.sol"
+    }
+  ],
+  "test": "test/61537-health-vs-slashable-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fresh collateral did not improve health",
+    "label": "Reverts with fresh collateral did not improve health: coverage stays 100 after the 50 fresh deposit, confirmed stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/61537-health-vs-slashable-collateral.sol",
+    "line": 46,
+    "title": "Fix: coverage stays 100, so the health check reverts",
+    "text": "coverage() now returns min(currentCollateral, slashableCollateral). After 100 mature and 50 fresh, current is 150 and slashable is 100, so coverage is 100. require(coverage() == 150) reverts with fresh collateral did not improve health. liquidate() never runs and confirmed stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61537-health-vs-slashable-collateral.sol",
+      "line": 43,
+      "title": "Same run: run() is called",
+      "text": "The exploit starts exactly as before and talks to the same DelegationAccounting instance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61537-health-vs-slashable-collateral.sol",
+      "line": 44,
+      "title": "100 mature collateral is deposited",
+      "text": "depositMatured(100) adds 100 to both currentCollateral and slashableCollateral."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61537-health-vs-slashable-collateral.sol",
+      "line": 45,
+      "title": "50 fresh collateral is deposited",
+      "text": "depositFresh(50) still raises currentCollateral to 150. slashableCollateral stays 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61537-health-vs-slashable-collateral.sol",
+      "line": 46,
+      "title": "Fix: coverage is 100, the health check reverts",
+      "text": "coverage() returns the minimum of 150 current and 100 slashable, so it reports 100. run() requires 150, reverts with fresh collateral did not improve health, and confirmed stays false."
+    }
+  ]
+}

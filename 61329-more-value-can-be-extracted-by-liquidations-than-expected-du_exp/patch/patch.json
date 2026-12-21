@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale each tokenId transfer by the violator's own ERC-6909 balance",
+  "summary": "`normalizedToFull` now multiplies by `balanceOf(user, tokenId)` instead of `totalSupply(tokenId)`, as VII Finance shipped in commit b7549f2. A value-denominated transfer of 75 from a 150 balance seizes 25 of the half-owned tokenId and 50 of the fully owned one, so the liquidator receives 75 rather than 100.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/kankodu/vii-finance-smart-contracts/commit/b7549f2700af133ce98a4d6f19e43c857b5ea78a",
+    "note": "Cyfrin recommended changing normalizedToFull to multiply by balanceOf(_msgSender(), tokenId). VII Finance shipped a close variant in b7549f2: the function takes the user explicitly and uses balanceOf(user, tokenId), and transfer passes sender. This patch applies that shipped change to the PoC's reduced wrapper. The synthetic has no EVC, so sender is msg.sender as in the original transfer."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "patched": "patch/src/test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol"
+    }
+  ],
+  "test": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: liquidator should get more than requested",
+    "label": "Reverts with harm: liquidator should get more than requested: the transfer seizes 75, equal to the request, so the PoC's surplus check fails and no VAL is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+    "line": 116,
+    "occurrence": 1,
+    "title": "Fix: tokenId1 converts with the sender's remaining 50",
+    "text": "normalizedToFull(borrower, tokenId1, 75, 150) now multiplies by the borrower's tokenId1 balance of 50, so it returns 25. tokenId2 still converts 75 * 100 / 150 = 50. The liquidator receives 75, matching the requested amount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 158,
+      "title": "Same attack: borrower wraps two full positions",
+      "text": "run() starts as before. tokenId1 and tokenId2 are seeded with supply 100 each and enabled as collateral. Borrower unit-of-account balance = 200."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 166,
+      "title": "Partial transfer still breaks 100% ownership",
+      "text": "The borrower transfers half of tokenId1 to another account. Remaining balance = 50 + 100 = 150."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 173,
+      "title": "Liquidator still requests half of remaining value (75)",
+      "text": "Value-denominated transfer(liquidator, 75) walks every enabled tokenId and converts via normalizedToFull."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 116,
+      "occurrence": 1,
+      "title": "Fix: tokenId1 uses the sender's balance of 50",
+      "text": "The first enabled id is tokenId1. normalizedToFull multiplies by the borrower's balance of 50, returns 25, and leaves the other holder of that id untouched."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 116,
+      "occurrence": 4,
+      "title": "tokenId2 still converts 50 of 100",
+      "text": "The second call uses the borrower's tokenId2 balance of 100, so 75 * 100 / 150 = 50. Together the two legs seize 75, equal to the request."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61329-more-value-can-be-extracted-by-liquidations-than-expected-du.sol",
+      "line": 187,
+      "title": "The harm check fails: liquidator received 75",
+      "text": "liquidatorValue is 75, so require(liquidatorValue > requestedAmount) reverts with harm: liquidator should get more than requested. No surplus is minted."
+    }
+  ]
+}

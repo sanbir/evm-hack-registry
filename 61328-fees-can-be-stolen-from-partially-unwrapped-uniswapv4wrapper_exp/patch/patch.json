@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrement tokensOwed by the fees paid on partial unwrap",
+  "summary": "`_unwrap` now computes the proportional fee share, subtracts it from `tokensOwed`, and only then transfers principal plus that share. A later re-wrap of the same `tokenId` can no longer reuse a stale fee claim against other holders' residual balances.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/kankodu/vii-finance-smart-contracts/commit/88c9eec6af4db1aaf7ddbd6d5fdd8a0cc0b65d93",
+    "note": "Cyfrin recommended decrementing tokensOwed on partial unwrap. VII Finance first shipped that decrement after the transfers in 8c6b6cc, then moved it before the transfers in 88c9eec for Checks-Effects-Interactions. This patch applies that current protocol accounting to the PoC's reduced _unwrap; the synthetic MockERC20 has no callback, so the CEI order is for fidelity rather than a second bug in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "patched": "patch/src/test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol"
+    }
+  ],
+  "test": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "must extract more than principal",
+    "label": "Reverts: the 90% re-unwrap pays only 900 principal; the PoC's require(stolen0 > 900) fails and the victim's 90 residual fees stay in the wrapper"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+    "line": 130,
+    "occurrence": 4,
+    "title": "Fix: full-via-partial unwrap clears the attacker's fee claim",
+    "text": "When the attacker burns all of position A, _unwrap subtracts the 100 fees just paid from tokensOwed[A]. After recover and re-wrap that mapping is 0, so the later 90% unwrap cannot draw the victim's residual fees."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 191,
+      "title": "Victim and attacker wrap positions",
+      "text": "Two Uniswap V4 positions are wrapped as ERC-6909 supplies of 1000 with matching liquidity."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 195,
+      "title": "Both positions accrue 100 fees each",
+      "text": "Fees settle into the wrapper and are booked in tokensOwed for each tokenId (wrapper holds 200 of currency0)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 200,
+      "title": "Victim partial-unwraps 10%",
+      "text": "Victim receives 10% of principal and 10 fees. The fix subtracts those 10 from tokensOwed[V], which now reads 90."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 130,
+      "occurrence": 4,
+      "title": "Fix: attacker full unwrap clears tokensOwed[A]",
+      "text": "The attacker burns all of A and is paid 100 fees. tokensOwed[A] is reduced by 100 to 0, so recover and re-wrap cannot revive a fee claim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 216,
+      "title": "90% re-unwrap pays only principal",
+      "text": "After re-wrap, tokensOwed[A] is 0. The 90% unwrap pays 900 principal and 0 fees, leaving the victim's 90 residual fees in the wrapper."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61328-fees-can-be-stolen-from-partially-unwrapped-uniswapv4wrapper.sol",
+      "line": 220,
+      "title": "Attack check fails: nothing extra extracted",
+      "text": "stolen0 is 900, so require(stolen0 > 900) reverts with \"must extract more than principal\". No fee theft is recorded."
+    }
+  ]
+}

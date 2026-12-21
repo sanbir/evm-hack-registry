@@ -68,3 +68,50 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **an unrelated attacker drains the victim's full 10,000 USDC approved balance with zero victim action**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Make payWithERC20 internal.** `payWithERC20` changes from `public` to `internal`, the one-word change Crestal shipped in [crestal-omni-contracts#16](https://github.com/crestalnetwork/crestal-omni-contracts/pull/16). The function body is unchanged. `Payment` still has no state variables, so the storage layout is unchanged. Only code in a contract that inherits `Payment` can call the pull.
+
+```diff
+-    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) public { // @> VULN: `public` (should be `internal`) — anyone can pull an approved victim's tokens to an arbitrary `toAddress`
++    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) internal { // FIX: internal — only this contract's own code can pull an approved user's tokens
+         // check from and to address
+         require(fromAddress != toAddress, "Cannot transfer to self address");
+         require(toAddress != address(0), "Invalid to address");
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `payWithERC20(address,uint256,address,address)` calldata. It goes through a one-function interface, because the patched contract no longer declares that function:
+
+```diff
+-        payment.payWithERC20(address(usdc), VICTIM_FUNDS, address(victim), address(this));
++        IPaymentV1(address(payment)).payWithERC20(address(usdc), VICTIM_FUNDS, address(victim), address(this));
+```
+
+```diff
++interface IPaymentV1 {
++    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) external;
++}
+```
+
+**Why it stops the exploit.** The attack calls `payWithERC20` on `Payment` from outside the contract. With the fix, `Payment` has no external function for that selector and no fallback. The call reverts with empty data, and `run()` reverts with it. The 10,000 USDC mint inside `run()` rolls back. The attacker’s USDC balance stays 0 and the recorded profit stays 0. On the original code the same call transfers 10000000000 units (10,000 USDC) to the attacker.
+
+**Provenance.** Sherlock’s recommended mitigation was to make `Payment::payWithERC20` internal. Crestal shipped that change in [PR 16](https://github.com/crestalnetwork/crestal-omni-contracts/pull/16) (merge `320e757ab86668c1824a699eb277f87e2e3303a4`): visibility goes from `public` to `internal`, and the function body stays. The patch applies that change. `IPaymentV1` is only in the patched PoC file, so the exploit still compiles and sends the same calldata; it is not part of the protocol change.
+
+**Verified with Foundry.** The patched copy of the PoC’s contracts is
+[patch/src/test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol](patch/src/test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20.sol);
+[test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20_patch.sol](test/55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55092-crestal-network-anyone-approving-blueprintv5-can-drain-erc20-via-payment-paywitherc20_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_publicPayWithERC20_drainsApprovedVictim` (control, original code) | PASS: victim before 10000000000, victim after 0, attacker profit 10000000000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; victim USDC 0, attacker USDC 0, recorded profit 0 |
+| `test_patched_blueprintPaymentStillWorks` (functionality) | PASS: an inheriting contract pulls a 100000000 cost to the fee wallet and leaves the user 9900000000; a call to the old selector fails and the remainder stays; the original `require` checks still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `payWithERC20` call, which now reverts.

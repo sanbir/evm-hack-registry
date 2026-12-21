@@ -1,0 +1,10 @@
+--- a/test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol
++++ b/test/56683-vlts3-13-direct-theft-of-surplus-balance-when-unstaking-sthy.sol
+@@ -100,6 +100,7 @@
+     receive() external payable {}
+ 
+     function update() external {
++        require(!pool.inSwap(), "in swap"); // FIX: refuse to donate surplus while the pool is inside swap
+         uint256 bal = address(this).balance;
+         uint256 surplus = bal;
+         surplusLeft = surplus;

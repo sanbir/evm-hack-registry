@@ -76,3 +76,38 @@ cd 61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a 100-token donation doubles the share price, and the honest user's 200-asset redemption reverts on the escrow equity check while the donated tokens stay locked**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Count escrow TVL from internal asset accounting, not raw token balance.** `VaultEscrow.tvl()` now adds the internally tracked `assetBalance` instead of `ERC20.balanceOf(escrow)`. Tokens transferred straight to the escrow never increment that balance, so they no longer lift `_totalEscrowValue` or the share price. Storage grows by one appended `uint64`; the external interface of `tvl()`, `deposit`, and `redeem` is unchanged. This is the fix Blueberry shipped ([commit 6d40ff8](https://github.com/Blueberryfi/blueberry-v2-contracts/commit/6d40ff8faff1cde916b2d2434b98620fef59a042)).
+
+```diff
+     struct V1Storage {
+         L1WithdrawState l1WithdrawState;
++        uint64 assetBalance; // FIX: internal accounted balance; donations never increment it
+     }
+     function tvl() public view returns (uint256) {
+-        uint256 assetBalance = ERC20Upgradeable(_asset).balanceOf(address(this));
++        uint256 assetBalance = _getV1Storage().assetBalance; // FIX: ignore donated ERC20 sitting on the escrow
+         (uint64 vaultEquity_,) = _vaultEquity();
+         return uint256(vaultEquity_) + assetBalance;
+     }
+```
+
+**Why it stops the exploit.** After the attacker deposits 100 and donates 100, the run checks `totalAssets() == 200`. With the fix, `tvl()` returns L1 equity 100 plus `assetBalance` 0, so `totalAssets()` stays 100. The check reverts with `share price not inflated by donation`, the honest deposit never happens, the honest user holds 0 shares, and the sink is not marked. A later honest deposit of 200 still mints 200 shares and both depositors can redeem in full.
+
+**Provenance.** Pashov Audit Group recommended depositing excess escrow balances into the L1 vault ([H-02](https://github.com/pashov/audits/blob/master/team/md/Blueberry-security-review_2025-03-26.md)). Blueberry instead stopped counting the raw ERC20 balance in `tvl()` and tracked assets internally in commit 6d40ff8 (fixes-review `1844c2b`). The patch applies that `tvl()` change. The PoC's L1 double pays withdrawals to the wrapper in the same call, so the shipped credit of `lastWithdraws` into `assetBalance` on the next L1 block is omitted: equity has already dropped, and crediting `lastWithdraws` would count those assets twice.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol](patch/src/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol); [test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a_patch.sol](test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_donationLocksHonestRedemption` (control, original code) | PASS: honest user holds 100 un-redeemable shares, 100 donated tokens stuck in the escrow, harm 200e18 marked at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `share price not inflated by donation`; honest shares 0, sink 0 |
+| `test_patched_depositRedeemIgnoresDonation` (functionality) | PASS: a 100-token donation leaves `totalAssets` at 100; a later 200 deposit mints 200 shares and both users redeem in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed escrow. "Go to the fix" stops on the `_totalEscrowValue` sum that now adds the uninflated `tvl()`.

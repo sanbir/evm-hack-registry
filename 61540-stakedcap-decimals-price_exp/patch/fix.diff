@@ -1,0 +1,13 @@
+--- a/test/61540-stakedcap-decimals-price.sol
++++ b/test/61540-stakedcap-decimals-price.sol
+@@ -7,8 +7,8 @@
+         pure
+         returns (uint256)
+     {
+-        // @> VULN: decimal counts are used instead of 10 ** decimal scaling factors.
+-        return rawPrice * capTokenDecimals / stakedTokenDecimals;
++        // FIX: scale by 10 ** decimals, as CAP Labs did in PR #105.
++        return rawPrice * (10 ** capTokenDecimals) / (10 ** stakedTokenDecimals);
+     }
+ 
+     function correctedPrice(uint256 rawPrice, uint8 capTokenDecimals, uint8 stakedTokenDecimals)

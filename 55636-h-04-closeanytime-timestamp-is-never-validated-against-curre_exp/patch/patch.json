@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject closeAnytime prices whose timestamp is not near the current time",
+  "summary": "`closeAnytime` now requires `publisherSignInfo.timestamp` to be within `MAX_DELAY_FOR_ASSET_PRICE` of `block.timestamp`, the same freshness window `verifyTrade` already uses for publisher prices. A stale in-the-money signature can no longer settle an option that is worthless at the current time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/0x52/2023-07-26-Buffer-v2.5.md",
+    "note": "0x52 recommended validating that the exercise timestamp is within some margin of the current timestamp. Buffer's response (PR #4) only removed the ability to disable private keeper mode; master BufferRouter still passes publisherSignInfo.timestamp into unlock() with no freshness check, so a keeper can still settle against a stale price. The patch implements the recommendation and reuses the router's existing MAX_DELAY_FOR_ASSET_PRICE (1 minute). The patched BufferRouter copy re-points relative imports at the unchanged originals so it compiles from patch/src. The Playground exploit copy re-points its imports so RouterView is compiled against the patched BufferRouter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/core/BufferRouter.sol",
+      "patched": "patch/src/src/core/BufferRouter.sol",
+      "exploitContractName": "BufferRouter"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol",
+      "patched": "patch/src/test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol"
+    }
+  ],
+  "test": "test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not exercised",
+    "label": "Reverts with not exercised: the stale t=4700 price is rejected, the option stays Active, and the attacker receives 0 USDC"
+  },
+  "fix": {
+    "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+    "file": "patch/src/src/core/BufferRouter.sol",
+    "line": 248,
+    "occurrence": 2,
+    "title": "Fix: closeAnytime rejects the stale publisher timestamp",
+    "text": "The second closeAnytime call presents publisherSignInfo.timestamp = 4700 while block.timestamp is 50000. The new freshness check fails (delay 45300s > 60s), emits FailUnlock, and continues without calling unlock()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol",
+      "line": 207,
+      "title": "Honest close still pays 0",
+      "text": "run() starts as before. The control option is closed at the current timestamp with price 900, the freshness check passes, and the option expires worthless."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol",
+      "line": 220,
+      "title": "Same attack: replay a stale ITM price",
+      "text": "The attacker still submits a publisher price of 1500 signed at t=4700, far behind now (t=50000)."
+    },
+    {
+      "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+      "file": "patch/src/src/core/BufferRouter.sol",
+      "line": 248,
+      "occurrence": 2,
+      "title": "Fix: the stale timestamp is rejected",
+      "text": "closeAnytime now checks that the publisher timestamp is within 60 seconds of block.timestamp. 4700 is 45300 seconds old, so the router emits FailUnlock and skips unlock()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55636-h-04-closeanytime-timestamp-is-never-validated-against-curre.sol",
+      "line": 224,
+      "title": "Harm check reverts",
+      "text": "The option is still Active and the attacker received 0 USDC, so require(..., \"not exercised\") reverts. The LP pool does not pay the 100 USDC locked amount."
+    }
+  ]
+}

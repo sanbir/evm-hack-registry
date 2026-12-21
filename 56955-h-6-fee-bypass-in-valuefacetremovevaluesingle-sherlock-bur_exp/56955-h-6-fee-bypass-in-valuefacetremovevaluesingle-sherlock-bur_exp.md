@@ -102,6 +102,56 @@ Use `realRemoved` (not the still-zero `removedBalance`) as the fee numerator:
 The protocol team fixed this in commit `ca58c88be97e8f3f7a4617b171377d77fca52cdc`
 (the current `itos-finance/Burve` uses `realRemoved`).
 
+## Fix
+
+**Prorate the single-token removal fee from `realRemoved`.** `removeValueSingle`
+now passes `realRemoved` as the `realTax` numerator instead of the still-zero
+named return `removedBalance`. Storage layout and the external interface are
+unchanged. This is the fix Burve shipped
+([commit ca58c88](https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc)).
+
+```diff
+         uint256 realTax = FullMath.mulDiv(
+-            removedBalance, // @> should be realRemoved
++            realRemoved, // FIX: prorate the fee from the real tokens removed
+             nominalTax,
+             removedNominal
+         );
+```
+
+**Why it stops the exploit.** The closure prices a 5e18 fee on a 100e18
+single-token removal. With `realRemoved` as the numerator, `realTax` is 5e18,
+`addEarnings` books that fee, and the remover is paid 95e18. The Playground
+`run()` then treats `got` as the pre-fee amount, so `skimmed = got - fairAmount`
+underflows (`Panic(0x11)`) and the whole call reverts. The sink receives 0. An
+honest `removeValueSingle` on the patched facet books 5e18 and pays the remover
+95e18.
+
+**Provenance.** Sherlock H-6 recommended replacing `removedBalance` with
+`realRemoved` in the `realTax` `mulDiv`. Burve shipped that substitution in
+commit ca58c88. The same commit also edits `Closure.sol` tax accounting; this
+finding is the ValueFacet numerator, so the patch applies only that line.
+`ValueFacetFixed` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol](patch/src/test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur.sol);
+[test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur_patch.sol](test/56955-h-6-fee-bypass-in-valuefacetremovevaluesingle-sherlock-bur_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_bypassesRemoveFee` (control, original code) | PASS: protocol books 0, sink receives 5e18, remover keeps 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; the same removal then books 5e18 and pays the remover 95e18 |
+| `test_patched_removeValueSingleChargesFee` (functionality) | PASS: honest removal books 5e18 and pays 95e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same removal against the fixed facet. "Go to the fix" stops on the `mulDiv` that now uses
+`realRemoved`.
+
 ## References
 
 - Sherlock 2025-04-burve, issue #311: https://github.com/sherlock-audit/2025-04-burve-judging/issues/311

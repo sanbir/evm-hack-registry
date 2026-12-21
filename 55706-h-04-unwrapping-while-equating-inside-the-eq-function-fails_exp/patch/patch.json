@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Align mixed M/L encodings in eq before comparing mantissa and exponent",
+  "summary": "eq still returns true when the packed bits match. When the bits differ only by mantissa size, it scales the M-size operand by 10^34, subtracts 34 from its exponent, and compares the aligned mantissa and exponent, so L and M encodings of the same real value compare equal.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Forte-Service-Company-Ltd/float128/commit/eeffbb6567adde398d462ee008b1d74c172a4b26",
+    "note": "Forte shipped this in float128 PR #35 (commit eeffbb6, 2025-04-17). The Code4rena recommendation stripped trailing zeros after decode; the patch follows the protocol's mixed-size alignment instead, and adds the four library constants that comparison needs to this reduced contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "patched": "patch/src/test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol"
+    }
+  ],
+  "test": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy eq must return false for dual encodings",
+    "label": "run() reverts: eq now returns true for the L and M encodings of 1.0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+    "line": 59,
+    "title": "Fix: mixed M/L encodings of 1.0 compare equal",
+    "text": "The bitwise check still fails because the L flag and digit layout differ. eq then scales the M mantissa 1e37 by 10^34 and subtracts 34 from exponent -37, producing mantissa 1e71 and exponent -71. Those match the L encoding, so eq returns true."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "line": 100,
+      "title": "Same attack: decode the L-size encoding of 1.0",
+      "text": "packed1 is still 1e71 * 10^-71, the 72-digit L encoding of real value 1.0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "line": 101,
+      "title": "Decode the M-size encoding of 1.0",
+      "text": "packed2 is still 1e37 * 10^-37, the 38-digit M encoding of the same real value 1.0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "line": 115,
+      "title": "Call eq on the dual encodings",
+      "text": "Both floats represent 1.0. The patched eq is asked the same question as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "line": 59,
+      "title": "Fix: the aligned mantissa and exponent match",
+      "text": "After scaling the M operand to L size, both sides are mantissa 1e71 and exponent -71, so eq returns true."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55706-h-04-unwrapping-while-equating-inside-the-eq-function-fails.sol",
+      "line": 117,
+      "title": "The PoC's false-inequality check reverts",
+      "text": "run() still requires eq to return false. That check now fails, so the demonstration of the bug reverts instead of succeeding."
+    }
+  ]
+}

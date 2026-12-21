@@ -1,0 +1,20 @@
+--- a/test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol
++++ b/test/55483-c-02-bet-amount-remains-locked-in-the-flip-contract-when-pla.sol
+@@ -90,13 +90,13 @@
+             require(token.transfer(address(staking), stakingAmount), "full bet");
+             locked = token.balanceOf(address(this));
+         } else {
+-            // @> VULN: only the fee is forwarded; the rest of the bet stays here
+-            uint256 stakingFee = fee - managerFee;
++            // FIX: forward the bet minus the manager share; the rest of the bet returns to staking
++            uint256 stakingAmount = betAmount - managerFee;
+             if (managerFee > 0) {
+                 require(token.transfer(manager, managerFee), "manager");
+             }
+-            if (stakingFee > 0) {
+-                require(token.transfer(address(staking), stakingFee), "fee");
++            if (stakingAmount > 0) {
++                require(token.transfer(address(staking), stakingAmount), "full bet");
+             }
+             locked = token.balanceOf(address(this));
+         }

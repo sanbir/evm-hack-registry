@@ -84,3 +84,41 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **deposit 10e18, receive only 25e18 shares (not ~33e18), withdraw 8e18 — a 2e18 loss diluted to existing LPs**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Initialize the share denominator from the pre-deposit reserve.** `cumulativeValue` is set from `preBalance[idx]`, the reserve of the deposited token before this deposit is pulled in, and `AssetLib.add` no longer requires `num == denom` when the closure has no shares. Storage layout and the external interface are unchanged. This is the fix Burve shipped in the fixes-review tree [e89ebff](https://github.com/itos-finance/Burve/blob/e89ebff2c7daafc98e94c66e4273e4c366949c76/src/multi/facets/LiqFacet.sol) (`LiqFacet`) and [Asset.sol](https://github.com/itos-finance/Burve/blob/e89ebff2c7daafc98e94c66e4273e4c366949c76/src/multi/Asset.sol).
+
+```diff
+         if (total == 0) {
+-            require(num == denom, "NDE");
+             shares = num;
+         } else {
+             shares = FullMath.mulDiv(num, total, denom);
+
+-        cumulativeValue = tokenBalance; // @> VULN: must be preBalance[idx]; using post-deposit tokenBalance inflates denom -> user minted fewer shares
++        cumulativeValue = preBalance[idx]; // pre-deposit reserve, so the deposit itself is not in the share denominator
+```
+
+**Why it stops the exploit.** On the worked example the denominator was `tokenBalance` (20e18) plus the two other 10e18 reserves, 40e18, so `mulDiv(10e18, 100e18, 40e18)` minted 25e18 shares and a full withdrawal returned 8e18. It is now `preBalance[idx]` (10e18) plus those same two reserves, 30e18, so the mint is `33333333333333333333` shares. `Exploit.run` still requires 25e18 shares, reverts with `shares not the buggy 25e18`, and rolls the deposit, the withdrawal, and the shortfall mint back. The sink's balance stays 0. An honest deposit of 10e18 on the same pool withdraws `9999999999999999999` (1 wei of rounding). A first deposit into an empty closure mints 10e18 shares and withdraws 10e18.
+
+**Provenance.** Pashov C-02 recommended both edits. The review tree `f059776` has `cumulativeValue = tokenBalance` and `require(num == denom, "NDE")`; the fixes-review tree `e89ebff` changes the initialization to `preBalance[idx]` and deletes that require. The patch applies those two edits to this reproduction. The same `Asset.sol` diff also rewrites `percentX256`; that change is unrelated and is not included. The equality check has to go with the denominator change: on an empty closure the corrected denominator is 0, so `num == denom` would reject the first deposit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol](patch/src/test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol);
+[test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less_patch.sol](test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_incorrectCumulativeValue_shortsShares` (control, original code) | PASS: deposited 10e18, minted 25e18 shares, withdrew 8e18, shortfall 2e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shares not the buggy 25e18`; sink balance 0; facet holds none of the three tokens |
+| `test_patched_fairDepositWithdrawsAlmostAll` (functionality) | PASS: minted 33333333333333333333 shares and withdrew 9999999999999999999 |
+| `test_patched_firstDepositMintsTheDeposit` (functionality) | PASS: a first deposit of 10e18 mints 10e18 shares and withdraws 10e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the assignment that now reads `preBalance[idx]`.

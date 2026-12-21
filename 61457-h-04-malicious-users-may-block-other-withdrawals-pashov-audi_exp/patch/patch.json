@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the redeem request as storage so withdraw decrements persist",
+  "summary": "`_beforeWithdraw` now loads `RedeemRequest storage request`, so `request.assets` and `request.shares` decrements write `$.redeemRequests[msg.sender]`. A second `withdraw` against the same request fails `WITHDRAW_TOO_LARGE` and the shared Escrow keeps the other depositor's reservation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-v2-contracts/commit/a50d636a05d23e98b36e1e83b5b289e7e2c9877d",
+    "note": "Pashov H-04 recommended writing the memory copy back with `$.redeemRequests[msg.sender] = request`. Blueberry instead changed `RedeemRequest memory request` to `RedeemRequest storage request` in `_beforeWithdraw` (commit a50d636, merged in the fixes-review tree 03dc79d). A later commit deducted the request from `owner` rather than `msg.sender` (H-05); this PoC's `withdraw` is always called by the request owner, so the patch applies only the memory-to-storage change. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "patched": "patch/src/test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol"
+    }
+  ],
+  "test": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WITHDRAW_TOO_LARGE",
+    "label": "Reverts with WITHDRAW_TOO_LARGE: the second withdraw finds a cleared request, the Escrow keeps the honest depositor's 1000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+    "line": 210,
+    "occurrence": 1,
+    "title": "Fix: the request is bound as storage",
+    "text": "`_beforeWithdraw` now binds `RedeemRequest storage request` to `$.redeemRequests[msg.sender]`. The following decrements write that slot, so after the first 1000 USDC withdraw the stored request is zero."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 183,
+      "occurrence": 8,
+      "title": "Same attack: the second redeem request reserves 1000",
+      "text": "run() still deposits and calls requestRedeem. The attacker reserves 1000 USDC in the shared Escrow, which already holds the honest depositor's 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 208,
+      "occurrence": 1,
+      "title": "The first withdraw enters _beforeWithdraw",
+      "text": "The attacker calls withdraw(1000, 1000). The hook still checks the outstanding request before paying out."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 210,
+      "occurrence": 1,
+      "title": "Fix: the request is bound as storage",
+      "text": "request is a storage pointer to $.redeemRequests[msg.sender], so the following decrements write that slot."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 213,
+      "occurrence": 1,
+      "title": "The stored request is decremented",
+      "text": "request.assets -= 1000 writes storage. After this withdraw the stored request is zero, and the Escrow still holds the honest depositor's 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 192,
+      "occurrence": 1,
+      "title": "The first withdraw still pays the reserved 1000",
+      "text": "Shares are burned and 1000 USDC is paid. The first withdraw completes as an honest redeem of the reserved amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 318,
+      "occurrence": 1,
+      "title": "The same withdraw is attempted a second time",
+      "text": "run() calls vault.withdraw(1000, 1000) again against the same request, which is the step that used to drain the Escrow."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61457-h-04-malicious-users-may-block-other-withdrawals-pashov-audi.sol",
+      "line": 211,
+      "occurrence": 7,
+      "title": "The second withdraw reverts WITHDRAW_TOO_LARGE",
+      "text": "request.assets is now 0, so require(request.assets >= assets_) reverts WITHDRAW_TOO_LARGE. The Escrow is not drained."
+    }
+  ]
+}

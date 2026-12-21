@@ -1,0 +1,38 @@
+--- a/test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol
++++ b/test/61559-swaps-are-not-possible-on-pools-registered-with-bunni-due-to.sol
+@@ -54,18 +54,23 @@
+ 
+ contract ValkyrieHooklet {
+     address public immutable bunniHub;
++    address public bunniHook;
+ 
+     constructor(address bunniHub_) {
+         bunniHub = bunniHub_;
+     }
+ 
+-    modifier onlyBunniHub() {
+-        // @> VULN: BunniHook is the caller, so this hub check reverts every swap
+-        require(msg.sender == bunniHub, "hub");
++    function setBunniHook(address bunniHook_) external {
++        bunniHook = bunniHook_;
++    }
++
++    modifier onlyHook() {
++        // FIX: BunniHook is the caller, so afterSwap checks the hook
++        require(msg.sender == bunniHook, "hook");
+         _;
+     }
+ 
+-    function afterSwap() external onlyBunniHub returns (bytes4) {
++    function afterSwap() external onlyHook returns (bytes4) {
+         return ValkyrieHooklet.afterSwap.selector;
+     }
+ }
+@@ -130,6 +135,7 @@
+         hub = new BunniHub();
+         hooklet = new ValkyrieHooklet(address(hub));
+         pool = new Pool(tokenIn, tokenOut, address(hooklet));
++        hooklet.setBunniHook(address(pool));
+     }
+ 
+     function run() external {

@@ -1,0 +1,31 @@
+--- a/test/55112-h-02-stale-totalactivedebt-used-in-opentrove-causing-incorre.sol
++++ b/test/55112-h-02-stale-totalactivedebt-used-in-opentrove-causing-incorre.sol
+@@ -1,11 +1,10 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Roots TroveManager.openTrove — stale totalActiveDebt (Pashov, 55112)
++/*  Roots TroveManager.openTrove — post-interest totalActiveDebt (Pashov, 55112)
+     SYNTHETIC, cheatcode-free reduction.
+-    Root cause: supply caches totalActiveDebt before _accrueActiveInterests.
+-    The later write uses that cache, so the interest accrued in the same call
+-    is dropped. A trove that the true debt would reject still opens. */
++    openTrove accrues interest, then adds the new composite debt to that total.
++    The cap check uses the same post-interest sum. */
+ 
+ contract MockERC20 {
+     string public name = "Debt";
+@@ -38,11 +37,9 @@
+     }
+ 
+     function openTrove(uint256 compositeDebt) external returns (uint256 written) {
+-        uint256 supply = totalActiveDebt;
+         _accrueActiveInterests();
+-        uint256 base = useFreshSupply ? totalActiveDebt : supply;
+-        // @> VULN: base is the pre-interest cache, so this sum drops the 100 interest
+-        uint256 _newTotalDebt = base + compositeDebt;
++        // Post-interest total. The cap and the stored debt include interest accrued in this call.
++        uint256 _newTotalDebt = totalActiveDebt + compositeDebt;
+         require(_newTotalDebt + defaultedDebt <= maxSystemDebt, "Collateral debt limit reached");
+         totalActiveDebt = _newTotalDebt;
+         debtToken.transfer(msg.sender, compositeDebt);

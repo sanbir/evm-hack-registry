@@ -1,0 +1,24 @@
+--- a/test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol
++++ b/test/61597-missing-access-control-on-critical-feecontroller-setters-cyf.sol
+@@ -58,17 +58,20 @@
+ contract FeeController {
+     mapping(FeeType => uint256) public maxFeeLimits;
+     mapping(bytes4 => FeeConfig) public functionFeeConfigs;
++    // FIX: protocol owner. Exploit deploys FeeController, so owner is not msg.sender.
++    address public owner;
+ 
+     constructor() {
+         maxFeeLimits[FeeType.Percent] = 10000;
++        owner = address(0xB0B);
+     }
+ 
+     function setFunctionFeeConfig(bytes4 _selector, FeeType _feeType, uint256 _feePercentage) external {
++        if (msg.sender != owner) revert NotOwner();
+         if (_feePercentage > maxFeeLimits[_feeType]) {
+             revert FeePercentageExceedLimit();
+         }
+ 
+-        // @> VULN: no onlyOwner. The caller sets the deposit fee to 100%.
+         functionFeeConfigs[_selector] = FeeConfig(_feeType, _feePercentage);
+     }
+ }

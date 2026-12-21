@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale a negative funding rate onto longs and charge shorts in full",
+  "summary": "When `accFundingRate` is negative, `settle()` now writes the full rate to the short side and scales the long side by `oiShort / oiLong`. Longs receive the 400000 USDC escrow, so the short's leftover refund is 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xOstium/smart-contracts-public/blob/67d1971b26c9cfb9a1a0b5431d4d6a8af8984f36/src/OstiumPairInfos.sol#L637-L647",
+    "note": "Pashov H-01 is Resolved in the January 2025 Ostium review (fixes-review commit ee3640b7 on the private 0xOstium/smart-contracts repo, which is no longer public). The shipped accounting is in OstiumPairInfos.getPendingAccFundingFees: a negative accFundingRate is subtracted in full from the short accumulator and scaled by openInterestShort/openInterestLong onto the long accumulator. This PoC only models the negative-rate settle, so the patch applies that branch to valueLong and valueShort."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "patched": "patch/src/test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol"
+    }
+  ],
+  "test": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "long credit",
+    "label": "Reverts with long credit: longs receive 400000 USDC, the short keeps 0, and the 300000 underpayment is gone"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+    "line": 81,
+    "title": "Fix: the long credit uses the scaled rate and is 400000 USDC",
+    "text": "valueLong is now -1000 * 400 / 100 = -4000. longCredit = 4000 * oiLong / 1e18 = 400000, the whole escrow. via-IR attributes the scaled assignment itself to the enclosing if (oiLong > 0) at line 76; this credit line is the first mapped statement that consumes the patched valueLong."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 110,
+      "title": "Same settle: negative rate, 400000 USDC escrow",
+      "text": "run() starts as before. accFundingRate is -1000, open interest is 100 long and 400 short, and the vault holds the fair 400000 USDC."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 73,
+      "title": "The rate is still negative",
+      "text": "The sign check passes. Shorts pay longs, so the long side is the one that must be scaled up."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 76,
+      "occurrence": 3,
+      "title": "Fix: the long rate is scaled by oiShort/oiLong",
+      "text": "Inside if (oiLong > 0), valueLong is -4000 instead of -1000, and valueShort takes the full -1000. via-IR records that assignment on this if line."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 81,
+      "title": "The long credit is 400000 USDC",
+      "text": "4000 * oiLong / 1e18 = 400000. That is the whole escrow, so shortRefund on the next line is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 83,
+      "title": "Longs are paid the full 400000",
+      "text": "The long trader receives 400000 USDC. The short refund transfer is skipped because the remainder is 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/61508-h-01-undervalued-funding-fee-when-accfundingrate-is-negative.sol",
+      "line": 113,
+      "title": "The exploit's long-credit check reverts",
+      "text": "longGot is 400000, not the buggy 100000, so require(longGot == LONG_PAID) reverts with \"long credit\". The short cannot keep 300000 USDC."
+    }
+  ]
+}

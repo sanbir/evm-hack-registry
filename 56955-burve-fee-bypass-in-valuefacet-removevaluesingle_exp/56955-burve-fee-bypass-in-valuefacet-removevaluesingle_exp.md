@@ -88,3 +88,34 @@ cd 56955-burve-fee-bypass-in-valuefacet-removevaluesingle_exp && forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **remove 1000e18 single-token, the 1% (`10e18`) fee is collected as `0`, and the user is paid the full `1000e18`**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Use `realRemoved` as the fee numerator in `removeValueSingle`.** `realTax` is now `FullMath.mulDiv(realRemoved, nominalTax, removedNominal)` instead of using the still-zero return variable `removedBalance`. Storage layout and the external interface stay the same. This is the fix Burve shipped ([commit ca58c88](https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc)).
+
+```diff
+         uint256 realTax = FullMath.mulDiv(
+-            removedBalance,        // @> VULN: removedBalance is the still-unassigned return var (== 0); should be realRemoved → realTax == 0, the entire fee is bypassed
++            realRemoved,           // FIX: prorate the nominal fee from the tokens actually withdrawn
+             nominalTax,
+             removedNominal
+         );
+```
+
+**Why it stops the exploit.** The run removes `1000e18` of single-token value. The closure returns `removedNominal = 1000e18` and `nominalTax = 10e18`, and the 1:1 adjustor sets `realRemoved = 1000e18`. With `realRemoved` as the numerator, `realTax` is `10e18`. `c.addEarnings` records that fee and the user is paid `990e18`. The run then requires `collectedFee == 0` (`require(..., "fee was collected")`), so it reverts and the whole call is rolled back: the sink holds `0` bTKN. An honest `removeValueSingle` of the same `1000e18` collects `10e18` and pays `990e18`; a `minReceive` of `990e18 + 1` still reverts.
+
+**Provenance.** Sherlock issue 311 lists the protocol fix as [itos-finance/Burve commit ca58c88](https://github.com/itos-finance/Burve/commit/ca58c88be97e8f3f7a4617b171377d77fca52cdc), which replaces `removedBalance` with `realRemoved` in `ValueFacet.removeValueSingle`. The finding's mitigation is the same substitution. The same commit also changes `Closure.removeValueSingle` so `removedAmount` is the untaxed amount; this PoC's closure double already returns the full value as `removedNominal`, so the patch applies only the facet numerator change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol](patch/src/test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle.sol); [test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle_patch.sol](test/56955-burve-fee-bypass-in-valuefacet-removevaluesingle_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_feeBypass_removeValueSingle` (control, original code) | PASS: user receives 1000e18, fee collected 0, 10e18 marked at the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee was collected`; 0 bTKN marked, reserve still 5000e18 |
+| `test_patched_removeValueSingleCollectsFee` (functionality) | PASS: honest removal pays 990e18 and records 10e18 earnings; `minReceive` of 990e18+1 reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `removeValueSingle`. "Go to the fix" stops on the `mulDiv` numerator that now uses `realRemoved`.

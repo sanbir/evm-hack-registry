@@ -1,0 +1,13 @@
+--- a/test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol
++++ b/test/61471-h-03-precision-loss-in-withdrawfroml1vault-can-cause-asset.sol
+@@ -78,8 +78,8 @@
+         uint256 amountPerp = _scaleToPerpDecimals(assets_);
+         l1.sendVaultTransfer(address(this), false, uint64(amountPerp));
+         l1.sendUsdClassTransfer(uint64(amountPerp), false);
+-        // @> VULN: bridges assets_ even though only the rounded perp amount was withdrawn
+-        l1.sendSpot(user, 0, assets_);
++        // Convert again to make sure any scaling did not affect the spot amounts
++        l1.sendSpot(user, 0, uint64(_scaleToSpotDecimals(amountPerp)));
+     }
+ 
+     function pull(uint64 assets_, address user) external {

@@ -1,0 +1,44 @@
+--- a/test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol
++++ b/test/55209-c-02-incorrect-cumulativevalue-in-liqfacetaddliq-gives-less.sol
+@@ -172,16 +172,15 @@
+     }
+ }
+ 
+-/// @dev Faithful double of Burve's `AssetLib`. `add` reproduces the exact share
+-///      formula quoted in the finding, plus the `require(num == denom, "NDE")`
+-///      the finding recommends removing (first-deposit branch only).
++/// @dev Faithful double of Burve's `AssetLib`. `add` uses the share formula
++///      quoted in the finding. A first deposit mints `num` shares; the
++///      `num == denom` guard is not applied.
+ library AssetLib {
+     function add(address recipient, ClosureId cid, uint256 num, uint256 denom) internal returns (uint256 shares) {
+         Store.Vault storage v = Store.store();
+         uint256 key = ClosureId.unwrap(cid);
+         uint256 total = v.totalShares[key];
+         if (total == 0) {
+-            require(num == denom, "NDE");
+             shares = num;
+         } else {
+             shares = FullMath.mulDiv(num, total, denom);
+@@ -251,9 +250,9 @@
+         tokenBalance = Store.reserve(token);
+     }
+ 
+-    /// @notice The `cumulativeValue` accumulation of Burve `LiqFacet::addLiq`,
+-    ///         reproduced VERBATIM from the finding-55209 embedded snippet. The
+-    ///         initialization on the marked line is the bug.
++    /// @notice The `cumulativeValue` accumulation of Burve `LiqFacet::addLiq`.
++    ///         The total starts at `preBalance[idx]`, the reserve of the
++    ///         deposited token before this deposit was pulled in.
+     function _cumulativeValue(address token, uint256[] memory preBalance, uint256 idx, uint256 tokenBalance)
+         internal
+         view
+@@ -262,7 +261,7 @@
+         uint256 n = preBalance.length;
+ 
+         // ─────────── VERBATIM: Burve LiqFacet::addLiq (finding 55209) ───────────
+-        cumulativeValue = tokenBalance; // @> VULN: must be preBalance[idx]; using post-deposit tokenBalance inflates denom -> user minted fewer shares
++        cumulativeValue = preBalance[idx]; // pre-deposit reserve, so the deposit itself is not in the share denominator
+ 
+         TokenRegistry storage tokenReg = Store.tokenRegistry();
+ 

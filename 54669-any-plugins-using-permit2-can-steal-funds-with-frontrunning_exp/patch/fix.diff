@@ -1,0 +1,24 @@
+--- a/test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol
++++ b/test/54669-any-plugins-using-permit2-can-steal-funds-with-frontrunning.sol
+@@ -188,6 +188,11 @@
+     }
+ 
+     function take(address recipient, bytes calldata signature) external {
++        // The signature must bind the recipient. A PermitSingle that omits it does not recover the victim.
++        _permitWitnessTransfer(recipient, signature);
++    }
++
++    function _permitWitnessTransfer(address recipient, bytes calldata signature) internal {
+         Permit2.PermitSingle memory permitSingle = Permit2.PermitSingle({
+             token: address(token),
+             amount: uint160(AMOUNT),
+@@ -195,8 +200,7 @@
+             nonce: 0,
+             spender: address(this)
+         });
+-        // @> VULN: the signature names the proxy, the token, and the amount, not the recipient.
+-        permit2.permit(victim, permitSingle, DEADLINE, signature);
++        permit2.permitWitness(victim, permitSingle, DEADLINE, recipient, signature);
+         permit2.transferFrom(victim, recipient, uint160(AMOUNT), address(token));
+     }
+ 

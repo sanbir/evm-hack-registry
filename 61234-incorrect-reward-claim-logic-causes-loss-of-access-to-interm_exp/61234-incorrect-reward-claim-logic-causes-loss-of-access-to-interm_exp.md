@@ -112,3 +112,49 @@ Set `lastEpochClaimedOperator` to the highest epoch the call actually paid, and 
 
 - `severity/high`
 - `vuln/logic/reward-calculation` · `vuln/logic/incorrect-state-transition`
+
+## Fix
+
+**Stop the claim cursor at the last distributed epoch.** `claimOperatorFee` now breaks on the first epoch whose rewards have not been distributed and stores `newLast` instead of `currentEpoch - 1`. Storage layout and the rest of the `Rewards` interface stay the same. This is the claim-cursor change Suzaku shipped ([commit 6a0cbb1](https://github.com/suzaku-network/suzaku-core/commit/6a0cbb1faa796e8925decad1ce9860eb20f184e7)).
+
+```diff
+         uint256 totalRewards = 0;
++        uint48 newLast = lastClaimedEpoch;
+         for (uint48 epoch = lastClaimedEpoch + 1; epoch < currentEpoch; ++epoch) {
+             uint256 rewardsAmount = epochRewards[epoch];
+-            if (rewardsAmount == 0) continue;
++            // FIX: stop at the first epoch that has not been distributed yet
++            if (rewardsAmount == 0) break;
+             uint256 share = operatorShares[epoch][msg.sender];
+-            if (share == 0) continue;
+-            totalRewards += rewardsAmount * share / BPS;
++            if (share > 0) {
++                totalRewards += rewardsAmount * share / BPS;
++            }
++            newLast = epoch;
+         }
+
+         if (totalRewards == 0) revert NoRewardsToClaim(msg.sender);
+-        lastEpochClaimedOperator[msg.sender][rewardsToken] = currentEpoch - 1; // @> VULN: skips epochs not yet distributed
++        lastEpochClaimedOperator[msg.sender][rewardsToken] = newLast; // FIX: store the last distributed epoch paid
+         Token(rewardsToken).transfer(recipient, totalRewards);
+```
+
+**Why it stops the exploit.** At epoch 5 only epoch 1 has been distributed. The patched loop pays 100 RWD, sets `newLast` to 1, then breaks because epoch 2 still has `epochRewards` 0. The cursor is stored as 1, not 4. After epoch 2 is distributed for 1,000 RWD, a claim at epoch 9 starts at epoch 2 and pays that 1,000. The same `Exploit.run()` sequence then reverts on `require(cursorAfterFirstClaim == 4)` with `"cursor jumped to current-1"`. Replaying the sequence against the patched `Rewards` leaves the operator with 1,100 RWD and the rewards contract empty.
+
+**Provenance.** Cyfrin recommended updating `lastEpochClaimedOperator` only to the maximum epoch the user successfully claimed. Suzaku shipped commit `6a0cbb1`: break when `epochStatus.distributionComplete` is false, advance `newLast` through every completed epoch, and store `newLast`. This PoC has no `epochStatus`; `distributeRewards` writes `epochRewards` when an epoch is distributed, so the patch breaks on `epochRewards[epoch] == 0`. The same commit's zero-reward pointer advance is omitted; it is not needed to keep a later-distributed epoch claimable. `RewardsFixed` in the original file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol](patch/src/test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm.sol); [test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm_patch.sol](test/61234-incorrect-reward-claim-logic-causes-loss-of-access-to-interm_patch.sol) runs the same sequence against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_epoch2_rewards_become_unclaimable` (control, original code) | PASS: cursor set to 4, later claim blocked, 1,000 RWD stranded, operator holds 100 RWD |
+| `test_patched_exploitBlocked` (same sequence, patched code) | PASS: cursor stops at 1, epoch 2 pays 1,000 RWD, nothing stranded; `run()` reverts `"cursor jumped to current-1"` |
+| `test_patched_claimPaysLaterDistributedEpoch` (functionality) | PASS: honest claims pay 100 then 1,000 RWD; a later empty claim reverts `NoRewardsToClaim` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same sequence against the fixed `Rewards`. "Go to the fix" stops on the break when epoch 2 is still undistributed.
+

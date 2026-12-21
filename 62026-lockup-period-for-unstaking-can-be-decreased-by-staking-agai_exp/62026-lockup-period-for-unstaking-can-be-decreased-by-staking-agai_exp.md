@@ -69,6 +69,42 @@ flowchart TD
 
 Reject a stake whose new unlock is earlier than the position's current unlock. Extra stake must use a lockup at least as long as the one already stored.
 
+## Fix
+
+**Floor the combined unlock at the existing unlock and the new unlock.** On a top-up, `stake` still computes the amount-weighted average of the two unlock times, then raises that average to at least the position's current unlock and the new stake's unlock. Storage layout and the external interface stay the same. This is the fix Sapien shipped ([commit c926eed](https://github.com/Sapien-io/sapien-contracts/commit/c926eed4e5d707a63f34736158bd79873b8e0411)).
+
+```diff
+             if (rejectShorter) {
+                 require(newUnlock >= p.unlock, "shorter lock");
+             }
+-            // @> VULN: weighted average can move an existing unlock earlier
+-            p.unlock = (p.amount * p.unlock + amount * newUnlock) / (p.amount + amount);
++            // FIX: floor the weighted average at the existing unlock and the new unlock
++            uint256 averaged = (p.amount * p.unlock + amount * newUnlock) / (p.amount + amount);
++            if (averaged < p.unlock) averaged = p.unlock;
++            if (averaged < newUnlock) averaged = newUnlock;
++            p.unlock = averaged;
+             p.amount += amount;
+```
+
+**Why it stops the exploit.** After 1000 tokens locked for 365 days, the 10000-token 30-day top-up still produces an earlier weighted average. The floor writes the original 365-day unlock back, so `unlockAfter` equals `unlockBefore`. `run()` then reverts at `require(unlockAfter < unlockBefore, "unlock moved earlier")`. The whole call rolls back: the vault holds 0 tokens and the 11000 are not pulled 26312728 seconds forward.
+
+**Provenance.** Quantstamp recommended rejecting a shorter additional stake. Sapien instead kept the weighted average and floored the lockup at the remaining existing commitment and the new stake's lockup (`c926eed4e5d707a63f34736158bd79873b8e0411`). The other hash named in the finding, `342795073d5d8abf2c3272f861cbbf63a4974774`, only adds a review summary. This PoC stores an absolute unlock timestamp rather than a duration, so the same floor is applied to those timestamps. The Remediation section above restates the audit recommendation, not the shipped floor.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol](patch/src/test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai.sol); [test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai_patch.sol](test/62026-lockup-period-for-unstaking-can-be-decreased-by-staking-agai_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: unlock moves 26312728 seconds earlier; 11000 tokens use the new unlock |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unlock moved earlier`; vault balance 0 |
+| `test_patched_stakeAndTopUpStillWork` (honest stakes) | PASS: equal top-up keeps the unlock; a 30-day top-up is accepted and the 365-day unlock stays; a 400-day top-up extends it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the floor that raises the averaged unlock back to the stored 365-day timestamp.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert uniswapV3MintCallback unless the caller is the pool",
+  "summary": "`uniswapV3MintCallback` reverts with `UniswapV3MintCallbackSenderNotPool` unless `msg.sender` is the pool, the check Burve shipped for this finding. The direct call never reaches `transferFrom`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/a2a6cc139536df46bfbc3de1056777c18fb27d58",
+    "note": "PR 9 (commit a2a6cc1) adds UniswapV3MintCallbackSenderNotPool and the msg.sender == pool check before the decode. The same check is applied to this reduction's Burve. BurveFixed is the PoC's existing control and is left unchanged. Current src/single/Burve.sol on Dev.20250528 still has only this caller check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "patched": "patch/src/test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol"
+    }
+  ],
+  "test": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV3MintCallbackSenderNotPool",
+    "label": "Reverts with UniswapV3MintCallbackSenderNotPool: no transferFrom, attacker TK0 profit stays 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+    "line": 97,
+    "title": "Fix: the callback reverts unless the caller is the pool",
+    "text": "msg.sender is the exploit, not the pool. The check reverts UniswapV3MintCallbackSenderNotPool before either safeTransferFrom. run() reverts with that error, and the attacker's TK0 balance stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "line": 159,
+      "title": "Same attack: run funds the victim",
+      "text": "run() starts as before and calls fundVictim()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "line": 168,
+      "title": "The victim receives 1000 TK0 and 250 TK1",
+      "text": "token0.mint sends 1000 TK0 to the victim. The next line mints 250 TK1. Both succeed; they roll back only because a later call reverts."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "line": 160,
+      "title": "The victim approves Burve",
+      "text": "approveBurve still grants a max approval for both tokens. The new check does not read the allowance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "line": 161,
+      "title": "run calls pull",
+      "text": "pull() calls uniswapV3MintCallback with 1000 TK0, 250 TK1, and data that encodes the victim. The caller is the exploit, not the pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/55211-c-04-draining-approved-tokens-by-unrestricted-uniswapv3mintc.sol",
+      "line": 97,
+      "title": "Fix: the caller is not the pool, so the callback reverts",
+      "text": "msg.sender is the exploit. The check reverts UniswapV3MintCallbackSenderNotPool before either safeTransferFrom. run() reverts, and the attacker's TK0 balance stays 0."
+    }
+  ]
+}

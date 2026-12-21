@@ -1,0 +1,11 @@
+--- a/test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol
++++ b/test/61561-denial-of-service-for-swaps-on-multirangehook-pools-cyfrin-n.sol
+@@ -58,7 +58,7 @@
+     uint256 public constant WORK = 6;
+ 
+     function createRange() external returns (address lpToken) {
+-        // @> VULN: permissionless push, so poolLpTokens grows without a cap
++        require(poolLpTokens.length < 5, "max ranges");
+         lpToken = address(uint160(poolLpTokens.length + 1));
+         poolLpTokens.push(lpToken);
+     }

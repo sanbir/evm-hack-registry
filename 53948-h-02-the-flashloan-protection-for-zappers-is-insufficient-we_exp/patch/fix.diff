@@ -1,0 +1,34 @@
+--- a/test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol
++++ b/test/53948-h-02-the-flashloan-protection-for-zappers-is-insufficient-we.sol
+@@ -35,9 +35,17 @@
+ }
+ 
+ contract FlashLoanProvider {
++    // Initiator of the in-flight loan. Cleared before the callback (CEI).
++    address public receiver;
++
+     function flashLoan(address recipient, uint256 amount, bytes calldata userData) external {
++        // FIX: call back the initiator, never a caller-chosen recipient
++        receiver = msg.sender;
++        require(recipient == receiver, "Flash loan not properly initiated");
+         LeverDownTroveParams memory params = abi.decode(userData, (LeverDownTroveParams));
+-        ILever(recipient).receiveFlashLoanOnLeverDownTrove(params, amount);
++        address receiverCached = receiver;
++        receiver = address(0);
++        ILever(receiverCached).receiveFlashLoanOnLeverDownTrove(params, amount);
+     }
+ }
+ 
+@@ -76,6 +84,12 @@
+         trove = Trove(trove_);
+     }
+ 
++    // Owner entry. The provider then calls back this contract, because msg.sender is the zapper.
++    function leverDown(address troveOwner, address to) external {
++        require(msg.sender == troveOwner, "LZ: Caller not trove owner");
++        flashLoanProvider.flashLoan(address(this), 40, abi.encode(LeverDownTroveParams(troveOwner, to)));
++    }
++
+     function receiveFlashLoanOnLeverDownTrove(LeverDownTroveParams memory _params, uint256 _effectiveFlashLoanAmount)
+         external
+     {

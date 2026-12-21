@@ -1,0 +1,19 @@
+--- a/test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol
++++ b/test/61403-c-01-missing-session-key-uniqueness-validation-in-resourcelo.sol
+@@ -58,6 +58,7 @@
+     error InvalidSessionKey();
+     error InvalidValidAfter();
+     error InvalidValidUntil();
++    error SessionKeyAlreadyExists(address sessionKey);
+     error NoMatchingLock();
+ 
+     function validUntilOf(address sessionKey, address wallet) external view returns (uint48) {
+@@ -74,7 +75,7 @@
+         if (sessionKey == address(0)) revert InvalidSessionKey();
+         if (validAfter == 0) revert InvalidValidAfter();
+         if (validUntil == 0 || validUntil <= validAfter) revert InvalidValidUntil();
+-        // FIX: if (sessionData[sessionKey][msg.sender].live) revert();
++        if (sessionKeyToWallet[sessionKey] != address(0)) revert SessionKeyAlreadyExists(sessionKey);
+         // @> VULN: a second enable of this session key overwrites the first sessionData
+         sessionData[sessionKey][msg.sender] = SessionData(sessionKey, validAfter, validUntil, true);
+         if (amount > 0) {

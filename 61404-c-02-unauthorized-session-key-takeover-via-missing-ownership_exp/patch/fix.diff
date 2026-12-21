@@ -1,0 +1,23 @@
+--- a/test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol
++++ b/test/61404-c-02-unauthorized-session-key-takeover-via-missing-ownership.sol
+@@ -56,6 +56,7 @@
+ 
+     error InvalidSessionKey();
+     error InvalidValidUntil();
++    error SessionKeyAlreadyExists(address sessionKey);
+     error NotOwner();
+     error NothingToClaim();
+ 
+@@ -68,11 +69,11 @@
+     ) external {
+         if (sessionKey == address(0)) revert InvalidSessionKey();
+         if (validUntil == 0 || validUntil <= validAfter) revert InvalidValidUntil();
++        if (sessionKeyToWallet[sessionKey] != address(0)) revert SessionKeyAlreadyExists(sessionKey);
+         if (amount > 0) {
+             Token(token).transferFrom(msg.sender, address(this), amount);
+             _locks[sessionKey].push(LockedToken(token, amount, 0));
+         }
+-        // FIX: if (sessionKeyToWallet[sessionKey] != address(0)) revert();
+         // @> VULN: any caller becomes the owner, even when another wallet already registered this key
+         sessionKeyToWallet[sessionKey] = msg.sender;
+     }

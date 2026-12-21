@@ -1,0 +1,43 @@
+--- a/test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol
++++ b/test/54671-any-envoy-with-access-to-sablierv2proxytarget-can-steal-all.sol
+@@ -105,10 +105,12 @@
+     address public owner;
+     mapping(address => bool) public isEnvoy;
+     uint256 public stolenByApprove;
++    IPermit2 internal immutable PERMIT2;
+ 
+-    constructor(address owner_, address envoy_) {
++    constructor(address owner_, address envoy_, IPermit2 permit2_) {
+         owner = owner_;
+         isEnvoy[envoy_] = true;
++        PERMIT2 = permit2_;
+     }
+ 
+     function createStream(
+@@ -132,14 +134,14 @@
+         // Retrieve the proxy owner.
+         address owner_ = owner;
+         // Permit the proxy to spend funds from the proxy owner.
+-        permit2Params.permit2.permit({
++        PERMIT2.permit({
+             owner: owner_,
+             permitSingle: permit2Params.permitSingle,
+             signature: permit2Params.signature
+         });
+         // Transfer funds from the proxy owner to the proxy.
+-        // @> VULN: permit2 is whichever contract the envoy passed, so this pull can no-op
+-        permit2Params.permit2.transferFrom({ from: owner_, to: address(this), amount: amount, token: address(asset) });
++        // FIX: Permit2 is the immutable set at deployment, not permit2Params.permit2.
++        PERMIT2.transferFrom({ from: owner_, to: address(this), amount: amount, token: address(asset) });
+         // Approve the Sablier contract to spend funds.
+         _approve(sablierContract, asset, amount);
+     }
+@@ -265,7 +267,7 @@
+         sablier = new FakeSablier();
+         envoy = new Envoy();
+         stranger = new Stranger();
+-        proxy = new SablierV2ProxyTarget(address(owner), address(envoy));
++        proxy = new SablierV2ProxyTarget(address(owner), address(envoy), canonical);
+         fixedProxy = new SablierV2ProxyTargetFixed(address(owner), address(envoy), address(canonical));
+     }
+ 

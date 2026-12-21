@@ -1,0 +1,31 @@
+--- a/test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f.sol
++++ b/test/61407-c-05-in-credibleaccountmodule-the-validatesessionkeyparams-f.sol
+@@ -71,7 +71,7 @@
+         sessionLimit[sessionKey] = limit;
+     }
+ 
+-    function validateSessionKeyParams(address _sessionKey, PackedUserOperation calldata userOp) public returns (bool) {
++    function _validateSessionKeyParams(address _sessionKey, PackedUserOperation calldata userOp) internal returns (bool) {
+         if (isSessionClaimed[_sessionKey]) return false;
+         return _validateSingleCall(_sessionKey, userOp.sender, userOp.amount);
+     }
+@@ -135,7 +135,7 @@
+         wallet.approve(token, address(module), N);
+         module.enableSession(sessionKey, address(wallet), LIMIT);
+         PackedUserOperation memory op = PackedUserOperation({sender: address(wallet), amount: N, signature: hex"01"});
+-        bool ok = module.validateSessionKeyParams(sessionKey, op);
++        bool ok = ICredibleAccountModuleV1(address(module)).validateSessionKeyParams(sessionKey, op);
+         require(ok, "validation failed");
+         require(N > LIMIT, "spend is not over the limit");
+         require(module.sessionSpent(sessionKey) == N, "spent is not N");
+@@ -143,3 +143,10 @@
+         require(token.balanceOf(address(wallet)) == 0, "wallet still holds N");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched CredibleAccountModule
++// no longer exposes it.
++interface ICredibleAccountModuleV1 {
++    function validateSessionKeyParams(address _sessionKey, PackedUserOperation calldata userOp) external returns (bool);
++}

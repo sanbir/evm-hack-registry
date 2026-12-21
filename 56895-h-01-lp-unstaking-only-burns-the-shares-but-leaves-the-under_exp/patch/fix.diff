@@ -1,0 +1,22 @@
+--- a/test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol
++++ b/test/56895-h-01-lp-unstaking-only-burns-the-shares-but-leaves-the-under.sol
+@@ -53,7 +53,7 @@
+ 
+     function process_lp_stake(uint256 amount) external {
+         token.transferFrom(msg.sender, address(this), amount);
+-        uint256 shares = totalShares == 0 ? amount : amount * totalShares / totalUnderlying;
++        uint256 shares = totalShares == 0 ? amount : amount * totalShares / (totalUnderlying - unstaked_pending_amounts);
+         totalShares += shares;
+         totalUnderlying += amount;
+         sharesOf[msg.sender] += shares;
+@@ -63,8 +63,8 @@
+         require(sharesOf[msg.sender] >= shares, "shares");
+         sharesOf[msg.sender] -= shares;
+         totalShares -= shares;
+-        uint256 lp_amount = totalUnderlying;
+-        // @> VULN: lp_amount still includes unstaked_pending_amounts whose shares were already burned
++        uint256 lp_amount = totalUnderlying - unstaked_pending_amounts;
++        // FIX: exclude pending undelegations whose shares were already burned
+         unbonding_amount = shares * lp_amount / (totalShares + shares);
+         unstaked_pending_amounts += unbonding_amount;
+         pendingOf[msg.sender] += unbonding_amount;

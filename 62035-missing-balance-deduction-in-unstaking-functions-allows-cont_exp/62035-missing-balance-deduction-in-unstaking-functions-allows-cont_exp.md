@@ -76,6 +76,38 @@ The attacker deposited 100 SAPIEN and withdrew 400 SAPIEN. The 300 SAPIEN differ
 
 Set the stored amount to zero and isActive to false before the transfer. After that change the second unstake does not pay.
 
+## Fix
+
+**Deduct the staked amount and close the position on unstake.** `unstake` now subtracts the paid amount from `StakingInfo.amount` and sets `isActive` from the remaining balance. Storage layout and the external interface stay the same. This is the state update Sapien shipped ([commit f647099](https://github.com/Sapien-io/sapien-contracts/commit/f647099b7988fa4d01fac6a9f3481d25e748527a)).
+
+```diff
+         require(info.isActive, "inactive");
+         uint256 amount = info.amount;
+         require(amount > 0, "zero");
+-        // @> VULN: staked balance is not deducted and isActive stays true
++        info.amount -= amount;
++        info.isActive = info.amount > 0;
+         token.transfer(msg.sender, amount);
+```
+
+**Why it stops the exploit.** The attack stakes 100, then calls `unstake` four times on the same `orderId`. After the first payout the patched position holds 0 and `isActive` is false, so the second `unstake` reverts `inactive`. Because `run()` is one transaction, that revert unwinds the stake and the first payout: the attacker still holds 100 SAPIEN and the pool still holds the other depositors' 900. An honest unstake still pays the recorded 100 once.
+
+**Provenance.** Quantstamp SAP-1 recommended updating the staking position on unstake. The client first deducted the balance in [4a45a4a](https://github.com/Sapien-io/sapien-contracts/commit/4a45a4a7cf52ee0421ad6a4683fe7e57c1af3b04), then shipped `info.amount -= amount; info.isActive = info.amount > 0` in f647099. This reduction unstakes the full recorded amount in one call, so those two writes close the position. The same commit also added lock-period and amount checks that this model does not include. The shipped `unstake` wrote state after the transfer; the patch writes it first.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol](patch/src/test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont.sol); [test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont_patch.sol](test/62035-missing-balance-deduction-in-unstaking-functions-allows-cont_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unstake_repeats` (control, original code) | PASS: attacker holds 400 SAPIEN, the position stays 100 and active, the pool is left with 600 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `inactive`; attacker still holds 100, the pool still holds 900 |
+| `test_patched_stakeAndUnstakeOnce` (honest stake and unstake) | PASS: 100 paid once, position closed, second unstake reverts `inactive`, other 900 intact |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed staking contract. "Go to the fix" stops on the second `unstake`, where `require(info.isActive)` reverts `inactive`.
+
 ## How to reproduce
 
 ```bash
