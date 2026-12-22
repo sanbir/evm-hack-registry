@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the requested split piece to the withdrawer and keep the remainder in the pool",
+  "summary": "`iWithdraw` now pays and transfers `_A`, the `_amt`-sized piece returned by `split`, and keeps `_B`, the remainder, as the pool NFT. A 1-unit withdraw returns 1 unit, so the 2000-unit pool stays with the LPs.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/3300d4cea4d586ba55166e17fa9f279a48544288",
+    "note": "Cyfrin recommended swapping the A/B assignment in iWithdraw; STBL fixed it in commit 3300d4c, which Cyfrin verified as 'Pool now keeps NFT_B and transfers NFT_A to the withdrawer' (https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-06-17-cyfrin-stbl-ess-v2.0.md). The commit's repository is not publicly readable, so the patch applies that verified behaviour to the PoC's model: the transfer, the new NFTID and the payout amount all use the correct piece. The finding also notes the same inversion in iRedeem, which this PoC does not model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol",
+      "patched": "patch/src/test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol"
+    }
+  ],
+  "test": "test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker took remainder",
+    "label": "Reverts with \"attacker took remainder\": withdraw(1) pays back 1 unit and the pool keeps its 2000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 145,
+    "title": "Fix: the 1-unit piece goes to the caller",
+    "text": "split returned A worth 1 and B worth 2000. iWithdraw now transfers A to the caller and sets NFTID to B, so the pool NFT stays at 2000 and the payout is A's value, 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Same attack: the attacker mints a 1-unit YLD NFT",
+      "text": "The pool custodies an NFT worth 2000, split evenly between two LPs, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The 1 unit is deposited into the pool",
+      "text": "totalSupply becomes 2001 and the attacker's share is 1, so withdraw(1) passes the share check."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "withdraw(1) splits the pool NFT",
+      "text": "split still returns A, the 1-unit slice, and B, the 2000-unit remainder."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 145,
+      "title": "Fix: A, the requested slice, is sent to the caller",
+      "text": "The caller receives the 1-unit piece and NFTID becomes B, so the pool NFT is still worth 2000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 147,
+      "title": "Only 1 unit of value is paid out",
+      "text": "taken is A's value, 1. The attacker ends with the 1 unit it deposited, and the pool keeps 2000."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "The attack's own check fails",
+      "text": "The Exploit requires a balance of 2000. It holds 1, so run() reverts with \"attacker took remainder\" and nothing changes."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the deposited NFT's assetID to match the pool's AssetID in iDeposit",
+  "summary": "iDeposit now checks `meta.assetID == AssetID` right after reading the NFT's metadata, before the NFT or its value move and before the `NFTID == 0` branch. A foreign-asset NFT can no longer become the pooled position on the first deposit, so the pool never gets poisoned and later deposits and redeem keep working.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/08f6ad6711d7d24875ec761fbb6b2597dad1ab3d",
+    "note": "STBL fixed the finding in commit 08f6ad6 and Cyfrin verified it as the recommended mitigation: an assetID check in iDeposit right after the metadata read and before the NFTID branch, reusing STBL_InvalidAsset. The commit's repository is not public (GitHub returns 404), so the diff could not be read; the patch implements the fix as the report's mitigation and Cyfrin's verification note describe it. The model uses a require string instead of the custom error, matching how its merge() reports STBL_InvalidAsset. The stale VULN comment in the first-deposit branch is removed so the lines after it keep their numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol",
+      "patched": "patch/src/test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol"
+    }
+  ],
+  "test": "test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "STBL_InvalidAsset",
+    "label": "Reverts with STBL_InvalidAsset: NFT 2 and its 1 VAL never enter the pool, NFTID stays 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 100,
+    "title": "Fix: the first deposit is checked against the pool's asset",
+    "text": "iDeposit compares the NFT's assetID (2) with the pool's AssetID (1) before it takes the NFT or its value. They differ, so the call reverts with STBL_InvalidAsset. NFTID stays 0, the pool holds no VAL, and the attacker keeps NFT 2 and its 1 VAL."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same attack: the attacker deposits wrong-asset NFT 2",
+      "text": "run() starts exactly as before. The pool's AssetID is 1, NFT 2 was minted for asset 2 with 1 VAL of value, and the pool is empty."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 99,
+      "title": "iDeposit reads the NFT's metadata",
+      "text": "As before, the pool loads MetaData for NFT 2: assetID 2, stableValueNet 1 VAL. The original code used only stableValueNet from it."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 100,
+      "title": "Fix: assetID 2 is not the pool's AssetID 1",
+      "text": "The new check runs before the NFT transfer, the value pull and the NFTID == 0 branch, so it covers the first deposit too. It reverts with STBL_InvalidAsset and run() reverts with it: nothing is locked and the pool stays open for the asset-1 deposit."
+    }
+  ]
+}

@@ -62,3 +62,58 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **burnPacketFromInventory swap-pops the tail packet into the burned slot but never updates the moved packet's _packetInventoryIdx, so a later **. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Write the moved packet's new index and delete the burned packet's index.** `burnPacketFromInventory`
+still swaps the last packet into the burned slot and pops the tail. It now reads the last packet id
+once, sets that packet's `_packetInventoryIdx` to the slot it moved into, and deletes the burned
+packet's entry. Nothing else changes: the storage layout, the interface and `addPacketsToInventory`
+are as before.
+
+```diff
+     function burnPacketFromInventory(uint256 packetId) external {
+         uint256 idx = _packetInventoryIdx[packetId];
+-
+-        _packetInventory[packetTypeId][idx] = _packetInventory[packetTypeId][_packetInventory[packetTypeId].length - 1];
+-        _packetInventory[packetTypeId].pop(); // @> swap-pop removes the entry but never sets _packetInventoryIdx[movedPacket]=idx nor deletes _packetInventoryIdx[packetId] — the moved packet's index goes stale (OOB)
++        uint256 lastPacketId = _packetInventory[packetTypeId][_packetInventory[packetTypeId].length - 1];
++        _packetInventory[packetTypeId][idx] = lastPacketId;
++        _packetInventoryIdx[lastPacketId] = idx; // FIX: the moved packet's index follows it to its new slot
++        delete _packetInventoryIdx[packetId]; // FIX: the burned packet's index is cleared
++        _packetInventory[packetTypeId].pop();
+     }
+```
+
+**Why it stops the exploit.** The run seeds P1, P2 and P3 (indexes 0, 1, 2) and burns P1, which
+moves P3 into slot 0. On the original code P3's index stays at 2 while the array shrinks to length
+2, so burning P3 reads slot 2 and reverts with `Panic(0x32)`. With the fix P3's index becomes 0, the
+burn of P3 succeeds and leaves only P2. The run's check that the burn reverted fails with
+`harm not reproduced: buggy burn of moved packet must revert (OOB)`, the whole run is rolled back
+and the sink holds 0 LOCKED-PACKET. Writing the moved index before deleting the burned one also
+covers burning the tail packet, where both ids are the same and the entry ends up deleted.
+
+**Provenance.** Pashov Audit Group's
+[RipIt review](https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md)
+(H-01) recommends exactly these two writes, and the report marks the finding Resolved. Its
+fixes-review commit is in the RipIt repository, which is not public, so the shipped change could not
+be read; the patch applies the recommended diff as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol](patch/src/test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol);
+[test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause_patch.sol](test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_movedPacketBecomesPermanentlyUnremovable` (control, original code) | PASS: after burning P1 the length is 2 and P3's index is still 2; burning P3 reverts; 1 LOCKED-PACKET marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not reproduced: …`; 0 marked; on the same sequence P3's index is 0 and P3 burns, leaving P2 at index 0 |
+| `test_patched_inventoryIndicesStayConsistent` (functionality) | PASS: burns from the tail, head and middle plus re-adding P3 and adding P4 keep every recorded index equal to its slot; the inventory drains to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed store. "Go to the fix" stops on the line that sets P3's index to 0 after
+the swap.

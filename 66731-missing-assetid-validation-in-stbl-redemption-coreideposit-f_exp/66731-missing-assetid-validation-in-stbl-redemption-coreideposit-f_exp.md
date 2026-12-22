@@ -84,6 +84,59 @@ flowchart TD
 
 After reading `MetaData`, require `meta.assetID == AssetID` before the `NFTID == 0` branch. `STBL_InvalidAsset` is the error `merge` already uses.
 
+## Fix
+
+**Require the deposited NFT's assetID to match the pool's AssetID in iDeposit.** `iDeposit`
+checks `meta.assetID == AssetID` right after it reads the NFT's metadata, before the NFT or its
+value move and before the `NFTID == 0` branch, so the first deposit is checked too. The stale
+`VULN` comment in that branch goes; storage layout, `merge`, `redeem` and the interface do not change.
+This is the fix STBL shipped ([commit 08f6ad6](https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/08f6ad6711d7d24875ec761fbb6b2597dad1ab3d)), as Cyfrin's verification describes it.
+
+```diff
+     function iDeposit(uint256 id) external {
+         YLD.Meta memory meta = yld.getNFTData(id);
++        require(meta.assetID == AssetID, "STBL_InvalidAsset"); // FIX: only the pool's asset, first deposit included
+         yld.transferFrom(msg.sender, address(this), id);
+         require(valueToken.transferFrom(msg.sender, address(this), meta.stableValueNet), "value");
+         if (NFTID == 0) {
+-            // @> VULN: first deposit stores _id and never checks MetaData.assetID == AssetID
+             NFTID = id;
+         } else {
+             NFTID = splitter.merge(NFTID, id);
+```
+
+**Why it stops the exploit.** The attack needs the empty pool to accept NFT 2 (asset 2) as its
+first deposit. The check compares asset 2 with the pool's `AssetID` 1 and reverts with
+`STBL_InvalidAsset`, so `run()` reverts: `NFTID` stays 0, the pool holds 0 VAL, and the attacker
+keeps NFT 2 and its 1 VAL. The honest LP's 10000 VAL asset-1 deposit then goes through and
+`redeem` pays it back.
+
+**Provenance.** The report's mitigation is an `assetID` check in `iDeposit` after the metadata
+read and before the `NFTID` branch, reusing `STBL_InvalidAsset`. STBL fixed it in commit 08f6ad6
+and Cyfrin verified that the incoming NFT's `assetId` is now checked against the pool's. That
+repository is not public, so the commit's diff could not be read; the patch implements the check
+as the report and the verification note describe it. The model reports the error as a require
+string, as its `merge` already does, instead of the custom error.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol](patch/src/test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol);
+[test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f_patch.sol](test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_asset_locks_1_ether_and_bricks_pool` (control, original code) | PASS: 1 VAL locked, `NFTID` = 2, the LP deposit and `redeem` revert |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `STBL_InvalidAsset`; `NFTID` 0, pool holds 0 VAL; the LP then deposits 10000 VAL and redeems it |
+| `test_patched_depositMergeAndRedeemStillWork` (pool still works) | PASS: first deposit and a merged second deposit (10500 VAL of shares), foreign NFT rejected, `redeem` returns all 10500 VAL |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new `assetID` check, where the
+first deposit reverts.
+
 ## How to reproduce
 
 ```bash

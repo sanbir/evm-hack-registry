@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict the fee claims to the fee manager and bind each target's fee type",
+  "summary": "`claimCollectorRewards` and `claimNFTUnderlying` now require the fee manager, and `_pullAndSplit` requires the claim's `feeType` to equal the fee type the fee manager bound to the target with `setTargetFeeType`. A caller can no longer pick `ROYALTY_FEE` for fees whose target is not bound to it, so the claim reverts and the 100,000 crvUSD stay with the NFT fee source.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/97587ed3688ff62ab67e292719bbd4a33140b264/test/unit/core/collectors/FeeCollector.test.js",
+    "note": "Pashov marks H-08 Resolved; the fixes-review repository is private. RAAC's later core-contracts release (Guardian bounty repository) shows the shipped behaviour: both claim functions revert with AccessControlUnauthorizedAccount for callers without FEE_MANAGER_ROLE (docs/core/collectors/FeeCollector.md, FeeCollector.test.js), and claims revert with TargetFeeTypeMismatch unless feeType equals the fee type set for the target with setTargetFeeType (IFeeCollector.sol). The FeeCollector source itself is not in that repository, so the patch reimplements both checks in the PoC's model: a feeManager address set to the deployer stands in for FEE_MANAGER_ROLE, and a targetFeeType mapping appended after the last state variable stands in for the target fee-type binding. In this model the Exploit deploys the collector and therefore holds the fee-manager role, so the replay is stopped by the fee-type binding; the role check is shown by test_patched_strangerCannotClaim."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol",
+      "patched": "patch/src/test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol"
+    }
+  ],
+  "test": "test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee type",
+    "label": "Reverts with \"fee type\": veRAAC receives nothing and the NFT fee source keeps its 100,000 crvUSD"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 121,
+    "title": "Fix: the claim's fee type must match the target's bound fee type",
+    "text": "The fee manager never bound the NFT fee source to ROYALTY_FEE, so targetFeeType[source] does not equal the ROYALTY_FEE the caller passed. The require fails with \"fee type\" before any crvUSD is pulled, and the whole claim reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Same attack: claimNFTUnderlying with ROYALTY_FEE",
+      "text": "run() starts as before. The source holds 100,000 crvUSD of NFT mint fees and has approved the collector; the call asks for them as ROYALTY_FEE, which would pay veRAAC."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 80,
+      "title": "The new fee-manager check",
+      "text": "claimNFTUnderlying now runs onlyFeeManager first. In this model the Exploit deployed the collector, so it is the fee manager and the check passes; a call from any other address reverts here with \"fee manager\"."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 120,
+      "title": "The target is whitelisted (unchanged)",
+      "text": "The NFT fee source is on the whitelist, as before. Whitelisting alone no longer decides how its fees are split."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 121,
+      "title": "Fix: ROYALTY_FEE is not the source's fee type",
+      "text": "The fee type comes from the fee manager's binding for the target, not from the caller. The source was never bound to ROYALTY_FEE, so the claim reverts with \"fee type\": nothing is pulled, veRAAC receives 0 and the source keeps 100,000 crvUSD."
+    }
+  ]
+}

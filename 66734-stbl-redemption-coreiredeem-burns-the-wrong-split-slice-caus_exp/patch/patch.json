@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the remainder as the pool and burn the _amt slice",
+  "summary": "`iRedeem` now stores `_B` (the remainder) as the pool NFT, approves `stableValueNet(_A)` and passes `_A` (worth exactly `_amt`) to `issuer.withdraw`. The burn always equals the USST the redeemer paid, so small redeems no longer revert and large ones leave nothing behind.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/f6a7fe7a75b1e298a10ac5ca82192514ca5ac382",
+    "note": "STBL fixed the finding in commit f6a7fe7; Cyfrin verified that iRedeem now keeps _B as NFTID and passes _A to issuer.withdraw. The commit's repository is not public (GitHub returns 404), so the patch follows Cyfrin's verification note and its recommendation to approve the burned slice's stableValueNet. Cyfrin also suggests resetting the allowance after the burn; in this model the issuer's transferFrom pulls exactly the approved amount, so the allowance already ends at 0 and no extra line is added. Line count and storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66734-stbl-redemption-coreiredeem-burns-the-wrong-split-slice-caus.sol",
+      "patched": "patch/src/test/66734-stbl-redemption-coreiredeem-burns-the-wrong-split-slice-caus.sol"
+    }
+  ],
+  "test": "test/66734-stbl-redemption-coreiredeem-burns-the-wrong-split-slice-caus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "small redeem passed",
+    "label": "Reverts with small redeem passed: the 1 USST redeem now succeeds, burning exactly 1, so no redeem is blocked and no USST is stranded in Redemption"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 111,
+    "title": "Fix: the pool keeps _B, the remainder",
+    "text": "nftId is set to _B, worth poolSVN - _amt (99 USST on the 1 USST redeem). _A, worth exactly _amt, is the slice that goes to issuer.withdraw, and the approval is its stableValueNet, so the burn equals what the redeemer pays."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 106,
+      "title": "Same run: the pool NFT is worth 100 USST",
+      "text": "deposit() stores that id. The redeemer holds 60 USST and has approved the redemption contract, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "split mints _A worth the requested amount (unchanged)",
+      "text": "On the 1 USST attempt, _A is worth 1 and _B is worth 99."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 111,
+      "title": "Fix: the pool keeps _B, the remainder",
+      "text": "nftId becomes _B, worth 99. _A, the 1 USST slice the user asked to redeem, is the one to burn."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 114,
+      "title": "The approval is the burned slice's value",
+      "text": "burned is stableValueNet(_A) = 1 USST, the same amount the redeemer just paid. The issuer is approved for exactly that."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 86,
+      "title": "withdraw pulls 1 USST and burns it",
+      "text": "The allowance covers the burn, so the transferFrom that reverted on the original code now goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The 1 USST redeem did not revert",
+      "text": "The run requires the small redeem to fail. It succeeded, so revert(\"small redeem passed\") rolls the whole run back: no 60 USST redeem runs and Redemption holds 0 USST."
+    }
+  ]
+}

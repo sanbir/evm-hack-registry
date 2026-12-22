@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give every Dinero withdrawal request its own upxETH holder",
+  "summary": "`_initiateWithdrawImpl` now deploys a `DineroCooldownHolder` per request and has it call `initiateRedemption` with itself as receiver, as Notional shipped in notional-v4 PR #20. Finalize redeems `upxETH.balanceOf(holder, i)`, which is only that request's part of a shared batch, so the first finalizer can no longer burn the next request's upxETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/20",
+    "note": "The Sherlock finding recommended per-request balance mappings (upxETHBalanceOfRequest / latestUpxETHBalance). Notional instead moved each request's upxETH into its own DineroCooldownHolder clone (PR #20, merge 5e4786c) and made the request id the holder address. The patch applies that design to the reduction: the holder holds the batch range, starts the redemption with itself as receiver and finalizes by redeeming its own balance; the manager's canFinalizeWithdrawRequest reads the holder's range and balance. Deviations, all forced by the reduction: the holder is created with `new` (the model has no Clones / AbstractWithdrawRequestManager initializer), it pulls the pxETH with transferFrom after an approve (the model's pxETH has no transfer()), and an explicit `msg.sender == manager` check stands in for ClonedCoolDownHolder's onlyManager. The PR's other change in canFinalizeWithdrawRequest (`>` to `>=` on outstandingRedemptions) is a separate issue and is left out. s_batchNonce is kept, unused, for the storage layout."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol",
+      "patched": "patch/src/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol"
+    }
+  ],
+  "test": "test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "A took 64",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"A took 64\": the attacker's finalize returns only its own 40 WETH, nothing reaches the sink"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 172,
+    "title": "Fix: the attacker's holder redeems only its own 40 upxETH",
+    "text": "requestId is the attacker's holder. finalizeCooldown loops batches 1 to 2 and redeems the holder's own balance: 32 in batch 1 and 8 in batch 2. The victim's 24 in batch 2 sits in the victim's holder, so it is not burned. The attacker is paid 40 WETH, not 64."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Same attack: Pirex is funded with 80 ETH",
+      "text": "run() starts exactly as before. The 80 ETH is what both 40 ETH redemptions will pay out."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 154,
+      "title": "The attacker's request gets its own holder",
+      "text": "_initiateWithdrawImpl deploys a DineroCooldownHolder. The holder pulls the 40 pxETH and calls initiateRedemption with itself as the receiver, so the upxETH is minted to the holder, not to the manager."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "The 8 ETH remainder still lands in the open batch 2",
+      "text": "The Pirex loop is unchanged. Batch 1 gets 32 and batch 2 gets the 8 remainder, both owned by the attacker's holder."
+    },
+    {
+      "contract": "exploit",
+      "line": 234,
+      "title": "The victim opens a 40 pxETH withdrawal",
+      "text": "Their range is still batches 2 and 3, and their 24 still goes into batch 2. It is minted to the victim's own holder, so batch 2 is split 8 and 24 across two holders."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 172,
+      "title": "Fix: the attacker finalizes and is paid only 40",
+      "text": "The holder redeems its own 32 from batch 1 and 8 from batch 2. The victim's 24 is untouched and the victim is later paid the full 40."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The exploit's check fails: \"A took 64\"",
+      "text": "gotA is 40, not 64. run() reverts and the whole attack is rolled back, so no WETH reaches the sink."
+    }
+  ]
+}

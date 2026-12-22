@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Walk the checkpoint ticks upward with a strict `<` bound",
+  "summary": "`runCheckpoint` no longer steps from `lastTick` toward `currentTick` until `tick != currentTick` is false. It walks upward from the lower of the two ticks while `tick <` the higher one, so the loop ends after the last tick below the target even when `currentTick` is not a multiple of `tickSpacing`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OpenZeppelin/uniswap-hooks/commit/5e4212978e55eb5507a639034b69328e8f017774",
+    "note": "OpenZeppelin's audit recommended computing the step from the direction and the tick difference; the team instead shipped PR #80 (commit 5e42129), which splits on direction and iterates upward with a strict `<` bound. The patch applies that loop shape verbatim to the PoC's reduced runCheckpoint (key.tickSpacing is the tickSpacing parameter; the getTickInfo reads stay reduced to the PoC's per-tick double). The commit's other change, caching lastTick before slot0 is overwritten, has no counterpart in the reduced function, which takes lastTick as a parameter. The AntiSandwichHookFixed contract already in the file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62524-infinite-loop-in-tick-iteration-due-to-misaligned-current-ti.sol",
+      "patched": "patch/src/test/62524-infinite-loop-in-tick-iteration-due-to-misaligned-current-ti.sol"
+    }
+  ],
+  "test": "test/62524-infinite-loop-in-tick-iteration-due-to-misaligned-current-ti_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "misaligned checkpoint unexpectedly terminated",
+    "label": "Reverts with misaligned checkpoint unexpectedly terminated: the checkpoint finishes after 1 tick, so no LOCKED-POOL marker is minted to the sink"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 77,
+    "title": "Fix: the walk exits once it reaches or passes currentTick",
+    "text": "With lastTick 0, currentTick 5 and tickSpacing 10, the loop runs while tick < 5: it records tick 0, steps to 10 and exits. The off-grid currentTick can no longer be stepped over, so the checkpoint returns instead of burning the 30M gas budget."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same run: a misaligned checkpoint with 30M gas",
+      "text": "run() starts as before: it calls runCheckpoint(0, 5, 10) with a full-block 30M gas budget. 5 is not a multiple of the tick spacing 10."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 69,
+      "title": "Pick the direction",
+      "text": "currentTick 5 is not below lastTick 0, so the walk takes the upward branch from lastTick."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 77,
+      "title": "Fix: strict `<` bound",
+      "text": "The loop condition is tick < currentTick, not tick != currentTick. Tick 0 is below 5, so it is walked; tick 10 is not, so the loop exits."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 81,
+      "title": "One tick recorded",
+      "text": "The per-tick record runs once, for tick 0. The call returns successfully."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The pool is not bricked",
+      "text": "The run requires the misaligned checkpoint to have reverted. It returned, so require reverts with misaligned checkpoint unexpectedly terminated, the run is rolled back and the sink holds 0 LOCKED-POOL."
+    }
+  ]
+}

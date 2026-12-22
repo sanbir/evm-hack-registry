@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow the pool update only while user operations are paused",
+  "summary": "`updatePool` now requires the pool to be paused (`whenPaused`) and `donate` requires it to be unpaused (`whenNotPaused`), with an admin-only `pause`/`unpause`. A user operation can no longer land between the pool update and the state it reads, so the attack's donate-then-update sequence reverts with `ExpectedPause()`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Telos-Consilium/ouroboros-contracts/commit/85076ff47855346d23945e446cf4edac9bad41f9",
+    "note": "Pashov H-02 (YuzuUSD review, 2025-08-28) recommended making updatePool() callable only while paused and/or a cooldown after admin updates. Yuzu's fix commit 85076ff (\"fix: [H-02]\", in the fixes-review commit b4f1d18) added `whenPaused` to YuzuILP.updatePool() and a `currentPoolSize` argument that must equal the stored poolSize. In YuzuProto, deposits and redemptions were already `whenNotPaused` and pause()/unpause() were ADMIN_ROLE-only. This reduction has no pause state, so the patch adds it after the existing variable (`reserve` stays in slot 0, `paused` takes slot 1; `admin` is an immutable set to the deployer), makes donate() `whenNotPaused` like the real deposit path, and adopts the `whenPaused` part of the fix. The `currentPoolSize` argument is left out because the model's updatePool() is a no-argument view that the unchanged Exploit calls; the pause alone removes the interleaving. In this model the Exploit deploys the Vulnerable and so is its admin, but the attack never pauses and the update cannot run while donations are open."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "patched": "patch/src/test/62757-yuzu-nonatomic-updatepool.sol"
+    }
+  ],
+  "test": "test/62757-yuzu-nonatomic-updatepool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExpectedPause()",
+    "label": "Reverts with ExpectedPause(): the pool update cannot run while user operations are open, so the donation is rolled back and the reserve stays 100"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+    "line": 23,
+    "occurrence": 4,
+    "title": "Fix: the pool update reverts while the pool is not paused",
+    "text": "attack() calls updatePool() right after its donation. The patched updatePool() is `whenPaused` and the pool is still open for user operations, so the call reverts with ExpectedPause(); attack() passes the revert up and the whole attack, donation included, is undone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "line": 22,
+      "occurrence": 1,
+      "title": "Same attack: attack() starts",
+      "text": "attack() is entered as before. The Exploit holds the Vulnerable it deployed; the reserve is 100 and the pool is not paused."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "line": 23,
+      "occurrence": 1,
+      "title": "The donation still goes through",
+      "text": "attack() calls donate(100). It is a user operation and the pool is open, so `whenNotPaused` lets it through and the reserve becomes 200."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "line": 23,
+      "occurrence": 3,
+      "title": "Pool update right after the donation",
+      "text": "donate() has returned. attack() now calls updatePool() in the same sequence, expecting it to read the shifted reserve (1000 / 200 = 5)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "line": 23,
+      "occurrence": 4,
+      "title": "Fix: updatePool() reverts with ExpectedPause()",
+      "text": "The pool update is `whenPaused`. User operations are still open, so it reverts instead of returning 5; attack() reverts with it, the donation is rolled back and the reserve stays 100."
+    }
+  ]
+}

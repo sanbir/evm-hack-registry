@@ -1,0 +1,11 @@
+--- a/test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol
++++ b/test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol
+@@ -27,7 +27,7 @@
+     }
+ 
+     function bridgeOut(uint256 originalAmount) external payable {
+-        require(msg.value == originalAmount, "principal");
++        require(msg.value == originalAmount + originalAmount * FEE_BPS / 10_000, "principal plus fee");
+         queue.push(Deposit({user: msg.sender, amount: originalAmount}));
+     }
+ 

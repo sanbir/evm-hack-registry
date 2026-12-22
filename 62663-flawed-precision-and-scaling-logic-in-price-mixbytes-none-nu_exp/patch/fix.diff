@@ -1,0 +1,28 @@
+--- a/test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol
++++ b/test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol
+@@ -51,15 +51,21 @@
+             (, int256 feedPrice,,,) = cfg.feed.latestRoundData();
+             if (cfg.isInverted) {
+                 uint256 multiplier =
+-                    (10 ** uint256(assetDecimals)) * (10 ** uint256(cfg.feed.decimals())) / uint256(feedPrice);
+-                // @> VULN: both exponents are reapplied, so each inverted feed inflates the scale by 10**assetDecimals
+-                highPrecisionPrice = highPrecisionPrice * multiplier;
++                    PRECISION * (10 ** uint256(cfg.feed.decimals())) / uint256(feedPrice);
++                // FIX: the rate is on the 1e36 scale and is divided back out, so the accumulator stays at 1e36
++                highPrecisionPrice = highPrecisionPrice * multiplier / PRECISION;
+             } else {
+                 highPrecisionPrice = highPrecisionPrice * uint256(feedPrice) / (10 ** uint256(currentDecimals));
+             }
+         }
+-        return highPrecisionPrice / PRECISION;
++        return highPrecisionPrice * (10 ** decimals()) / PRECISION; // FIX: convert to output decimals once
+     }
++
++    /// Output decimals of price(): the last feed decides, as in the audited contract.
++    function decimals() public view returns (uint256) {
++        FeedCfg memory last = feeds[feeds.length - 1];
++        return last.isInverted ? uint256(assetDecimals) : uint256(last.feed.decimals());
++    }
+ }
+ 
+ contract Stable {

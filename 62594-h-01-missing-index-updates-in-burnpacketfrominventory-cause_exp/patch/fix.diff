@@ -1,0 +1,17 @@
+--- a/test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol
++++ b/test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol
+@@ -74,9 +74,11 @@
+ 
+     function burnPacketFromInventory(uint256 packetId) external {
+         uint256 idx = _packetInventoryIdx[packetId];
+-
+-        _packetInventory[packetTypeId][idx] = _packetInventory[packetTypeId][_packetInventory[packetTypeId].length - 1];
+-        _packetInventory[packetTypeId].pop(); // @> swap-pop removes the entry but never sets _packetInventoryIdx[movedPacket]=idx nor deletes _packetInventoryIdx[packetId] — the moved packet's index goes stale (OOB)
++        uint256 lastPacketId = _packetInventory[packetTypeId][_packetInventory[packetTypeId].length - 1];
++        _packetInventory[packetTypeId][idx] = lastPacketId;
++        _packetInventoryIdx[lastPacketId] = idx; // FIX: the moved packet's index follows it to its new slot
++        delete _packetInventoryIdx[packetId]; // FIX: the burned packet's index is cleared
++        _packetInventory[packetTypeId].pop();
+     }
+ 
+     // --- read-only helpers for the driver's assertions (not part of the bug) ---

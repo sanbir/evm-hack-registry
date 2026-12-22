@@ -82,6 +82,47 @@ The user loses the 1000 USDC they authorized and receives 0 WETH. The relayer re
 
 Require the delivered output to meet `toAmountAfterFeeSlippage` for exactIn as well as exactOut, and require the PMM receiver to be the router before the external settlement.
 
+## Fix
+
+**Require the PMM output to go to the router and enforce the output floor on exactIn.** `settle` now rejects a PMM order whose `receiver` is not the router or whose `packedCommands` is non-zero, and checks `receiverAmount >= toAmountAfterFeeSlippage` for every order, not only exactOut. The unused `isExactOut` flag is removed. The signed hash, the storage and the external interface are unchanged. This is the fix Bebop shipped in [bebop-rfqa commit 9db95bc](https://github.com/bebop-dex/bebop-rfqa/commit/9db95bc2b423d9317c149e90a70ae51565e26367).
+
+```diff
+         require(pmm.takerAmount > 0 && pmm.makerAmount > 0, "UnexpectedAmount");
+-        // receiver and packedCommands are decoded and then discarded
++        require(pmm.receiver == address(this), "InvalidPmmReceiver");
++        require(pmm.packedCommands == 0, "UnsupportedPmmCommand");
+         require(ERC20(order.fromToken).transferFrom(order.tokensOwner, address(this), order.fromAmount), "pull"); // STORY4
+         require(ERC20(order.toToken).transferFrom(pmm.maker, pmm.receiver, pmm.makerAmount), "maker"); // STORY5
+         uint256 receiverAmount = ERC20(order.toToken).balanceOf(address(this));
+-        bool isExactOut = order.limitAmount < 0;
+         uint256 toAmountAfterFeeSlippage = order.toAmount;
+-        require(!isExactOut || receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation"); // @> VULN: exactIn skips the quote floor
+-        // FIX: require(receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation");
++        require(receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation");
+         require(order.limitAmount <= 0 || receiverAmount >= uint256(order.limitAmount), "LimitAmountViolation");
+```
+
+**Why it stops the exploit.** The relayer's PMM order sets `receiver` to the relayer. The patched `settle` checks the receiver before any transfer and reverts with `InvalidPmmReceiver`, so the user's 1000 USDC is never pulled, the maker keeps its 0.5 WETH and the relayer gets nothing. If a relayer kept the router as receiver but under-filled the order (1 wei WETH), the exactIn floor would now revert with `LimitAmountViolation`. A non-zero PMM command (native delivery) reverts with `UnsupportedPmmCommand`.
+
+**Provenance.** Bebop's commit 9db95bc adds the receiver and `packed_commands` checks to `BebopPmmHelper._decodeSinglePmm` and removes the `!ctx.calc.isExactOut ||` short-circuit from both payout checks in `BebopRouter._executeSwapCore`, as Cyfrin recommended. The patch applies those three checks to this reduction's single-PMM `settle`. The commit's other changes (aggregate-path command checks, fee distribution, refunds) concern paths this model does not have.
+
+**Verified with Foundry.** Patched source: [patch/src/test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol](patch/src/test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol). Test: [test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by_patch.sol](test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by_patch.sol).
+
+```bash
+cd 66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_relayer_takes_half_weth_user_gets_zero` (control, original code) | PASS: user 0 USDC and 0 WETH, relayer 0.5 WETH, router 1000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InvalidPmmReceiver`; user keeps 1000 USDC, maker keeps 0.5 WETH, relayer 0 WETH, router 0 USDC |
+| `test_patched_honestExactInSettlePaysUser` (functionality) | PASS: an exactIn order with `limitAmount` 0 and the router as PMM receiver pays the user 0.5 WETH for 1000 USDC |
+| `test_patched_honestExactOutSettlePaysUser` (functionality) | PASS: an exactOut order pays the user 0.5 WETH |
+| `test_patched_underfillAndNativeCommandRejected` | PASS: a 1 wei fill reverts with `LimitAmountViolation`, a non-zero command reverts with `UnsupportedPmmCommand`; the user keeps 1000 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the new receiver check in `settle`, where the call reverts before the user's USDC is pulled.
+
 ## How to reproduce
 
 ```bash

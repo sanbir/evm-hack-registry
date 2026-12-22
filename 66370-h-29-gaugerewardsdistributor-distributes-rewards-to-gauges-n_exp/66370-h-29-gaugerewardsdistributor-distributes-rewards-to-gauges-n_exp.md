@@ -80,6 +80,41 @@ flowchart TD
 
 The caller who stakes in the unregistered gauge receives 50 RAAC that the registration list assigned entirely to gauge A. Gauge A's stakers are short 50 RAAC of that distribution. A gauge that cannot account for the token keeps the tokens instead of crediting them, which is the second consequence called out in the review.
 
+## Fix
+
+**Pay only gauges registered for the reward token.** `distributeRewards()` copies an active gauge into the cycle only when `gaugeRewardTokens[gauge][token]` is set, so an active gauge that was never passed to `addGaugeRewardToken` gets no share. The guard replaces the PoC's `fixedMode` switch; storage layout, the constructor and the external interface are unchanged.
+
+```diff
+         for (uint256 i = 0; i < activeGauges.length; i++) {
+             // FIX: if (gaugeRewardTokens[activeGauges[i]][address(token)]) { ... }
+-            if (!fixedMode || gaugeRewardTokens[activeGauges[i]][address(token)]) {
+-                allActiveGauges[count] = activeGauges[i]; // @> VULN: every active gauge is paid, registered or not
++            if (gaugeRewardTokens[activeGauges[i]][address(token)]) {
++                allActiveGauges[count] = activeGauges[i]; // only gauges registered for this token join the cycle
+                 count++;
+                 if (count >= MAX_ACTIVE_GAUGES) break;
+             }
+```
+
+**Why it stops the exploit.** The attack relies on gauge B, active but unregistered, being stored in the cycle and taking half the balance. On the patched code B fails the registration check, the cycle holds only gauge A, and the share is 100 RAAC / 1. Gauge A receives all 100 RAAC, B is never approved or notified, and B's staker claims 0. The exploit's own `require(... == 50 ether, "attacker gauge took 50")` then reverts.
+
+**Provenance.** The guard recommended in finding H-29 of the Pashov Audit Group review of Regnum Aurum (2025-05-06), applied unconditionally. Regnum Aurum's contracts repository is private and the review's markdown is no longer published in `pashov/audits`, so the fix the team shipped could not be checked.
+
+**Verified with Foundry.** Patched contracts: [patch/src/test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol](patch/src/test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol). Test: [test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol](test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol).
+
+```bash
+cd 66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unregistered_gauge_takes_half` (control, original code) | PASS: the caller receives 50 RAAC, gauge A is left with 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker gauge took 50`; replayed alone, the distribution pays gauge A 100 RAAC, gauge B 0, one gauge in the cycle |
+| `test_patched_registeredGaugesShareRewards` (functionality) | PASS: two registered gauges get 50 RAAC each, an active unregistered gauge gets 0, and a registered gauge's staker claims its 50 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the registration check rejecting gauge B.
+
 ## How to reproduce
 
 ```bash

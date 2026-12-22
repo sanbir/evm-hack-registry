@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give each withdrawal its own cooldown holder and use its address as the request id",
+  "summary": "initiateWithdraw no longer runs `++s_batchNonce` to make the request id unique. It deploys a `DineroCooldownHolder` that redeems the pxETH and keeps the batch range, and returns the holder's address as the id, as Notional shipped in notional-v4 PR #20. With no counter left to overflow, a withdrawal still goes through when the old `uint16` nonce sits at 65535.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/20/files",
+    "note": "The finding recommended a uint120 nonce with a delta-encoded batch range. Notional instead removed the nonce: PR #20 (merge commit 5e4786c, 'Bugfix/dinero batch ids') moves each redemption into a per-request DineroCooldownHolder clone and returns the holder's address as the request id. The patch applies that change to this PoC's reduction of _initiateWithdrawImpl. Deviations: the holder is created with `new` instead of an OpenZeppelin Clones copy of an implementation set up in _initialize; the holder pulls the pxETH with transferFrom after the manager approves it, because the PoC's pxETH double has no transfer(); the finalize side of the PR (_finalizeWithdrawImpl, canFinalizeWithdrawRequest) is not part of this reduction. `s_batchNonce`, MAX_BATCH_ID and the PoC's `_forceBatchNonce`/`batchNonce` helpers stay so the storage layout and the unchanged Exploit still compile; nothing reads or increments the counter any more."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi.sol",
+      "patched": "patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi.sol"
+    }
+  ],
+  "test": "test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The withdrawal goes through: 0 pxETH locked, all 50 pxETH handed to PirexETH for redemption"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 112,
+    "occurrence": 6,
+    "title": "Fix: the holder call returns and no counter is incremented",
+    "text": "startCooldown has returned. On the original manager the next step was `++s_batchNonce`, which reverted at 65535. The patched manager has no such step: it returns the holder's address as the request id (line 113), so the counter's value no longer matters and the withdrawal completes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Same attack: the old counter is at its uint16 max",
+      "text": "run() starts as before. The manager holds a depositor's 50 pxETH and `s_batchNonce` is seeded to 65535, the value that bricked every withdrawal on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The depositor calls initiateWithdraw",
+      "text": "On the original manager this call reverted on `++s_batchNonce` and the 50 pxETH stayed locked."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 110,
+      "title": "A fresh cooldown holder is deployed for this request",
+      "text": "The patched manager does not touch the counter. It creates a DineroCooldownHolder that will hold this request's pxETH, upxETH receipts and batch range."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 112,
+      "title": "The holder redeems the 50 pxETH from PirexETH",
+      "text": "startCooldown pulls the 50 pxETH from the manager, calls PirexETH.initiateRedemption and records the initial and final batch ids (5 and 5)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 112,
+      "occurrence": 6,
+      "title": "Fix: back from the holder, no ++s_batchNonce",
+      "text": "The redemption is done. Where the original code incremented the uint16 counter and reverted, the patched manager just returns the holder's address as the request id."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "occurrence": 4,
+      "title": "initiateWithdraw returns: nothing is locked",
+      "text": "The try succeeds, so the exploit's catch branch never marks the deposit as stuck. 0 pxETH is locked; all 50 pxETH is in redemption at PirexETH."
+    }
+  ]
+}

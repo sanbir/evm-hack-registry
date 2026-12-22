@@ -1,0 +1,29 @@
+--- a/test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol
++++ b/test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol
+@@ -114,12 +114,12 @@
+         return maxRarityId;
+     }
+ 
+-    // ── faithful double of the buggy lock: ignores weight proportions. With
+-    //    prizeCount = 1 it reserves a prize only for rarity 1 (the `1:0:0` case
+-    //    described in the finding); higher rarities are left with zero. ──
+-    function lockPrizesForSpin(uint256 prizeCount) external {
++    // ── PATCHED lock: determineRarity can draw ANY active rarity, so a spin
++    //    reserves one prize in EVERY active rarity, whatever prizeCount is
++    //    (`1:1:1` for the finding's 80/10/10 split instead of `1:0:0`). ──
++    function lockPrizesForSpin(uint256 /* prizeCount */) external {
+         for (uint8 i = 1; i <= maxRarityId; i++) {
+-            if (i <= prizeCount) {
++            if (rarityConfigs[i].active) { // FIX: back every rarity the weighted draw can land on
+                 lockedPrizes[i] += 1;
+             }
+         }
+@@ -131,7 +131,7 @@
+     function fulfillRandomness(uint256 randomValue) external returns (uint8) {
+         uint8 rarity = determineRarity(randomValue);
+         require(lockedPrizes[rarity] > 0, "PrizeNotLocked");
+-        lockedPrizes[rarity] -= 1;
++        for (uint8 i = 1; i <= maxRarityId; i++) if (lockedPrizes[i] > 0) lockedPrizes[i] -= 1; // FIX: award the drawn prize, release the spin's other reservations
+         return rarity;
+     }
+ }

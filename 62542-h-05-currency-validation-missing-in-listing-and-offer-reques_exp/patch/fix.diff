@@ -1,0 +1,28 @@
+--- a/test/62542-h-05-currency-validation-missing-in-listing-and-offer-reques.sol
++++ b/test/62542-h-05-currency-validation-missing-in-listing-and-offer-reques.sol
+@@ -206,7 +206,7 @@
+             uint256 price = listings[i].request.price;
+             uint256 feeAmount = (price * feeBps) / BASIS_POINTS_DENOMINATOR;
+             uint256 sellerAmount = price - feeAmount;
+-
++            if (listings[i].request.acceptedCurrency != acceptedCurrency) revert MismatchedCurrency(); // FIX: the listing must be priced in acceptedCurrency
+             // Update state before external calls
+             totalPendingFees += feeAmount;
+             // External calls after state changes
+@@ -216,14 +216,14 @@
+     }
+ 
+     // Reconstructed acceptOffer body carrying the VERBATIM accounting/payment lines.
+-    // There is deliberately NO `offerCurrency == acceptedCurrency` check (the H-05 bug).
++    // FIX (H-05): the offer currency is now checked against `acceptedCurrency` (line 226).
+     function acceptOffer(OfferParams[] calldata offers) external {
+         for (uint256 i = 0; i < offers.length; i++) {
+             // (signature/whitelist validation stubbed — orthogonal to this finding)
+             uint256 price = offers[i].request.price;
+             uint256 feeAmount = (price * feeBps) / BASIS_POINTS_DENOMINATOR;
+             uint256 sellerAmount = price - feeAmount;
+-
++            if (offers[i].request.offerCurrency != acceptedCurrency) revert MismatchedCurrency(); // FIX: the offer must be in acceptedCurrency
+             // Update state before external calls
+             totalPendingFees += feeAmount; // @> fee booked into the single acceptedCurrency-denominated scalar while it is actually collected in offerCurrency below (no offerCurrency==acceptedCurrency check) -> phantom, unbacked fees
+             // External calls after state changes

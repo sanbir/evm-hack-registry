@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the strategy's Morpho oracle price return 0 when no lending-router account is set",
+  "summary": "`price()` now returns 0 when `t_currentAccount` is unset, so a borrow made directly on Morpho gets no collateral value, as Notional shipped. Inside the router context it prices through the request-aware `priceFor`, so shares with a withdrawal request are valued at the request.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/10/files#diff-2ac57114dd95cd7f2ec36fb64d9895e7ac22e0f702c03de327ed3cead58642f8R130",
+    "note": "The Sherlock finding (judging issue #450) left the mitigation as 'tbd'; Notional's response was 'The fix removes the ability to borrow from Morpho directly', linking PR #10, which adds `if (t_CurrentAccount == address(0)) return 0;` at the top of `AbstractYieldStrategy.price()`. That line is adopted verbatim. In the real contract the rest of `price()` goes through `convertToAssets`, which already prices an account's withdrawal request when the router has set `t_CurrentAccount`; the reduced model keeps that branch in `priceFor`, so the patched `price()` returns `priceFor(t_currentAccount)` instead of the global rate. Only the oracle-price part of PR #10 is used; its other changes (tracked yield-token balance, fee precision) address other findings."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62485-h-4-when-users-borrow-directly-from-morpho-price-of-the-coll.sol",
+      "patched": "patch/src/test/62485-h-4-when-users-borrow-directly-from-morpho-price-of-the-coll.sol"
+    }
+  ],
+  "test": "test/62485-h-4-when-users-borrow-directly-from-morpho-price-of-the-coll_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Morpho overprices vs request",
+    "label": "Reverts with \"Morpho overprices vs request\": the direct Morpho price is 0, nothing is borrowed and Morpho keeps its 200 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 112,
+    "title": "Fix: no router account, no collateral value",
+    "text": "The attacker cleared t_currentAccount and asks for the oracle price the way Morpho does on a direct borrow. price() now returns 0 instead of the global yield-token rate, so the shares backing the 50% withdrawal request count for nothing outside the lending router."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "Same attack: deposit and post collateral",
+      "text": "run() starts as before: the attacker deposits 100 yield tokens and posts the 100 strategy shares as Morpho collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Initiate the haircut withdrawal request",
+      "text": "With the router context set, the shares are escrowed against a request worth about half their value. This part is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Read the price the way Morpho does",
+      "text": "The context is cleared and price() is called with no account, exactly the call a direct Morpho borrow makes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "Fix: price() returns 0",
+      "text": "t_currentAccount is address(0), so the oracle returns 0 instead of the inflated global rate (about 1.11 per share on the original code)."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Outcome: the over-borrow is impossible",
+      "text": "A zero price is not above the request price, so the exploit's own check reverts. A borrow at that price would fail Morpho's LTV check: no USDC leaves Morpho, which keeps all 200."
+    }
+  ]
+}

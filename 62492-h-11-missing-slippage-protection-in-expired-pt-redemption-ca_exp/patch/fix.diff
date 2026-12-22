@@ -1,0 +1,48 @@
+--- a/test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol
++++ b/test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol
+@@ -132,19 +132,19 @@
+ }
+ 
+ /*//////////////////////////////////////////////////////////////
+-   PendlePTLib — VULNERABLE. redeemExpiredPT converts SY→exit
+-   token with minTokenOut hardcoded to 0.
++   PendlePTLib — PATCHED. redeemExpiredPT takes the caller's
++   minTokenOut floor and passes it to sy.redeem.
+ //////////////////////////////////////////////////////////////*/
+ contract PendlePTLib {
+-    function redeemExpiredPT(MiniToken pt, YT yt, SY sy, address tokenOutSy, uint256 netPtIn)
++    function redeemExpiredPT(MiniToken pt, YT yt, SY sy, address tokenOutSy, uint256 netPtIn, uint256 minTokenOut)
+         external
+         returns (uint256 netTokenOut)
+     {
+         // PT Tokens are known to be ERC20 compliant
+         pt.transfer(address(yt), netPtIn);
+         uint256 netSyOut = yt.redeemPY(address(sy));
+-        // @> no slippage protection: minTokenOut = 0
+-        netTokenOut = sy.redeem(address(this), netSyOut, tokenOutSy, 0, true);
++        // FIX: the caller's slippage floor is passed through to sy.redeem (was hardcoded to 0)
++        netTokenOut = sy.redeem(address(this), netSyOut, tokenOutSy, minTokenOut, true);
+     }
+ 
+     // Mitigation: accept and pass through a minTokenOut floor.
+@@ -208,7 +208,7 @@
+ 
+         // --- Victim redeems the expired PT (minTokenOut = 0) at the skewed rate ---
+         pt.mint(address(lib), NET_PT); // victim's PT routed through the lib
+-        victimOut = lib.redeemExpiredPT(pt, yt, sy, address(outToken), NET_PT);
++        victimOut = IPendlePTLibV1(address(lib)).redeemExpiredPT(pt, yt, sy, address(outToken), NET_PT);
+ 
+         // --- Attacker back-run: sell the OUT back for SY, capturing the shortfall ---
+         outToken.approve(address(pool), type(uint256).max);
+@@ -219,3 +219,11 @@
+         lossMarker.mint(SINK, fairOut - victimOut);
+     }
+ }
++
++/// The pre-fix redeemExpiredPT entry point (no minTokenOut), which the patched library no longer
++/// has. The unchanged attack reaches the same selector with the same arguments through it.
++interface IPendlePTLibV1 {
++    function redeemExpiredPT(MiniToken pt, YT yt, SY sy, address tokenOutSy, uint256 netPtIn)
++        external
++        returns (uint256 netTokenOut);
++}

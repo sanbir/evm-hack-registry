@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the moved packet's new index and delete the burned packet's index",
+  "summary": "`burnPacketFromInventory` still swaps the last packet into the burned slot and pops the tail, but now also sets `_packetInventoryIdx[lastPacketId] = idx` and deletes `_packetInventoryIdx[packetId]`. The moved packet's recorded index matches its slot, so burning it later reads a valid position instead of an out-of-bounds one.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md",
+    "note": "Pashov Audit Group, RipIt review (2025-05-10), H-01, marked Resolved. The report's fixes-review commit (ripdotfun/rip-it-core 6e3f3fa) is in a repository that is not public, so the shipped change could not be read. The patch applies the report's recommended diff as written: read the last packet id once, write it into the burned slot, set its index to that slot, delete the burned packet's index, then pop. The order (write the moved index, then delete the burned one) also handles burning the tail packet, where both ids are the same. Layout and interface are unchanged; the role check and per-packet type lookup stay out of the model as in the PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "patched": "patch/src/test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol"
+    }
+  ],
+  "test": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not reproduced: buggy burn of moved packet must revert (OOB)",
+    "label": "Reverts with harm not reproduced: the moved packet P3 burns cleanly, so no packet is stuck and the sink gets 0 LOCKED-PACKET"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+    "line": 79,
+    "title": "Fix: the moved packet's index follows it",
+    "text": "Burning P1 moves the last packet, P3, into slot 0. The patched burn now sets _packetInventoryIdx[P3] = 0, so P3's recorded index matches its slot instead of staying at 2 while the array shrinks to length 2."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "line": 69,
+      "title": "Same seed: P1, P2, P3 are added",
+      "text": "run() starts as before. addPacketsToInventory pushes P1, P2 and P3 and records their indexes 0, 1 and 2."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "line": 78,
+      "title": "Burn P1: P3 is swapped into slot 0",
+      "text": "The swap is unchanged: the last packet, P3, overwrites P1's slot 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "line": 79,
+      "title": "Fix: P3's index becomes 0",
+      "text": "_packetInventoryIdx[P3] = 0. On the vulnerable code it stayed at 2."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "line": 80,
+      "title": "P1's index is deleted",
+      "text": "The burned packet keeps no index, so a later add of P1 cannot collide with another packet's slot."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/62594-h-01-missing-index-updates-in-burnpacketfrominventory-cause.sol",
+      "line": 78,
+      "occurrence": 3,
+      "title": "Burning P3 now succeeds",
+      "text": "The exploit tries to burn the moved packet P3. It reads index 0, inside the length-2 array, so this swap no longer hits Panic(0x32) as it did with the stale index 2: P2 moves into slot 0, the tail is popped and P3 is removed."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "No stuck packet",
+      "text": "The run requires the burn of P3 to have reverted. It did not, so the require reverts with harm not reproduced and the whole run is rolled back: no packet is stuck and the sink holds 0 LOCKED-PACKET."
+    }
+  ]
+}

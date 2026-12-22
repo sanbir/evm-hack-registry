@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject deposits while the borrower is under liquidation",
+  "summary": "`LendingPool.depositAsset` now reverts with `DepositsDisabledDuringLiquidation` once the borrower is marked liquidating. The stored collateral balance can no longer change between the start of liquidation and the seizure, so it keeps matching the liquidator's amount and `validateLiquidationData` passes.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov H-28 recommends blocking deposits during liquidation in LendingPool.depositAsset with `if (position.isUnderLiquidation) revert DepositsDisabledDuringLiquidation();`. In this model the liquidation flag is stored in the adapter (`liquidating[user]`), so the pool reads it there; the check sits in depositAsset as recommended, before the adapter call. No public fix commit was found: the AuditVault entry has no protocol response, the 2025-05-06 report is no longer in the pashov/audits tree (only the later Regnum Aurum reviews are), and the RegnumAurumAcquisitionCorp/contracts repository is not public. The PoC's own control puts the same check in the adapter's deposit instead; either placement removes the cause."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "patched": "patch/src/test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol"
+    }
+  ],
+  "test": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DepositsDisabledDuringLiquidation()",
+    "label": "Reverts with DepositsDisabledDuringLiquidation(): the 1 wei front-run is rejected, so the balance still equals the liquidation amount and nothing is locked"
+  },
+  "fix": {
+    "contract": "0x48903d4666fc06f141ad558044c08ef2c5fdb32d",
+    "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+    "line": 132,
+    "title": "Fix: deposits are rejected once liquidation has begun",
+    "text": "depositAsset now reads liquidating[borrower] before calling the adapter. The flag was set by beginLiquidation, so the 1 wei deposit reverts with DepositsDisabledDuringLiquidation. balances[user] stays at exactly 1000 COL, the amount the liquidator submits, so the seizure can go through."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 178,
+      "title": "Same attack: the borrower seeds 1000 COL",
+      "text": "run() starts as before. openAndSeed records the position the liquidator will try to seize. The balance is exactly 1000 COL."
+    },
+    {
+      "contract": "0xaeecc50f7aa4a77c45c966a121e8fc0b7a362c44",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 75,
+      "title": "The adapter escrows the 1000 COL seed",
+      "text": "seedCollateral writes balances[user] and pulls the tokens, unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 182,
+      "title": "Liquidation is opened on that borrower",
+      "text": "beginLiquidation sets the liquidating flag before the liquidator submits the 1000 COL amount."
+    },
+    {
+      "contract": "0xaeecc50f7aa4a77c45c966a121e8fc0b7a362c44",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 68,
+      "title": "The borrower is marked liquidating",
+      "text": "markLiquidating sets liquidating[user]. The patched depositAsset reads this flag."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 185,
+      "title": "The borrower tries the 1 wei front-run",
+      "text": "depositAsset is called with 1 wei, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x48903d4666fc06f141ad558044c08ef2c5fdb32d",
+      "file": "test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "line": 132,
+      "title": "Fix: the deposit reverts",
+      "text": "liquidating[borrower] is true, so depositAsset reverts with DepositsDisabledDuringLiquidation before the adapter adds to the balance. run() reverts, nothing is locked, and the balance keeps matching the liquidator's 1000 COL."
+    }
+  ]
+}

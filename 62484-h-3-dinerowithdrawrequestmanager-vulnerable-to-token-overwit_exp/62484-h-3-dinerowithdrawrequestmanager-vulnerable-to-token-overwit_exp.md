@@ -68,6 +68,135 @@ flowchart TD
 
 The first user to finalize an overlapping batch is paid the other user's upxETH in that batch. Here that is 24 ETH. The victim asked to withdraw 40 ETH and receives 16. The attacker's fair share was 40. They keep 40 and the sink holds the stolen 24.
 
+## Fix
+
+**Give every Dinero withdrawal request its own upxETH holder.** `_initiateWithdrawImpl` now
+deploys a `DineroCooldownHolder` for each request. The holder takes the request's pxETH, records
+the batch range and calls `initiateRedemption` with itself as the receiver, so PirexETH mints the
+request's upxETH to the holder instead of to the shared manager. The request id is the holder's
+address. Finalize asks that holder to redeem its own balance, and `canFinalizeWithdrawRequest`
+reads the holder's range and balance. Nothing else changes: the mocks, `Victim`, `Exploit` and the
+Pirex batching loop are the vulnerable file byte for byte, and `s_batchNonce` keeps its slot
+(unused). This is the design Notional shipped in
+[notional-v4 PR #20](https://github.com/notional-finance/notional-v4/pull/20).
+
+```diff
+     function _initiateWithdrawImpl(address, uint256 amountToWithdraw, bytes calldata) internal returns (uint256) {
+-        uint256 initialBatchId = PirexETH.batchId();
+-        pxETH.approve(address(PirexETH), amountToWithdraw);
+-        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
+-        uint256 finalBatchId = PirexETH.batchId();
+-        uint256 nonce = ++s_batchNonce;
+-        require(initialBatchId < MAX_BATCH_ID);
+-        require(finalBatchId < MAX_BATCH_ID);
+-        // Initial and final batch ids may overlap between requests so the nonce is used to ensure uniqueness
+-        return nonce << 240 | initialBatchId << 120 | finalBatchId;
++        // FIX: every request gets its own holder, so its upxETH never shares a balance with another request
++        DineroCooldownHolder holder = new DineroCooldownHolder(PirexETH, upxETH, pxETH, WETH);
++        pxETH.approve(address(holder), amountToWithdraw);
++        holder.startCooldown(amountToWithdraw);
++        return uint256(uint160(address(holder)));
+     }
+ 
+     function _finalizeWithdrawImpl(address, uint256 requestId) internal returns (uint256 tokensClaimed, bool finalized) {
+         finalized = canFinalizeWithdrawRequest(requestId);
+         if (finalized) {
+-            (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
+-            for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+-                uint256 assets = upxETH.balanceOf(address(this), i); // @> VULN: whole batch balance, not this request's share. FIX: use upxETHBalanceOfRequest[requestId][i].
+-                if (assets == 0) continue;
+-                PirexETH.redeemWithUpxEth(i, assets, address(this));
+-                tokensClaimed += assets;
+-            }
++            DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++            // FIX: the holder redeems its own upxETH, which is only this request's share of each batch
++            (tokensClaimed, finalized) = holder.finalizeCooldown();
+         }
+-        WETH.deposit{value: tokensClaimed}();
+     }
+ 
+     function canFinalizeWithdrawRequest(uint256 requestId) public view returns (bool) {
+-        (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
++        DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++        uint256 initialBatchId = holder.initialBatchId();
++        uint256 finalBatchId = holder.finalBatchId();
+         uint256 totalAssets;
+         for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+             IPirexETH.ValidatorStatus st = PirexETH.status(PirexETH.batchIdToValidator(i));
+             if (st != IPirexETH.ValidatorStatus.Dissolved && st != IPirexETH.ValidatorStatus.Slashed) {
+                 return false;
+             }
+-            totalAssets += upxETH.balanceOf(address(this), i);
++            totalAssets += upxETH.balanceOf(address(holder), i);
+```
+
+The new holder, appended to the file (constructor stores the manager and the four token
+addresses):
+
+```solidity
+    function startCooldown(uint256 amountToWithdraw) external {
+        require(msg.sender == manager, "manager");
+        require(initialBatchId == 0 && finalBatchId == 0);
+        pxETH.transferFrom(manager, address(this), amountToWithdraw);
+        initialBatchId = PirexETH.batchId();
+        pxETH.approve(address(PirexETH), amountToWithdraw);
+        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
+        finalBatchId = PirexETH.batchId();
+    }
+
+    function finalizeCooldown() external returns (uint256 tokensClaimed, bool finalized) {
+        require(msg.sender == manager, "manager");
+        for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+            uint256 assets = upxETH.balanceOf(address(this), i);
+            if (assets == 0) continue;
+            PirexETH.redeemWithUpxEth(i, assets, address(this));
+            tokensClaimed += assets;
+        }
+        WETH.deposit{value: tokensClaimed}();
+        WETH.transfer(manager, tokensClaimed);
+        finalized = true;
+    }
+```
+
+**Why it stops the exploit.** The batches still overlap: the attacker's holder gets 32 in batch 1
+and 8 in batch 2, the victim's holder gets 24 in batch 2 and 16 in batch 3. But batch 2 is now
+split across two holders, so `balanceOf(holder, 2)` is 8 for the attacker, not 32. The attacker's
+finalize redeems 32 + 8 and is paid 40 WETH, not 64. The exploit's own check
+`require(gotA == 64 ether, "A took 64")` reverts, the whole run is rolled back, and no WETH reaches
+the sink. Run without that check, both requests are paid exactly 40 WETH in either finalize order.
+
+**Provenance.** The finding recommended two mappings (`upxETHBalanceOfRequest`,
+`latestUpxETHBalance`) that record each request's part of a batch. Notional fixed it differently
+in PR #20 (merge commit `5e4786c`): each request's upxETH lives in its own `DineroCooldownHolder`
+clone and the request id is the holder's address. The patch applies that design. Deviations,
+forced by the reduction: the holder is created with `new` (the model has no `Clones` or
+`AbstractWithdrawRequestManager` initializer), it pulls the pxETH with `transferFrom` after an
+`approve` (the model's pxETH has no `transfer`), and `require(msg.sender == manager)` stands in for
+`ClonedCoolDownHolder`'s manager-only modifier. The PR's other change in
+`canFinalizeWithdrawRequest` (`>` to `>=` on `outstandingRedemptions`) is a separate issue and is
+left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol](patch/src/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol);
+[test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit_patch.sol](test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_first_finalizer_takes_the_overlapped_batch` (control, original code) | PASS: sink holds 24 WETH, the victim 16, the attacker keeps 40 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `A took 64`; sink and victim hold 0 WETH, Pirex keeps no ETH and the 80 ETH comes back |
+| `test_patched_overlappingRequestsEachGetTheirOwn40` (functionality) | PASS: holders hold 32 + 8 and 24 + 16, both requests are paid 40 WETH in either finalize order, the manager keeps nothing |
+| `test_patched_singleRequestAndHolderAccess` (functionality) | PASS: a 64 pxETH request spans batches 1 to 3 and is paid 64 WETH; direct calls to the holder revert `manager` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the attacker's
+`holder.finalizeCooldown()` call in `_finalizeWithdrawImpl`, which now returns 40.
+
 ## How to reproduce
 
 ```bash

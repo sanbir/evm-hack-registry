@@ -1,0 +1,19 @@
+--- a/test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol
++++ b/test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol
+@@ -22,14 +22,14 @@
+     }
+ 
+     function deposit(uint256 amount) external {
+-        raw += amount;
++        raw += amount * 1 ether / index; // FIX: store scaled principal (amount divided by the current index)
+         lastRaw = raw;
+         deposits += 1;
+     }
+ 
+     function totalSupply() public returns (uint256 supply) {
+         uint256 idx = index;
+-        supply = raw * idx / 1 ether; // @> VULN: the second deposit is multiplied by the index a second time
++        supply = raw * idx / 1 ether; // the index is applied once, to scaled principal
+         lastSupply = supply;
+     }
+ 

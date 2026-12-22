@@ -81,6 +81,76 @@ A one-unit borrow draws `250000000000000000000000000000000000` stable instead of
 
 Build one `rate` per feed on the shared `1e36` scale, divide the accumulator by that scale on every iteration, and convert to the oracle's output decimals a single time on the way out.
 
+## Fix
+
+**Keep every inverted feed on the 1e36 scale and convert to output decimals once.** Each
+inverted feed now contributes `PRECISION * 10**feed.decimals() / feedPrice`, and the accumulator
+is divided by `PRECISION` right after, so `10**assetDecimals` is no longer multiplied in once per
+feed. `price()` converts the 1e36 accumulator to the output decimals a single time on return,
+using a new `decimals()` view with the audited contract's rule (the last feed decides). The
+non-inverted branch, the storage layout and the existing functions' signatures are unchanged.
+
+```diff
+             if (cfg.isInverted) {
+                 uint256 multiplier =
+-                    (10 ** uint256(assetDecimals)) * (10 ** uint256(cfg.feed.decimals())) / uint256(feedPrice);
+-                // @> VULN: both exponents are reapplied, so each inverted feed inflates the scale by 10**assetDecimals
+-                highPrecisionPrice = highPrecisionPrice * multiplier;
++                    PRECISION * (10 ** uint256(cfg.feed.decimals())) / uint256(feedPrice);
++                // FIX: the rate is on the 1e36 scale and is divided back out, so the accumulator stays at 1e36
++                highPrecisionPrice = highPrecisionPrice * multiplier / PRECISION;
+             } else {
+                 highPrecisionPrice = highPrecisionPrice * uint256(feedPrice) / (10 ** uint256(currentDecimals));
+             }
+         }
+-        return highPrecisionPrice / PRECISION;
++        return highPrecisionPrice * (10 ** decimals()) / PRECISION; // FIX: convert to output decimals once
+     }
++
++    /// Output decimals of price(): the last feed decides, as in the audited contract.
++    function decimals() public view returns (uint256) {
++        FeedCfg memory last = feeds[feeds.length - 1];
++        return last.isInverted ? uint256(assetDecimals) : uint256(last.feed.decimals());
++    }
+```
+
+**Why it stops the exploit.** The over-borrow comes from the accumulator taking another
+`10**18` on the second inverted feed. With the fix the per-feed rate is `1e36 * 1e8 / 2e8 = 5e35`
+and the accumulator goes `1e36 -> 5e35 -> 2.5e35`, staying on one scale. The single conversion
+returns `2.5e35 * 1e18 / 1e36 = 2.5e17`, so `Lender.borrow(1e18)` mints the fair `2.5e17` stable
+instead of `2.5e35`. The PoC's own `require(got == BUGGY_BORROW)` then reverts with
+`buggy borrow` and the run is rolled back: no stable is issued.
+
+**Provenance.** The fix is MixBytes' recommendation
+([report, finding 4](https://github.com/mixbytes/audits_public/blob/master/NUTS%20Finance/Tapio/README.md#4-flawed-precision-and-scaling-logic-in-price)):
+a 1e36-scaled `rate` per feed, `highPrecisionPrice.mulDiv(rate, SCALING_FACTOR)`, and one final
+`mulDiv(10 ** this.decimals(), SCALING_FACTOR)`. The finding is marked Acknowledged ("Contract was
+removed from the audit scope"), and the last `ChainlinkCompositeOracleProvider` in
+`nutsfinance/tapio-eth` still multiplies `10**assetDecimals * 10**feed.decimals()` into the
+inverted rate, so no protocol fix exists to adopt. The synthetic has no OpenZeppelin `Math`, so
+`mulDiv` is written as checked `*` then `/` (an overflow reverts rather than wraps; the largest
+intermediate here is about `5e71`). `decimals()` is added because the recommended return uses it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol](patch/src/test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol);
+[test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu_patch.sol](test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrow_is_1e18_times_too_big` (control, original code) | PASS: 1 unit of collateral mints `2.5e35` stable, `1e18` times the fair amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `price()` is `2.5e17`; `run()` reverts with `buggy borrow`; no stable issued |
+| `test_patched_borrowMintsFairAmount` (functionality) | PASS: `decimals()` is 18, `price()` equals the reference fold, `borrow(1e18)` mints `2.5e17`, `borrow(4e18)` mints `1e18` |
+| `test_patched_singleInvertedFeedIsFair` (functionality) | PASS: one inverted $2 feed prices at `5e17` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the second inverted feed's update,
+where the accumulator is divided back to the 1e36 scale.
+
 ## How to reproduce
 
 ```bash

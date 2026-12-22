@@ -1,0 +1,27 @@
+--- a/test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol
++++ b/test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol
+@@ -8,8 +8,8 @@
+     borrower's 1000 debt stays open. The stability pool seizes nothing. */
+ 
+ interface ILiquidityPool {
+-    function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy) external returns (uint256);
+-    function get_dy(int128 i, int128 j, uint256 dx) external view returns (uint256);
++    function exchange(uint256 i, uint256 j, uint256 dx, uint256 min_dy, address receiver) external returns (uint256); // FIX: Twocrypto-NG signature
++    function get_dy(uint256 i, uint256 j, uint256 dx) external view returns (uint256); // FIX: uint256 indexes
+ }
+ 
+ interface ITwocryptoNg {
+@@ -88,11 +88,11 @@
+     }
+ 
+     function _swap(address, uint256 amount) internal {
+-        uint256 expectedDy = liquidityPool.get_dy(1, 0, amount); // @> VULN: [S3] int128 get_dy selector does not exist on Twocrypto-NG.
++        uint256 expectedDy = liquidityPool.get_dy(1, 0, amount); // FIX: [S3] uint256 get_dy selector, as Twocrypto-NG implements it.
+         // FIX: get_dy(uint256,uint256,uint256) and exchange(..., address receiver).
+         if (expectedDy == 0) revert InvalidExchange();
+         uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0;
+-        liquidityPool.exchange(1, 0, amount, minDy);
++        liquidityPool.exchange(1, 0, amount, minDy, address(this)); // FIX: 5-argument exchange with the receiver
+     }
+ 
+     function liquidateBorrower(address borrower, uint256 amount) external {

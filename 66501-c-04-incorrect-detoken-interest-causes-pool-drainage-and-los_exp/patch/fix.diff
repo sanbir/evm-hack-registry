@@ -1,0 +1,28 @@
+--- a/test/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los.sol
++++ b/test/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los.sol
+@@ -24,17 +24,22 @@
+ 
+     function transfer(address from, address to, uint256 amount) external returns (uint256 interest) {
+         if (from != address(0) && from != to) {
++            senderInterest = deposits[from] * (poolIndex - indexes[from]) / 1 ether; // FIX: settle the sender's accrued interest first
++            indexes[from] = poolIndex;
+             deposits[from] -= amount;
+             senderLeft = deposits[from];
+         }
+-        deposits[to] += amount;
+-        credited = deposits[to];
+         uint256 idx = indexes[to];
+         storedIndex = idx;
+-        interest = deposits[to] * (poolIndex - idx) / 1 ether; // @> VULN: the tokens that just arrived earn Bob's old index gap
++        interest = deposits[to] * (poolIndex - idx) / 1 ether; // FIX: only the balance held before the transfer earns the gap
++        indexes[to] = poolIndex; // FIX: the arriving tokens start at the current index
++        deposits[to] += amount;
++        credited = deposits[to];
+         lastInterest = interest;
+         paid = interest;
+     }
++
++    uint256 public senderInterest; // FIX: appended slot, the sender's interest settled at the transfer
+ }
+ 
+ contract DETokenFixed {

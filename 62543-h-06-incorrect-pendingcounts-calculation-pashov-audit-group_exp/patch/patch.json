@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve exactly one prize per spin, whatever _prizeCount the caller passes",
+  "summary": "calculatePendingPrizesForRarity() no longer scales the reservation by the caller's `_prizeCount`: every spin reserves one prize for the first active rarity, the path the code already used for single-prize spins. A spin can only ever hand out one prize, so one spin can no longer reserve the whole pool and lock other users out of spinning.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-04-25.md",
+    "note": "Pashov's H-06 recommends only to revisit the pendingCount calculation and states that a spin always distributes exactly one prize. RipIt marked the finding Resolved, but the fixes-review commit (ripdotfun/rip-it-core 2c22ac3) is in a private repository, so the shipped code could not be checked. The concrete change is ours: it implements the report's stated invariant (one spin, one prize) by always taking the function's existing single-prize path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62543-h-06-incorrect-pendingcounts-calculation-pashov-audit-group.sol",
+      "patched": "patch/src/test/62543-h-06-incorrect-pendingcounts-calculation-pashov-audit-group.sol"
+    }
+  ],
+  "test": "test/62543-h-06-incorrect-pendingcounts-calculation-pashov-audit-group_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker did not reserve whole pool",
+    "label": "Reverts: the attacker's spin(_, 3) reserves 1 of the 3 prizes, not all 3, so no later spin is locked out"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 154,
+    "title": "Fix: a spin reserves one prize, not _prizeCount",
+    "text": "The attacker passes `_prizeCount = 3` to reserve the whole pool. The patched calculatePendingPrizesForRarity() ignores that number and returns 1 for the first active rarity, because a spin can only ever hand out one prize. The reservation for this spin is 1, leaving 2 of the 3 prizes free for other players."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "Same setup: 3 prizes in the pool",
+      "text": "run() deploys the SpinLottery and configures one active rarity with 3 prizes available, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 291,
+      "title": "The attacker spins with _prizeCount = 3",
+      "text": "The attacker calls spin(10, 3), asking for a reservation as large as the whole pool."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 122,
+      "title": "spin() asks how many prizes to reserve",
+      "text": "spin() is unchanged: for each active rarity it calls calculatePendingPrizesForRarity() with the caller's `_prizeCount`."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 154,
+      "title": "Fix: one prize reserved, not three",
+      "text": "The patched function returns 1 whatever `_prizeCount` is. A spin can only distribute one prize, so that is all it reserves."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 146,
+      "title": "The pool records a single pending prize",
+      "text": "prizePools[1].pendingCount goes from 0 to 1. Two of the three prizes stay free for other players' spins."
+    },
+    {
+      "contract": "exploit",
+      "line": 293,
+      "title": "The lock-out fails",
+      "text": "The exploit checks that its spin reserved the whole pool (3). Only 1 was reserved, so run() reverts with \"attacker did not reserve whole pool\" and no player is locked out."
+    }
+  ]
+}

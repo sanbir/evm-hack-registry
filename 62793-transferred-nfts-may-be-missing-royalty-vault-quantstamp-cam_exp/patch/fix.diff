@@ -1,0 +1,21 @@
+--- a/test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol
++++ b/test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol
+@@ -94,14 +94,14 @@
+ 
+     /// Quoted payment. `token` is the ERC-20; the vault may be address(0).
+     function buyAccess(address token, address payer, address recipient, uint256 share) external {
+-        address vault = ipToken.royaltyVaults(recipient);
++        address vault = ipToken.getOrCreateRoyaltyVault(recipient); // FIX: create the vault if missing
+         lastRecipient = recipient;
+         lastShare = share;
+         if (token == address(0)) {
+-            SafeTransferLib.safeTransferETH(ipToken.royaltyVaults(recipient), share);
++            SafeTransferLib.safeTransferETH(vault, share);
+         } else {
+-            // @> VULN: royaltyVaults(recipient) is address(0), so the share is burned
+-            this.payShare(token, payer, ipToken.royaltyVaults(recipient), share);
++            // FIX: pay the vault that getOrCreateRoyaltyVault returned, never a zero entry
++            this.payShare(token, payer, vault, share);
+         }
+         paidTo = vault;
+     }

@@ -80,6 +80,56 @@ The attacker extracts 1999 units they did not deposit. LP1 and LP2 cannot withdr
 
 Transfer `_A` to the caller and set `NFTID = _B`. Cyfrin verified that commit 3300d4c does this.
 
+## Fix
+
+**Send the requested split piece to the withdrawer and keep the remainder in the pool.**
+`iWithdraw` now reads the payout from `_A`, transfers `_A` to the caller and keeps `_B` as the
+pool NFT. Nothing else changes: same storage layout, same functions, same share check.
+
+```diff
+         (uint256 _A, uint256 _B) = yld.split(NFTID, _amt);
+-        uint256 taken = yld.getNFTData(_B);
+-        // @> VULN: _B is the pool-minus-amt remainder and is transferred to the caller; the pool keeps the amt-sized _A
+-        yld.transferFrom(address(this), msg.sender, _B);
+-        NFTID = _A;
++        uint256 taken = yld.getNFTData(_A);
++        // FIX: the caller gets _A, the _amt-sized piece; the pool keeps _B, the remainder
++        yld.transferFrom(address(this), msg.sender, _A);
++        NFTID = _B;
+         require(value.transfer(msg.sender, taken), "pay");
+```
+
+**Why it stops the exploit.** The attacker still deposits 1 and calls `withdraw(1)`, and `split`
+still returns A worth 1 and B worth 2000. The caller now gets A and is paid 1, and the pool NFT
+stays at 2000. The Exploit's own check that it holds 2000 fails, so `run()` reverts with
+`attacker took remainder`. The pool keeps 2000 value and both LPs keep a share of 1000.
+
+**Provenance.** Cyfrin recommended swapping the A/B assignment. STBL fixed it in
+[commit 3300d4c](https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/3300d4cea4d586ba55166e17fa9f279a48544288),
+which Cyfrin verified: the pool keeps `NFT_B` and transfers `NFT_A` to the withdrawer. That
+repository is not publicly readable, so the patch applies the verified behaviour to this model.
+The payout amount is read from `_A` too, because the model pays value tokens equal to the
+transferred piece. The finding notes the same inversion in `iRedeem`, which this PoC does not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol](patch/src/test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol);
+[test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme_patch.sol](test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_1_takes_the_remainder` (control, original code) | PASS: attacker holds 2000, pool NFT worth 1, LP1 share 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker took remainder`; pool keeps 2000 value, attacker keeps 1, LP shares 1000 each |
+| `test_patched_withdrawReturnsOnlyTheRequestedSlice` | PASS: deposit 1, `withdraw(1)` returns 1, pool NFT back to 2000, both LP shares above 0 |
+| `test_patched_lpWithdrawsItsShare` | PASS: LP1 withdraws 600, gets the 600 piece and 600 value, pool keeps 1400 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the transfer that now sends the 1-unit piece.
+
 ## How to reproduce
 
 ```bash

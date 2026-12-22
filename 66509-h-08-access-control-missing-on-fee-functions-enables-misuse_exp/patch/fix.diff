@@ -1,0 +1,67 @@
+--- a/test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol
++++ b/test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol
+@@ -61,6 +61,8 @@
+     mapping(address => bool) public whitelisted;
+     bool public paused;
+     uint256 private locked;
++    address public feeManager;
++    mapping(address => bytes32) public targetFeeType;
+ 
+     modifier nonReentrant() {
+         require(locked == 0, "reentrancy");
+@@ -74,18 +76,29 @@
+         _;
+     }
+ 
++    modifier onlyFeeManager() {
++        require(msg.sender == feeManager, "fee manager");
++        _;
++    }
++
+     constructor(CrvUsd _token, address _corp, address _ve) {
+         token = _token;
+         corp = _corp;
+         veRaac = _ve;
++        feeManager = msg.sender;
+     }
+ 
+     function whitelist(address target) external {
+         whitelisted[target] = true;
+     }
+ 
++    function setTargetFeeType(address target, bytes32 feeType) external onlyFeeManager {
++        targetFeeType[target] = feeType;
++    }
++
+     function claimCollectorRewards(address _token, address target, bytes32 feeType)
+         external
++        onlyFeeManager
+         nonReentrant
+         whenNotPaused
+         returns (bool)
+@@ -95,6 +108,7 @@
+ 
+     function claimNFTUnderlying(address _token, address target, uint256 amount, bytes32 feeType)
+         external
++        onlyFeeManager
+         nonReentrant
+         whenNotPaused
+         returns (bool)
+@@ -104,8 +118,8 @@
+ 
+     function _pullAndSplit(address _token, address target, uint256 amount, bytes32 feeType) internal returns (bool) {
+         require(whitelisted[target], "target");
++        require(feeType == targetFeeType[target], "fee type");
+         require(CrvUsd(_token).transferFrom(target, address(this), amount), "pull");
+-        // @> VULN: no onlyOwner. The caller-supplied feeType chooses who receives the fees.
+         if (feeType == ROYALTY_FEE) {
+             require(CrvUsd(_token).transfer(veRaac, amount), "ve");
+         } else if (feeType == CORP_REVENUE) {
+@@ -113,7 +127,6 @@
+         } else {
+             revert("fee");
+         }
+-        // FIX: require(msg.sender == owner) and ignore the caller's feeType.
+         return true;
+     }
+ }

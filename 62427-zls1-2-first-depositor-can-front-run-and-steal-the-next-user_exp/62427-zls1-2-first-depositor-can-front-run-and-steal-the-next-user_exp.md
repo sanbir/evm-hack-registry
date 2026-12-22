@@ -75,6 +75,51 @@ The next staker deposits 1,000 ZEAL and receives 1 share of a pool the attacker 
 
 Mint a block of dead shares on the first deposit, or revert when the shares being minted are worth less than the deposit. The offset control does the second.
 
+## Fix
+
+**Lock 1e9 dead shares on the first stake.** When the pool is empty, `stake()` now mints `DEAD_SHARES` (1e9) to `0x…dEaD` and gives the staker `amount - DEAD_SHARES`. Nothing else changes: the rate-based mint for later stakes, `addRewards()` and `unstake()` are as before, and the storage layout and interface stay the same apart from two public constants. This is the fix Zealous shipped in `ZEALInfinityPool.stake()` ([commit 59ea32a](https://github.com/zealousswap/zealous-swap-contracts/commit/59ea32ad7542997fc1056c5021dfd44b6c949ba8), refined in [0b884d1](https://github.com/zealousswap/zealous-swap-contracts/commit/0b884d14d919db6550cd3dbe76f8de60699eaa8b)).
+
+```diff
+ contract ZealPool {
+     uint256 public constant PRECISION = 1e18;
++    // FIX: the first stake locks DEAD_SHARES (Zealous's minStakeAmount, 1e9) at a dead address
++    uint256 public constant DEAD_SHARES = 1e9;
++    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+     ZealToken public immutable token;
+@@
+         uint256 xSupply = totalShares;
+         if (xSupply == 0) {
+             xMint = amount;
++            require(xMint > DEAD_SHARES, "Initial stake too small for dead shares"); // FIX
++            shares[DEAD_ADDRESS] += DEAD_SHARES; // FIX: dead shares nobody can unstake
++            totalShares += DEAD_SHARES; // FIX: supply never drops below DEAD_SHARES
++            xMint -= DEAD_SHARES; // FIX: the first staker pays for the dead shares
+         } else {
+```
+
+**Why it stops the exploit.** The attack needs a supply of 1 share against 1 wei before the donation. With the fix the attacker's 1 ZEAL stake mints only 1e18 - 1e9 shares, so the same `unstake(1e18 - 1)` underflows with `Panic(0x11)` and the whole run reverts: the victim keeps 1,000 ZEAL and the attacker keeps its 501. If the attacker instead unstakes everything it can, 1e9 dead shares remain. A 500 ZEAL donation then raises the rate only to about 500 ZEAL per 1e9 shares. The victim's 1,000 ZEAL stake mints 1,999,999,999 shares worth 999.99999983 ZEAL, and the attacker ends with 0.999999999 ZEAL of its 501.
+
+**Provenance.** Hexens recommended burning an initial amount of xZeal as dead shares, as `ZealousSwapPair` does. Zealous did that in `stake()`. Commit 59ea32a adds the first-stake branch with `minStakeAmount` dead shares. [a235205](https://github.com/zealousswap/zealous-swap-contracts/commit/a235205b58530198efcc9106867c8b9c3f2a64c3) mints them to `0x…dEaD` instead of `address(0)`. 0b884d1 ("Remediation - ZLS1-2") sets `xMint = _amount` and `deadShares = minStakeAmount`. The model pool has no `minStakeAmount`, so the patch uses a constant of 1e9, the shipped default. It records the dead shares in the model's `shares` mapping and `totalShares` instead of minting xZeal.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol](patch/src/test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol);
+the tests are in
+[test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user_patch.sol](test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user_patch.sol).
+
+```bash
+cd 62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_rounds_next_stake_to_one_share` (control, original code) | PASS: profit 250 ZEAL minus 1 wei, victim holds 1 share |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; attacker 501 ZEAL, victim 1,000 ZEAL, pool empty |
+| `test_patched_inflationAttemptUnprofitable` (attack adapted to the dead shares) | PASS: victim mints 1,999,999,999 shares worth 999.99999983 ZEAL; attacker ends with 0.999999999 ZEAL |
+| `test_patched_honestStakeAndUnstake` (functionality) | PASS: first staker gets 100e18 - 1e9 shares; after a 10 ZEAL reward a second staker is priced at 1.1 and gets 100 ZEAL back (minus 1 wei); the first staker gets 109.9999999989 ZEAL |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" shows the first stake locking the 1e9 dead shares.
+
 ## How to reproduce
 
 ```bash

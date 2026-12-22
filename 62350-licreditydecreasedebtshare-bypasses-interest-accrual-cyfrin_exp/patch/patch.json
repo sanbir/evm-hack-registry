@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue interest at the start of decreaseDebtShare",
+  "summary": "`decreaseDebtShare()` now calls `_collectInterest()` before it reads `totalDebtShare` and `totalDebtBalance`, as Licredity did in PR#59. A direct repay outside `unlock` is priced at the accrued ratio, so the borrower can no longer settle the debt for the principal only.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Licredity/licredity-v1-core/commit/8ca2a35e2af1db4e0ae2f92c779df96f42d18286",
+    "note": "Cyfrin recommended accruing interest at the start of decreaseDebtShare or restricting it to the unlock context. Licredity shipped the first option in PR#59 (https://github.com/Licredity/licredity-v1-core/pull/59): commit 8ca2a35 adds `_collectInterest(false);` before the two total-debt reads, and commit 81e54c0 adds a test. The PoC's reduced `_collectInterest()` takes no argument, so the patch calls it without one; the call replaces the PoC's `// FIX:` comment line so the following line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62350-licreditydecreasedebtshare-bypasses-interest-accrual-cyfrin.sol",
+      "patched": "patch/src/test/62350-licreditydecreasedebtshare-bypasses-interest-accrual-cyfrin.sol"
+    }
+  ],
+  "test": "test/62350-licreditydecreasedebtshare-bypasses-interest-accrual-cyfrin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the repay now costs 1.1e14 debt fungible, the borrower holds only the 1e14 principal, so no interest-free repayment happens"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 111,
+    "title": "Fix: decreaseDebtShare accrues interest first",
+    "text": "decreaseDebtShare() now calls _collectInterest() before it reads the debt totals. The pending 10% is added to totalDebtBalance (1e14 → 1.1e14), so the 1e14 shares are priced at 1.1e14 debt fungible instead of the stale 1e14."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same attack: open a position and borrow",
+      "text": "run() starts exactly as before: the borrower opens a position and mints 1e14 debt fungible for 1e14 debt shares via increaseDebtShare."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Interest is pending",
+      "text": "The preview of the same share delta with interest accrued is 1.1e14, higher than the 1e14 borrowed. Nothing has accrued it yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Repay via direct decreaseDebtShare",
+      "text": "As in the vulnerable run, the borrower skips unlock and calls decreaseDebtShare directly for the full 1e14 shares."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 111,
+      "title": "Fix: accrue before reading the ratio",
+      "text": "The new _collectInterest() call is the first thing decreaseDebtShare does. This direct path no longer skips accrual."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 57,
+      "title": "The pending interest is booked",
+      "text": "totalDebtBalance grows from 1e14 to 1.1e14. The repayment is then computed from these updated totals: 1e14 shares now cost 1.1e14 debt fungible."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 50,
+      "title": "Principal alone cannot settle the debt",
+      "text": "_burn subtracts 1.1e14 from the borrower's 1e14 balance and reverts with Panic(0x11). The whole call is rolled back: the debt shares stay outstanding and no interest is skipped."
+    }
+  ]
+}

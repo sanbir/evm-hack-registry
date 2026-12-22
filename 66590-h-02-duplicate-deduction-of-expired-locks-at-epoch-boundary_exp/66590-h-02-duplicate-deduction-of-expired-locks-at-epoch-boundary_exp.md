@@ -72,6 +72,62 @@ The lock keeps 25 more voting power than the fair decay and wins a vote a 140-vo
 
 Zero `userTotalLockedAtEpochEnd` when the epoch is processed, or skip `_decrease` when `duration` is 0. The fair function in this file does the second.
 
+## Fix
+
+**Skip the expired-lock subtraction when no time has elapsed to the boundary.** In `decayBias`,
+`_decrease` now runs only when `duration > 0`. The call line and the comment above it are
+replaced in place; line numbers, the storage layout and the interface are unchanged.
+
+```diff
+             uint256 duration = epochEnd - currentTimestamp;
+             uint256 decayAmount = (effectiveTotalLocked * duration) / MAX_TIME;
+             decayedBias -= int128(int256(decayAmount));
+-            // @> VULN: duration 0 still subtracts the expired-lock bucket a second time
+-            effectiveTotalLocked = _decrease(user, effectiveTotalLocked, epochEnd);
++            // FIX: duration 0 means this boundary was already processed; do not subtract its bucket again
++            if (duration > 0) effectiveTotalLocked = _decrease(user, effectiveTotalLocked, epochEnd);
+             currentTimestamp = epochEnd;
+             epochEnd += WEEK;
+         }
+```
+
+**Why it stops the exploit.** The walk from week 1 to week 2 starts on the boundary the previous
+checkpoint already processed, so its first iteration has duration 0. The patched loop no longer
+subtracts the residual 100 there. The base stays 100, the following week decays the bias by
+100 * 7 / 28 = 25, and `decayBias` returns 133 with base 100, the same as the file's `fairDecay`.
+The run's check that the base was zeroed (`require(buggyBase == 0, ...)`) reverts with
+`active lock base was deducted twice down to 0`, and the vote of 133 loses to the 140
+counterparty.
+
+**Provenance.** Pashov Audit Group's recommendation for H-02
+([report](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md)):
+zero the `userTotalLockedAtEpochEnd` entry in `_checkpointExpiredLocksCumulative` when an epoch is
+processed, or skip the epoch-bucket subtraction when `duration` is 0. The finding is marked
+Resolved and the report names a fixes-review commit (`1da61a2`) in
+`RegnumAurumAcquisitionCorp/contracts`, but that repository is not public, so the shipped change
+could not be checked. The reduced model has no checkpoint function (the residual bucket is set
+directly), so the patch applies the second option, which holds whether or not the mapping was
+zeroed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol](patch/src/test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol);
+[test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary_patch.sol](test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_vote_stays_158` (control, original code) | PASS: bias 158 with base 0; the fair walk gives 133 with base 100 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `active lock base was deducted twice down to 0`; `decayBias` from week 1 to week 2 returns 133 with base 100 |
+| `test_patched_decayAcrossBoundaryStillDeductsExpiredLocks` (functionality) | PASS: one walk from day 3 to week 2 subtracts the expiring 100 once (1000 → 947, base 100); two checkpoints split on week 1 give the same 947 and base 100; a lock with no expiry decays 280 over 4 weeks |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `LockManager`. "Go to the fix" stops on the first loop iteration, where
+duration is 0 and the bucket is no longer subtracted.
+
 ## How to reproduce
 
 ```bash

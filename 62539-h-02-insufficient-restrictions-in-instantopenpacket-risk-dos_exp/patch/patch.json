@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve a card bundle for every pending instant-open request",
+  "summary": "`instantOpenPacket` now counts the VRF requests still waiting for randomness per `packetType` (`pendingRequests`) and accepts a new request only while more bundles exist than are already reserved; `fulfillRandomWords` releases the reservation when it takes the bundle. A second request for the last bundle is refused at request time, so no VRF callback can be left to revert on an empty pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-04-25.md",
+    "note": "Pashov's recommendation: add checks in instantOpenPacket so that no more requests can be made than there are card bundles for the packetType. The report marks H-02 Resolved at fixes-review commit 2c22ac3 of ripdotfun/rip-it-core, which is not public, so the shipped code could not be checked. The patch implements the recommendation as a per-packetType counter of pending VRF requests: incremented when a request is accepted, decremented in fulfillRandomWords after the bundle is popped. The new mapping takes the free line after the last state variable, so the layout of existing variables and the line numbers of the vulnerable code do not change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol",
+      "patched": "patch/src/test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol"
+    }
+  ],
+  "test": "test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientCardBundles()",
+    "label": "Reverts with InsufficientCardBundles: user2's request is refused before any VRF request is made, so no packet is left stuck (0 LOCKED-PACKET)"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 137,
+    "occurrence": 2,
+    "title": "Fix: the second request finds no free bundle",
+    "text": "The pool holds 1 bundle and user1's request already reserved it (`pendingRequests` = 1). The check `length <= pendingRequests` is true, so user2's `instantOpenPacket` reverts with `InsufficientCardBundles` before it asks Chainlink VRF for randomness. There is no second VRF request, so there is no callback that could revert later and leave user2's packet unopenable."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 361,
+      "title": "Same setup: one bundle for the packet type",
+      "text": "run() deploys the pool, the Packet contract and the VRF double exactly as before and adds a single card bundle for packet type 7."
+    },
+    {
+      "contract": "exploit",
+      "line": 366,
+      "title": "user1 opens a packet instantly",
+      "text": "user1's `initiateBurn` calls `instantOpenPacket` on the pool, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "title": "One free bundle: request accepted",
+      "text": "1 bundle and 0 pending requests, so the patched check passes for user1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 138,
+      "title": "The bundle is reserved for user1",
+      "text": "`pendingRequests[7]` goes from 0 to 1. The bundle stays in the pool until VRF fulfills user1's request, but no other request can claim it."
+    },
+    {
+      "contract": "exploit",
+      "line": 367,
+      "title": "user2 opens a packet in the same block",
+      "text": "user2 calls `initiateBurn` for the same packet type. In the vulnerable run this request also passed, and its VRF callback later reverted on an empty pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "occurrence": 2,
+      "title": "Fix: no free bundle, request refused",
+      "text": "1 bundle and 1 pending request: `length <= pendingRequests` holds and the call reverts with `InsufficientCardBundles`. No VRF request is made for user2, and the revert unwinds the whole attack, so no LOCKED-PACKET marker is minted."
+    }
+  ]
+}

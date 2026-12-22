@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1000 dead shares at address(0) on the first mint",
+  "summary": "The first mint now gives the minter `amount - NUMBER_OF_DEAD_SHARES` shares and books 1000 shares to `address(0)`, as NUTS Finance did in tapio-eth. A 1 wei first mint can no longer create a 1-share supply: it underflows and reverts, so the donation that rounds the next depositor down to 0 shares never starts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/nutsfinance/tapio-eth/commit/906ed8644825673b069f2eaf79d117eb7f07ed4c",
+    "note": "MixBytes recommended dead shares on the first mint (or a paused pool with an admin first mint). NUTS Finance shipped dead shares in LPToken._mintShares (commit 906ed86, \"fix: fixed inflation attack\", part of the re-audit commit b5b9278 that the MixBytes report marks as the fix): NUMBER_OF_DEAD_SHARES = 1000 is credited to address(0) and the first minter receives totalSupply + _tokenAmount - 1000. The PoC folds the LP token into SelfPeggingAsset and keeps no separate token supply, so the first mint gives amount - 1000 shares and totalShares starts at the first deposit. The minMintAmount check still compares token amounts, as in the shipped code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol",
+      "patched": "patch/src/test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol"
+    }
+  ],
+  "test": "test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): a 1 wei first mint cannot pay for the 1000 dead shares, so no share exists, nothing is donated, and the victim keeps its 1,000 SPA"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 56,
+    "title": "Fix: the first mint must pay for 1000 dead shares",
+    "text": "totalShares is 0, so the first-mint branch runs. The minter now gets amount - NUMBER_OF_DEAD_SHARES shares and 1000 shares go to address(0). With amount = 1 wei the subtraction on the next line underflows (the via-IR build attributes the checked subtraction to this line), so the 1-share supply the attack depends on can never be created. The revert undoes run() before the donation and before the victim's mint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: the attacker approves the pool",
+      "text": "run() starts exactly as before, against the patched SelfPeggingAsset."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "The attacker tries to mint 1 wei as the first minter",
+      "text": "On the original code this returns 1 share and leaves a pool of 1 wei behind a 1-share supply."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "The pool pulls in the 1 wei",
+      "text": "mint() transfers the attacker's 1 wei in before it prices the shares, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "Fix: 1 wei cannot cover the 1000 dead shares",
+      "text": "supply is 0, so this is the first mint. 1 - 1000 underflows and reverts with Panic(0x11). No share is minted, the 1,000 SPA donation never happens, and the victim's mint never runs: it keeps its 1,000 SPA."
+    }
+  ]
+}

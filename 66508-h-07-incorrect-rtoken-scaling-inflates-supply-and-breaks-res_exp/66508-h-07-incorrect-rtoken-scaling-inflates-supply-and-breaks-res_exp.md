@@ -50,6 +50,63 @@ function totalSupply() public returns (uint256 supply) {
 
 Reserve and utilization math that reads this supply sees 157.5 where one pass of the index is 154.999... The second deposit of 50 is scaled a second time as soon as it is added.
 
+## Fix
+
+**Store each deposit as scaled principal so totalSupply applies the index once.** `deposit()`
+divides the amount by the current `index` before adding it to the stored total, and
+`totalSupply()` keeps multiplying by the index once. Only that line changes (plus the comment on
+the `totalSupply()` line); storage layout and the interface are unchanged. This is the change
+Regnum shipped for H-07, as quoted in a later Pashov review of the same code
+([Regnum Aurum review, 2025-11-27, L-03](https://github.com/pashov/audits/blob/master/team/md/Regnum%20Aurum-security-review_2025-11-27.md)).
+
+```diff
+     function deposit(uint256 amount) external {
+-        raw += amount;
++        raw += amount * 1 ether / index; // FIX: store scaled principal (amount divided by the current index)
+         lastRaw = raw;
+         deposits += 1;
+     }
+ 
+     function totalSupply() public returns (uint256 supply) {
+         uint256 idx = index;
+-        supply = raw * idx / 1 ether; // @> VULN: the second deposit is multiplied by the index a second time
++        supply = raw * idx / 1 ether; // the index is applied once, to scaled principal
+         lastSupply = supply;
+     }
+```
+
+**Why it stops the exploit.** The second deposit of 50 arrives at index 1.05 and is now stored as
+`50 / 1.05 = 47.619...` of principal, so the stored total is 147.619... instead of 150.
+`totalSupply()` returns `154999999999999999999` (one pass of the index) instead of 157.5. The
+exploit's own `require(reported == 157.5 ether, "reports 157.5")` fails, the run reverts, and
+nothing is minted to the over-supply probe.
+
+**Provenance.** Pashov's recommendation for H-07 (marked Resolved) is to store
+`amount.rayDiv(liquidityIndex)` on mint and burn and to apply the index only inside
+`totalSupply()`. Regnum's repository is private; the later review quotes the shipped
+`RToken.mint` as `_rawTotalDeposits += amount.rayDiv(index)` and `burn` as subtracting
+`amount.rayDiv(index)`. The model has no burn, so the deposit line is the whole change. It uses
+`1 ether` fixed point and rounds down, like the model's `RTokenFixed`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol](patch/src/test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol);
+[test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res_patch.sol](test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_deposit_is_scaled_twice` (control, original code) | PASS: supply 157.5 ether, `2500000000000000001` minted to the probe |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reports 157.5`, nothing minted; the same deposits report `154999999999999999999` |
+| `test_patched_supplyTracksScaledDeposits` (functionality) | PASS: 100 at index 1 reads 100, then 105 at 1.05; after +50 the supply is 155 within 1 wei and equals `RTokenFixed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `RToken`. "Go to the fix" stops on the second deposit, where 50 is
+divided by the index before it is stored.
+
 ## How to reproduce
 
 ```bash

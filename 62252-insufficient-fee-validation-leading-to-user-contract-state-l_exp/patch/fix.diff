@@ -1,0 +1,16 @@
+--- a/test/62252-insufficient-fee-validation-leading-to-user-contract-state-l.sol
++++ b/test/62252-insufficient-fee-validation-leading-to-user-contract-state-l.sol
+@@ -63,11 +63,11 @@
+     }
+ 
+     function liquidate() external payable {
+-        if (msg.value < ENOUGH_FEE) {
++        if (msg.value < ENOUGH_FEE + TON_RESERVE) {
+             payable(msg.sender).transfer(msg.value);
+             return;
+         }
+-        // @> VULN: 0.51 ether cleared enough_fee and never reserved 0.50 on top
++        // FIX: the check above counts TON_reserve, so state only moves when completion is paid for
+         user.lockForLiquidation();
+         if (msg.value < ENOUGH_FEE + TON_RESERVE) {
+             return;

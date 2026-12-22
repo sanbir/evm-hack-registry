@@ -81,6 +81,59 @@ Charlie pays 3,000 and can take out 2,250. Alice, who does nothing after the dep
 
 When the pool NFT already exists, mint `stableValueNet * totalSupply / poolValue` and add that share count, not the raw deposit, to `userData` and `totalSupply`.
 
+## Fix
+
+**Mint deposit shares at the pool rate once the pool NFT exists.** In the branch that merges a
+new NFT into the pool, `_iDeposit` now converts the deposit into shares at
+`stableValueNet * totalSupply / poolValue`, reading the pool value before the merge, and credits
+that share count to the user and to `totalSupply`. The first-deposit branch still mints 1:1.
+Storage layout and the external interface are unchanged. This is the fix STBL shipped
+([commit 32f6d32](https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/32f6d322a5fe3060ff8afd175d02bdcdc4592053)).
+
+```diff
+         } else {
++            uint256 shares = (meta.stableValueNet * totalSupply) / yld.getNFTData(NFTID).stableValueNet; // FIX: mint at the pool rate
+             NFTID = yld.merge(NFTID, id);
+-            // @> VULN: shares are minted 1:1 with stableValueNet, ignoring pool value / totalSupply
+-            userData[msg.sender].stableValueNet += meta.stableValueNet;
+-            totalSupply += meta.stableValueNet;
++            userData[msg.sender].stableValueNet += shares;
++            totalSupply += shares;
+         }
+```
+
+**Why it stops the exploit.** The harm needs Charlie's 3,000 to buy only 3,000 shares in a pool
+priced at 0.60. With the fix he gets `3000 * 5000 / 3000 = 5,000` shares. Supply becomes 10,000
+against a pool value of 6,000, so Charlie's claim is his full 3,000 and Alice's stays at 3,000.
+The PoC's `require(charlieClaim == 2250 ether, "charlie")` therefore reverts and the run is
+rolled back. Alice is paid nothing out of Charlie's deposit.
+
+**Provenance.** STBL fixed the finding in commit `32f6d32`. Cyfrin's verification says `iDeposit`
+now mints `(depositedValue * totalSupply) / poolValue`, which is also the report's recommended
+mitigation. The commit is not publicly readable, so the patch applies that change, as the
+verification describes it, to this PoC's `_iDeposit`. The report's optional dead-shares
+suggestion for the first deposit is not part of the patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol](patch/src/test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol);
+[test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a_patch.sol](test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_charlie_loses_750_to_alice` (control, original code) | PASS: Charlie's claim 2,250, Alice gains 750 and withdraws 3,750 USST |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `charlie`; Alice is paid 0 |
+| `test_patched_offPegDepositMintsAtPoolRate` (same sequence, step by step) | PASS: Charlie minted 5,000 shares, supply 10,000; Alice and Charlie each withdraw 3,000 |
+| `test_patched_parDepositsAndWithdrawalsStillWork` (functionality) | PASS: at par a second deposit mints 1:1; Charlie withdraws 3,000, Alice 5,000, supply returns to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Redemption`. "Go to the fix" stops on the share calculation in
+Charlie's deposit.
+
 ## How to reproduce
 
 ```bash

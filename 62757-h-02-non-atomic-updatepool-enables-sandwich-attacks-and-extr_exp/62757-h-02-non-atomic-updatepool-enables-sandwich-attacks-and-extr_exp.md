@@ -85,6 +85,72 @@ User1 deposited 90 and holds 102, a gain of 12. Those 12 tokens are the shortfal
 
 Reject `updatePool` unless the passed size matches the assets still in the pool, or accept it only while deposits and redeems are paused so it cannot be sandwiched.
 
+## Fix
+
+**Make updatePool check the pool size the manager priced against.** `updatePool` takes a new
+first argument, `currentPoolSize`, and reverts unless it equals the stored `poolSize`. This is
+the check Yuzu shipped for H-02 ([ouroboros-contracts commit 85076ff](https://github.com/Telos-Consilium/ouroboros-contracts/commit/85076ff47855346d23945e446cf4edac9bad41f9)).
+Storage layout and the other functions are unchanged. Because the signature changes, the
+model's honest `Manager` now passes the 180 it read before the front-run as the current size.
+
+```diff
+-    function updatePool(uint256 newPoolSize, uint256 newDailyLinearYieldRatePpm) external onlyRole {
++    function updatePool(uint256 currentPoolSize, uint256 newPoolSize, uint256 newDailyLinearYieldRatePpm) external onlyRole {
++        require(currentPoolSize == poolSize, "InvalidCurrentPoolSize"); // FIX: a redeem or deposit since the manager read poolSize makes the update revert
+         require(newDailyLinearYieldRatePpm <= 1e6, "yield");
+-        poolSize = newPoolSize; // @> VULN: poolSize is replaced without checking the post-redeem liquid balance
+-        // FIX: require(newPoolSize == liquid) or accept updates only while deposits and redeems are paused
++        poolSize = newPoolSize;
+         dailyLinearYieldRatePpm = newDailyLinearYieldRatePpm;
+         lastPoolUpdateTimestamp = block.timestamp;
+     }
+```
+
+```diff
+     function push() external {
+-        ilp.updatePool(180 ether, 100000); // S4 manager restores the stale size
++        ilp.updatePool(180 ether, 180 ether, 100000); // S4 manager's update, prepared when the pool was 180
+     }
+```
+
+**Why it stops the exploit.** The attack needs the manager's update to write 180 after user1's
+front-run redeem has brought `poolSize` to 150. The update now states 180 as the size it was
+prepared against, the pool holds 150, and `updatePool` reverts with `InvalidCurrentPoolSize`
+before `poolSize` is written. In `run()` the revert unwinds the whole sequence: user1 keeps
+exactly its 90 and user2's 90 is untouched. Run as separate transactions, the stale update
+reverts alone, user1's back-run redeem of 60 shares pays the fair 60 instead of 72, user1 leaves
+with 90 and user2's 90 shares stay backed by 90. A manager that reads the current size just
+before updating can still book a new size and yield rate.
+
+**Provenance.** Pashov recommended allowing `updatePool` only while the protocol is paused,
+and/or a short cooldown for user operations after an update. Yuzu's fix commit does two things:
+it adds the `currentPoolSize` check (custom error `InvalidCurrentPoolSize`) and makes
+`updatePool` `whenPaused`. The patch adopts the check, which alone stops a stale size from being
+written. The PoC's model has no pause mechanism, so `whenPaused` is not modeled, and the custom
+error is a require string like the rest of the model. The check sketched under "The vulnerable
+code" above (`require(newPoolSize == liquid)`) is not what shipped: it would also reject any
+update that books yield, because yield never passes through `deposit`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol](patch/src/test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol);
+[test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr_patch.sol](test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_user1_extracts_12_from_user2` (control, original code) | PASS: user1 receives 102 for a 90 deposit, the pool keeps 78 against user2's 90 shares |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidCurrentPoolSize`; user1 holds 90, user2 holds 90, `inflated` is 0 |
+| `test_patched_staleUpdateRevertsAndRedeemsStayFair` (same steps as separate calls) | PASS: the stale update reverts, redeems pay 30 and 60, user1 leaves with 90, the pool keeps 90 for user2 |
+| `test_patched_freshUpdateStillApplies` (functionality) | PASS: a fresh update books 198 and 10%; 30 shares then pay 33; an update prepared before that redeem reverts, a re-read one applies; yield bound and role check unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new check in `updatePool`,
+where the manager's 180 meets the pool's 150.
+
 ## How to reproduce
 
 ```bash

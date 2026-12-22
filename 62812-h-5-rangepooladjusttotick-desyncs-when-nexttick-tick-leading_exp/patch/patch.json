@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cross an initialized tick the price lands on, and store the post-cross tick",
+  "summary": "adjustToTick now breaks only when `nextTick < tick`, so a swap that ends exactly on initialized tick 60 crosses it, and a downward move that crossed its target stores `nextTick - 1` (59), as the Uniswap pool does. Position [60, 120) is then out of range and cannot be paid the fees of the in-range [0, 60) position.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/morphex-labs/deli-swap-contracts/pull/19",
+    "note": "BMX fixed H-5 in deli-swap-contracts PR #19 (merge 577f901), which changes the break from `nextTick <= tick` to `nextTick < tick`; the finding's Mitigation section is empty. In BMX's code the stored tick comes from the PoolManager's slot0, which is already 59 after the cross. This PoC's model passes the target tick 60 instead, so the patch also stores the post-cross tick when a downward move crossed its target, the semantics BMX later wrote out in commit a4c39a7 (\"align setting final tick as in v4 pool.sol\") before going back to the slot0 tick in 8861477. The `lte &&` guard keeps upward moves storing their target; the file's own RangePoolFixed control omits it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol",
+      "patched": "patch/src/test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol"
+    }
+  ],
+  "test": "test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not desynced",
+    "label": "Reverts with \"not desynced\": the gauge stores tick 59, so nothing is paid to the out-of-range position"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 76,
+    "title": "Fix: nextTick 60 equals the target, so the loop crosses it",
+    "text": "The break is now `nextTick < tick_`. nextTick is 60 and the target is 60, so the loop does not stop: tick 60's liquidityNet is removed, crossed is set and currentTick becomes 59. After the loop the gauge stores 59, the tick the Uniswap pool holds once the price reaches 60 from above."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same attack: open the pool at tick 90",
+      "text": "Ticks 0, 60 and 120 are initialized. Position [60, 120) is the attacker. Position [0, 60) is the honest LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Swap onto tick 60",
+      "text": "The price lands exactly on the next initialized tick, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The bitmap returns nextTick 60",
+      "text": "currentTick is 90, so the next initialized tick downward is 60."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "Fix: 60 < 60 is false, so tick 60 is crossed",
+      "text": "The loop no longer stops on equality. Tick 60's liquidityNet is removed and crossed becomes true."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "The gauge stores tick 59",
+      "text": "The downward move crossed its target, so the stored tick is nextTick - 1 = 59. Position [60, 120) is out of range."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "The desync check reverts",
+      "text": "The exploit needs the gauge to keep tick 60. It reads 59 and reverts with \"not desynced\" before pay(100e18): the attacker is paid nothing."
+    }
+  ]
+}

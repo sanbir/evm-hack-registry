@@ -1,0 +1,15 @@
+--- a/test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol
++++ b/test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol
+@@ -44,9 +44,9 @@
+             if (shortfall > 0) {
+                 executedAssets = requested;
+             } else {
+-                uint256 idleAssets = idle;
+-                assetsToClaim += idleAssets;
+-                executedAssets = requested + idleAssets; // @> VULN: the last claim pays the request plus every idle asset
++                // FIX: idle assets are not swept to the last claimant. They stay in the
++                // vault, so assetsToClaim is not raised by them either.
++                executedAssets = requested; // FIX: the last claim is paid its request only
+             }
+         } else {
+             executedAssets = requested;

@@ -1,0 +1,13 @@
+--- a/test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol
++++ b/test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol
+@@ -97,8 +97,8 @@
+         uint256 count;
+         for (uint256 i = 0; i < activeGauges.length; i++) {
+             // FIX: if (gaugeRewardTokens[activeGauges[i]][address(token)]) { ... }
+-            if (!fixedMode || gaugeRewardTokens[activeGauges[i]][address(token)]) {
+-                allActiveGauges[count] = activeGauges[i]; // @> VULN: every active gauge is paid, registered or not
++            if (gaugeRewardTokens[activeGauges[i]][address(token)]) {
++                allActiveGauges[count] = activeGauges[i]; // only gauges registered for this token join the cycle
+                 count++;
+                 if (count >= MAX_ACTIVE_GAUGES) break;
+             }

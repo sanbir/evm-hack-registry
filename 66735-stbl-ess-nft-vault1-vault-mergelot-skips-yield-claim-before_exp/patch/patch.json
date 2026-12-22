@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim the yield of both lots before merging them",
+  "summary": "`mergeLot` now claims the accrued yield of `lotA` and `lotB` and pays it to the caller before `SplitMerge.merge` burns the two NFTs. The burn can no longer leave `earned` on an id whose `claim` reverts, so nothing is stranded in the YieldDistributor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-ess-common/commit/4a7ed809e053d739cd47c4c3a283988b2076a751",
+    "note": "Cyfrin recommended calling _Vault_claimYield for both input lots in STBL_ESS_NFT_Vault1._Vault_mergeLot before SplitMerge.merge; STBL fixed it in commit 4a7ed80 and Cyfrin verified that _Vault_mergeLot now does exactly that. The commit is in a repository that is not publicly readable (GitHub returns 404), so the code here follows Cyfrin's description of the fix. The PoC's Vault has no _Vault_claimYield, so a small _claimYield helper reaches the distributor through splitMerge.issuer().dist() (no new state, unchanged constructor), claims the lot and forwards the amount to the caller, the lot owner."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66735-stbl-ess-nft-vault1-vault-mergelot-skips-yield-claim-before.sol",
+      "patched": "patch/src/test/66735-stbl-ess-nft-vault1-vault-mergelot-skips-yield-claim-before.sol"
+    }
+  ],
+  "test": "test/66735-stbl-ess-nft-vault1-vault-mergelot-skips-yield-claim-before_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "still earned",
+    "label": "Reverts with \"still earned\": the 40 reward tokens are paid out before the burn, so nothing is left stranded on NFT 11"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 148,
+    "title": "Fix: mergeLot claims lot 11's yield before the merge",
+    "text": "_claimYield(lotA) runs while NFT 11 is still live: claim passes the isDisabled check, transfers the 40 reward tokens and zeroes earned[11]. The vault forwards them to the lot owner. Only then does SplitMerge.merge burn the NFTs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Same attack: 40 reward tokens accrue to NFT 11",
+      "text": "distribute pulls the rewards into the YieldDistributor and records earned[11] = 40, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The owner merges lot 11 with lot 12",
+      "text": "The same mergeLot(11, 12) call as in the vulnerable run."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 148,
+      "title": "Fix: the yield of lot 11 is claimed first",
+      "text": "mergeLot now calls _claimYield on both input lots before delegating to SplitMerge.merge."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "claim pays out the 40 while the NFT is still live",
+      "text": "isDisabled is still false, so the check passes. earned[11] is zeroed and the 40 reward tokens leave the distributor."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 158,
+      "title": "The vault forwards the 40 to the lot owner",
+      "text": "The claimed amount goes to the caller of mergeLot."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 129,
+      "title": "merge burns NFT 11 with nothing left on it",
+      "text": "The burn still sets isDisabled, but earned[11] is already 0, so no reward is stranded."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The PoC's \"still earned\" check fails",
+      "text": "earned[11] is 0, not 40, so run() reverts with \"still earned\". Nothing is locked in the distributor."
+    }
+  ]
+}

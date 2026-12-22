@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow only the NFT vault to call YieldDistributor.claim",
+  "summary": "claim(id) now requires msg.sender == vault, as STBL did on STBL_XLayer_Asset_YieldDistributor. An outsider can no longer push the reward into the vault ahead of claimYield, so the vault's balance-delta measurement sees the transfer and pays the wrapper manager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-06-17-cyfrin-stbl-ess-v2.0.md",
+    "note": "The report's fix log: STBL fixed the finding in commits c581339 and 5ec3804 of USD-Pi-Protocol/stbl-contracts-evm-ess-common (not publicly readable), and Cyfrin verified that STBL_XLayer_Asset_YieldDistributor.claim now enforces msg.sender == nftVault, which matches Cyfrin's recommendation. The patch applies that restriction to the PoC's distributor by making its existing vault check unconditional. STBL also added a sweep of any balance already in the vault to _Vault_claimYield as a second layer of defense; it is not part of this minimal patch because the access check alone removes the cause."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol",
+      "patched": "patch/src/test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol"
+    }
+  ],
+  "test": "test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault",
+    "label": "Reverts with \"vault\": the attacker's claim(1) is refused, so no reward is stranded in the NFT vault"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 77,
+    "title": "Fix: claim accepts only the NFT vault as caller",
+    "text": "The attacker's exploit contract is not the vault, so require(msg.sender == vault) fails before earned[1] is touched. The revert unwinds run(), including the fund() call, and the 1000 tokens never reach the vault outside claimYield."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: 1000 reward tokens are minted",
+      "text": "run() starts exactly as before. This is the yield that would be credited to the vault's NFT."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The distributor is funded for NFT 1",
+      "text": "fund() pulls the 1000 tokens and sets earned[1]. The NFT is owned by the vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "earned[1] is 1000",
+      "text": "The reward is pending. Only the vault's claimYield is supposed to collect it."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The attacker calls claim(1) directly",
+      "text": "The caller is the exploit contract, not the vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "Fix: the direct claim reverts",
+      "text": "require(msg.sender == vault) fails with \"vault\". earned[1] is not zeroed and nothing is pushed to the vault, so claimYield would later measure the full 1000 and pay the wrapper manager. The revert rolls back the whole run()."
+    }
+  ]
+}

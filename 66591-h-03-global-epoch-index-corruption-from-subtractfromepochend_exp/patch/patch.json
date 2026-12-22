@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove an epoch from globalEpochEnds only when its global aggregate reaches zero",
+  "summary": "`_subtractFromEpochEndLocked` now pops `epochEnd` from `_globalEpochEnds` only if `totalLockedAtEpochEnd[epochEnd]` is 0 after the subtraction. Alice's `extendLock` leaves Bob's 100 at epoch 1000, so the epoch stays indexed, `totalSupply()` stays 200 and her claim is her pro-rata 100, not the whole pot.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md",
+    "note": "Pashov Audit Group's Regnum Aurum review (H-03) recommends guarding the removal with `if (totalLockedAtEpochEnd[epochEnd] == 0) { ...; pop(); }`. The finding is marked Resolved and the report cites fixes-review commit 1da61a2 in RegnumAurumAcquisitionCorp/contracts, but that repository is not public, so the shipped code could not be read. The patch applies the report's exact condition. The PoC's `useFix` constructor flag is left in place (storage layout unchanged) but no longer read."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol",
+      "patched": "patch/src/test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol"
+    }
+  ],
+  "test": "test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shared epoch removed",
+    "label": "Reverts with \"shared epoch removed\": epoch 1000 stays indexed, totalSupply() is 200, Alice's claim is 100 not 200, and the run is rolled back with the 200 pot still in the locker"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol",
+    "line": 81,
+    "title": "Fix: epoch 1000 is popped only if its aggregate is 0",
+    "text": "After subtracting Alice's 100, totalLockedAtEpochEnd[1000] is 100, which is Bob's lock. The guard is false, so the swap-and-pop is skipped and epoch 1000 stays in globalEpochEnds next to Alice's new epoch 2000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same attack: Alice extends her lock off the shared epoch",
+      "text": "Alice and Bob each have 100 locked at epoch 1000 and the pot is 200. extendLock subtracts only Alice's 100 from epoch 1000, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol",
+      "line": 81,
+      "title": "Fix: the pop is skipped while Bob is still at epoch 1000",
+      "text": "The aggregate at epoch 1000 is 100, not 0, so the epoch is not removed. The index becomes [1000, 2000]."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Alice claims against the correct supply",
+      "text": "totalSupply() sums both indexed epochs and returns 200, matching the two user locks."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol",
+      "line": 108,
+      "title": "Alice is paid her pro-rata 100",
+      "text": "100 * 200 / 200 = 100. Half the pot stays in the locker for Bob."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Bob claims his 100",
+      "text": "Bob's 100 over a supply of 200 pays him the remaining 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The exploit's check fails: the shared epoch is still indexed",
+      "text": "globalEpochCount() is 2, not 1, so require(\"shared epoch removed\") reverts and the whole run is rolled back. Alice ends with no reward tokens and the 200 pot stays in the locker."
+    }
+  ]
+}

@@ -115,6 +115,66 @@ int256 ptRate = PENDLE_ORACLE.getPtToAssetRate(pendleMarket, twapDuration).toInt
 answer = (ptRate * baseToUSD) / baseToUSDDecimals;
 ```
 
+## Fix
+
+**Price PT with the asset-per-PT rate, never the SY-per-PT rate.** `_getPTRate()` now always
+returns `getPtToAssetRate`, the rate in the asset that the Chainlink feed prices, so the oracle
+no longer treats 1 SY as 1 Yield Token. The `useSyOracleRate` flag, the constructor, the storage
+and the external interface are unchanged; the flag is simply no longer read.
+
+```diff
+     function _getPTRate() internal view returns (int256) {
+-        uint256 ptRate = useSyOracleRate
+-            ? PENDLE_ORACLE.getPtToSyRate(pendleMarket, twapDuration) // @> SY-per-PT used as if YieldToken-per-PT
+-            : PENDLE_ORACLE.getPtToAssetRate(pendleMarket, twapDuration);
++        // FIX: no feed prices SY and 1 SY can redeem for less than 1 Yield Token, so never use
++        // getPtToSyRate here: always take the asset-per-PT rate, the unit baseToUSD prices.
++        uint256 ptRate = PENDLE_ORACLE.getPtToAssetRate(pendleMarket, twapDuration);
+         return int256(ptRate);
+     }
+ 
+     function _calculateBaseToQuote() internal view returns (int256 answer) {
+         (, int256 baseToUSD,,,) = baseToUSDOracle.latestRoundData();
+         require(baseToUSD > 0, "Chainlink Rate Error");
+         int256 ptRate = _getPTRate();
+-        // @> answer treats SY-per-PT as YieldToken-per-PT → inflated when 1 SY < 1 YieldToken
++        // ptRate is asset per PT, the same unit baseToUSD prices, so the product is USD per PT
+         answer = (ptRate * baseToUSD) / baseToUSDDecimals;
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the oracle reading 1.25 SY per PT as 1.25
+Yield Tokens per PT. With the fix the same oracle, still deployed with `useSyOracleRate = true`,
+takes 1.00 asset per PT, so 1000 PT is valued at 1000 instead of 1250. The borrower can draw
+only 1000 asset, exactly what the collateral is worth, and the bad debt is 0 instead of 250.
+
+**Provenance.** The finding ([Sherlock issue #689](https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/689))
+gives no mitigation, and Notional disputed it as Won't Fix: the team said it would manage the
+risk through parameter choice (always redeem SY to its matching token and check each SY's
+redemption before listing a vault), not code. No code fix was shipped, so this patch is ours.
+It removes the named cause by pricing PT only in the SY's asset, the remedy the Remediation
+section above and the PoC's own `PendlePTOracleFixed` control use. Converting the SY rate with
+the SY's real exchange rate would also work, but the PoC's Pendle double exposes no such rate.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol](patch/src/test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol);
+[test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy_patch.sol](test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflatedOracle_enablesBadDebt` (control, original code) | PASS: borrow limit 1250 against PT worth 1000, 250 bad debt |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: borrow limit 1000, debt 1000 fully backed, 0 bad debt |
+| `test_patched_oraclePricesPtAndMarketLends` (functionality) | PASS: PT priced at 0.97 asset x $2 = $1.94 with the flag on or off; 100 PT backs a 194 borrow and not 1 more |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the line that now reads the
+asset-per-PT rate.
+
 ## References
 
 - Sherlock 2025-06-notional-exponent, issue #689: https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/689

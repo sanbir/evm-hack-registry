@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ask the Curve V2 pool for native ETH only when one of the vault's coins is native ETH",
+  "summary": "Both Curve V2 exits in `_exitPool` pass `useEth = TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS` instead of a hardcoded `true`. A WETH vault now gets its coin 0 back as WETH, so the redeem's WETH balance delta is the full 10 WETH and no native ETH is left stranded in the vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/commit/892c387086245c97fc9a95272e35b6ab8d2933d6",
+    "note": "Sherlock lists notional-v4 PR #26 as the fix for issue 691, but that PR only added comments and kept useEth = true. Notional changed the flag later: commit 961d50b (\"fix: update curve v2 eth settings\") set it to TOKEN_1 == ETH_ADDRESS on both remove_liquidity_one_coin and remove_liquidity, and commit 892c387 (\"fix: check the eth address for curve v2 pools\") widened it to TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS, the code on notional-v4 main. The patch applies that final expression and comment to both exit calls of this PoC's model; the wrap step in unstakeAndExitPool, the layout and the interface are unchanged. This matches the Sherlock report's mitigation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol",
+      "patched": "patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol"
+    }
+  ],
+  "test": "test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user was paid WETH",
+    "label": "Reverts with user was paid WETH: the redeem returns the full 10 WETH and no ETH is stuck in the vault"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 175,
+    "title": "Fix: the exit asks for WETH, not native ETH",
+    "text": "useEth is now TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS. TOKEN_1 is WETH and TOKEN_2 is the other coin, so the flag is false and remove_liquidity_one_coin pays coin 0 to the vault as WETH, the same form the vault entered with."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Same run: the depositor enters with 10 WETH",
+      "text": "10 ETH is wrapped and handed to the vault, exactly as before. The fix does not touch the entry path."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 144,
+      "title": "Entry still uses use_eth = false",
+      "text": "msgValue is 0, so the pool pulls WETH and unwraps it internally. Entry and exit now follow the same rule: no native ETH unless a vault coin is native ETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 190,
+      "title": "Withdrawal snapshots the WETH balance",
+      "text": "_burnShares records the vault's WETH balance (0) before the exit, as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 175,
+      "title": "Fix: useEth is false for a WETH vault",
+      "text": "Neither TOKEN_1 nor TOKEN_2 is the zero address, so the single-sided exit passes false instead of the old hardcoded true."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "The pool pays out WETH",
+      "text": "With useEth false the pool wraps the 10 ETH and transfers 10 WETH to the vault instead of sending native ETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 194,
+      "title": "The WETH delta is the full 10 WETH",
+      "text": "assetsWithdrawn is 10 WETH and the vault's ETH balance stays 0, so nothing is stranded."
+    },
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "The exploit's check fails",
+      "text": "The PoC requires the depositor to have been paid 0. The redeem returned 10 WETH, so run() reverts with user was paid WETH."
+    }
+  ]
+}

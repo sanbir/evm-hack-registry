@@ -1,0 +1,17 @@
+--- a/test/62256-proposals-created-with-voting-mode-earlyexecution-are-vulner.sol
++++ b/test/62256-proposals-created-with-voting-mode-earlyexecution-are-vulner.sol
+@@ -158,12 +158,8 @@
+             p.no += weight;
+         }
+ 
+-        // EarlyExecution: if the proposal has already succeeded, execute now
+-        if (p.mode == VotingMode.EarlyExecution && _hasSucceeded(p)) {
+-            _execute(proposalId); // @> VULN: same-tx early execute after flashloaned YES vote
+-            // FIX: require a block delay between the succeeding vote and execute
+-            //      (or remove EarlyExecution — Aragon's chosen fix in PR 26)
+-        }
++        // FIX (Aragon PR 26): early execution is removed. A vote only updates the
++        // tally; it never executes the proposal in the same transaction.
+     }
+ 
+     function _hasSucceeded(Proposal storage p) internal view returns (bool) {

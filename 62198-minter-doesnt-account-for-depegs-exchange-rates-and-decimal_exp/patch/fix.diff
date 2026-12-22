@@ -1,0 +1,21 @@
+--- a/test/62198-minter-doesnt-account-for-depegs-exchange-rates-and-decimal.sol
++++ b/test/62198-minter-doesnt-account-for-depegs-exchange-rates-and-decimal.sol
+@@ -97,8 +97,8 @@
+     }
+ 
+     function mint(address to, uint256 amount) external onlyWhitelisted(msg.sender) onlyWhitelisted(to) nonReentrant {
++        require(IERC20Decimals(address(baseAsset)).decimals() == IERC20Decimals(address(hilBTCToken)).decimals(), "decimals mismatch"); // FIX: 1:1 mint only between same-decimals tokens
+         baseAsset.safeTransferFrom(msg.sender, address(this), amount);
+-        // @> VULN: raw base amount is minted as hBTC, ignoring 6-vs-8 decimals and the BTC price
+         hilBTCToken.mint(to, amount);
+         totalDeposits += amount;
+         emit Minted(to, amount);
+@@ -175,3 +175,8 @@
+         require(hil.balanceOf(address(this)) == minted, "hBTC balance");
+     }
+ }
++
++// FIX: decimals() of the two tokens the Minter pairs.
++interface IERC20Decimals {
++    function decimals() external view returns (uint8);
++}

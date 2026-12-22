@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the Zealous pair closed to liquidity until the bonding curve has graduated the token",
+  "summary": "The pair is claimed by its bonding curve at deployment and `mint` reverts with `NOT_GRADUATED` until the curve sets `graduated`, which `graduateToken()` now does just before it adds liquidity. Nobody can seed the pair with 1 wei of moon and 1 KAS ahead of graduation, so the curve's add is the first liquidity and goes in at its own 250 moon / 100 KAS ratio.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2025-05-26-Moonbound.md",
+    "note": "Hexens MNBD1-5 recommends a modified ZealousSwapFactory whose createPair() succeeds only for a graduated token, and moving tokenManager.graduateToken(token) ahead of addLiquidityKAS in graduateToken(). The report marks the finding Fixed but publishes no fix commit or code, so the patch applies the recommendation to this model. The model has no factory or TokenManager: the pair is created up front by the run, so the gate sits in the pair's mint (the only way liquidity enters it), and the curve holds the graduation flag and claims the pair in its constructor (setLaunchpad can be called once; a stray earlier claim makes the curve's deployment revert, it cannot open the pair). The slippage minimums stay 0, 0 as in the recommendation. The PoC's BondingCurvePoolFixed control contract (strict minimums) is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62420-mnbd1-5-early-pair-creation-breaks-fair-launch-of-new-moon-t.sol",
+      "patched": "patch/src/test/62420-mnbd1-5-early-pair-creation-breaks-fair-launch-of-new-moon-t.sol"
+    }
+  ],
+  "test": "test/62420-mnbd1-5-early-pair-creation-breaks-fair-launch-of-new-moon-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOT_GRADUATED",
+    "label": "Reverts with NOT_GRADUATED: the pair cannot be seeded before graduation, so the attacker is paid no KAS"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 208,
+    "occurrence": 2,
+    "title": "Fix: the pair refuses liquidity until the curve has graduated",
+    "text": "The attacker's addLiquidityKAS with 1 wei of moon and 1 KAS reaches the pair's mint, which now asks this curve whether the token has graduated. graduated is still false (graduateToken() sets it only right before the curve's own add), so mint reverts with NOT_GRADUATED. The pair never gets the skewed 1 wei / 1 KAS reserves, and the whole run, including the later graduation and swap, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "Same attack: the curve is deployed",
+      "text": "run() deploys KAS, moon, the pair, the router and the bonding curve exactly as before. The patched curve constructor also calls pair.setLaunchpad(), so the pair now takes liquidity only after this curve sets graduated."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "Curve is funded with 250 moon",
+      "text": "The curve holds 250 ether of moon for liquidity, and 100 KAS a line later, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 292,
+      "title": "Attacker tries to seed the pair first",
+      "text": "Before graduation the attacker calls addLiquidityKAS with 1 wei of moon and 1 KAS, the step that skewed the pair's price in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 208,
+      "occurrence": 2,
+      "title": "Fix: graduated is false, the seed reverts",
+      "text": "pair.mint reads the curve's graduated flag. It is false, so mint reverts with NOT_GRADUATED and the run stops before graduateToken() and the swap. The attacker is paid no KAS."
+    }
+  ]
+}

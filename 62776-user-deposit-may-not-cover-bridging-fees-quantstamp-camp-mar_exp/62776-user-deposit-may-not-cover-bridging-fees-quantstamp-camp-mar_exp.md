@@ -80,6 +80,53 @@ Bob deposited 100 ETH and received 0. 10 ETH of his deposit was paid to the fee 
 
 Require msg.value to cover _originalAmount plus the fee inside bridgeOut, and pay the fee from that deposit. The control does this.
 
+## Fix
+
+**Require each bridgeOut deposit to include the bridge fee.** `bridgeOut` now requires
+`msg.value` to equal `originalAmount` plus the 10% fee that `send()` pays later. Only that one
+line changes: `send()`, the queue, the storage layout and the interface stay the same.
+
+```diff
+     function bridgeOut(uint256 originalAmount) external payable {
+-        require(msg.value == originalAmount, "principal");
++        require(msg.value == originalAmount + originalAmount * FEE_BPS / 10_000, "principal plus fee");
+         queue.push(Deposit({user: msg.sender, amount: originalAmount}));
+     }
+```
+
+**Why it stops the exploit.** The attack relies on a deposit that escrows only its principal,
+so the 10 ETH fee paid by Alice's `send()` has to come from Bob's 100 ETH. With the fix, Alice's
+Depositor sends 100 ETH for a 100 ETH bridge, `bridgeOut` reverts with `principal plus fee`, and
+the whole `run()` is rolled back: nothing is queued, the fee recipient receives 0 and no deposit
+pays another user's fee. Deposits of 110 ETH for 100 ETH are accepted, and both users bridge
+their 100 ETH in full.
+
+**Provenance.** Quantstamp recommended checking `msg.value` in `bridgeOut` so that the deposit
+covers the incurred fees ([Quantstamp Camp report](https://certificate.quantstamp.com/full/camp/ae830654-5f2b-4d21-aba2-1de572092da6/index.html)).
+Camp marked the finding fixed in commits `95fad25` and `3f19c06`, but its repository is not
+public, so the patch applies the recommendation to this model. It is the same check as the
+PoC's `CampBridgeFixed` control, written on one line so the rest of the file keeps its line numbers.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol](patch/src/test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol);
+[test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar_patch.sol](test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fee_comes_out_of_the_next_deposit` (control, original code) | PASS: fee recipient takes 10 ETH, 90 ETH stays in the bridge, Bob receives 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `principal plus fee`; bridge and fee recipient hold 0, the 200 ETH never leaves the caller |
+| `test_patched_feePrepaidBothUsersBridge` (functionality) | PASS: two 110 ETH deposits, both users receive 100 ETH, fee recipient 20 ETH, bridge 0 |
+| `test_patched_principalOnlyDepositRejected` (functionality) | PASS: deposits of 100 ETH and 110 ETH + 1 wei for a 100 ETH bridge are both refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bridge. "Go to the fix" stops on the `bridgeOut` check that refuses
+Alice's principal-only deposit.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,32 @@
+--- a/test/62524-infinite-loop-in-tick-iteration-due-to-misaligned-current-ti.sol
++++ b/test/62524-infinite-loop-in-tick-iteration-due-to-misaligned-current-ti.sol
+@@ -64,13 +64,22 @@
+     /// @param currentTick the live pool tick   (`poolManager.getSlot0(poolId)`)
+     /// @param tickSpacing the pool's configured `key.tickSpacing`
+     function runCheckpoint(int24 lastTick, int24 currentTick, int24 tickSpacing) external {
+-        int24 step = currentTick > lastTick ? tickSpacing : -tickSpacing;
+-
+-        for (int24 tick = lastTick; tick != currentTick; tick += step) { // @> misaligned currentTick is stepped over: `tick != currentTick` never becomes false -> infinite loop -> OOG / int24-overflow revert on every swap
+-            // liquidity/fee update reduced to a trivial, side-effectful double;
+-            // the real V4 PoolManager reads are irrelevant to loop termination.
+-            tickTouched[tick] = uint256(uint24(tick));
+-            iterations++;
++        // FIX (OZ PR #80, 5e42129): walk upward in one direction with a strict `<` bound,
++        // so the loop ends even when currentTick is not a multiple of tickSpacing.
++        if (currentTick < lastTick) {
++            for (int24 tick = currentTick; tick < lastTick; tick += tickSpacing) {
++                // liquidity/fee update reduced to a trivial, side-effectful double;
++                // the real V4 PoolManager reads are irrelevant to loop termination.
++                tickTouched[tick] = uint256(uint24(tick));
++                iterations++;
++            }
++        } else {
++            for (int24 tick = lastTick; tick < currentTick; tick += tickSpacing) { // FIX: `tick < currentTick` exits once tick reaches or passes currentTick, on-grid or not
++                // liquidity/fee update reduced to a trivial, side-effectful double;
++                // the real V4 PoolManager reads are irrelevant to loop termination.
++                tickTouched[tick] = uint256(uint24(tick));
++                iterations++;
++            }
+         }
+     }
+ }

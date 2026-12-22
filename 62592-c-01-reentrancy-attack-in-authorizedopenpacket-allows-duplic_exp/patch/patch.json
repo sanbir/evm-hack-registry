@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Finalize the packet open before paying out or calling the receiver",
+  "summary": "authorizedOpenPacket (and instantOpenPacket) now call `packet.finalizeOpen(id)` first and only then pay the CARD set and `safeTransferFrom` the card. When the receiver hook runs, the packet already belongs to the inventory with burn type NONE, so the callback cannot cancel the burn or start an instant open for a second set.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md",
+    "note": "Pashov C-01 recommends reentrancy protection plus checks-effects-interactions in CardAllocationPool and Packet; the finding is marked Resolved at fixes-review commit 6e3f3fa of ripdotfun/rip-it-core, which is not public, so the shipped code could not be read. The patch applies the checks-effects-interactions part to both pool open functions. That reorder alone closes the window (after finalizeOpen the owner can no longer cancel or restart a burn), so no separate lock is added; adding one would never trigger in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol",
+      "patched": "patch/src/test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol"
+    }
+  ],
+  "test": "test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner",
+    "label": "Reverts with owner: the callback cannot cancel a finalized packet, no CARD is paid and the pool keeps its 200 CARD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 116,
+    "title": "Fix: the open is finalized before anything is paid",
+    "text": "authorizedOpenPacket now calls packet.finalizeOpen(id) right after minting the card. The packet moves to the inventory and its burn type is reset to NONE before the CARD transfer and before safeTransferFrom hands control to the receiver."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same attack: the owner starts an OPEN_PACKET burn",
+      "text": "run() starts exactly as before. The attacker owns packet 1 and the pool holds 200 CARD, two sets."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The manager opens the packet",
+      "text": "Manager.open calls authorizedOpenPacket for packet 1 and its owner, the exploit contract."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 116,
+      "title": "Fix: finalizeOpen runs first",
+      "text": "The packet is handed to the inventory and its burn type is cleared before any payout or receiver call."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "The card transfer still calls the receiver",
+      "text": "Card.safeTransferFrom invokes onERC721Received on the exploit contract, as in the vulnerable run, but packet 1 is no longer the attacker's."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The callback tries to cancel the burn",
+      "text": "It wants to reset the burn and start an INSTANT open for a second set."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "cancelBurn reverts with owner",
+      "text": "packet 1 is owned by the inventory now. The revert unwinds the callback, the card transfer, the CARD payment and the open itself: the attacker gets nothing and the pool keeps 200 CARD."
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Process pending removals in bounded batches and pay only after the last batch",
+  "summary": "`_processPendingRemovals` now takes a batch bound and resumes from a per-epoch `pendingRemovalCursor`, and `finalize` returns before `_distribute` until the last pending removal is processed. Each call does a bounded amount of work, so a long pending list can no longer push finalize out of gas and strand the rewards.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/useboardwalk/deli-swap-contracts/pull/32",
+    "note": "BMX's fix for Sherlock issue #68 (commit 213b31d, PR #32, merged 2025-10-04): _processPendingRemovals(ep, maxToProcess) with a pendingRemovalCursor mapping, called with the batch budget left over from _tallyAutoVotes, and finalization reported finished only once the cursor reaches the end. This model's finalize() takes no maxBatch argument (the real finalize(ep, maxBatch) gets it from the admin), so the patch fixes the per-call budget as the constant MAX_BATCH = 1. The model's per-removal checkpoint writes are kept and indexed by the cursor. The later contest-fix merge (PR #33, 2025-10-15) carries a revert of this commit, and the current main branch of the repository again has the unbatched loop."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62810-h-3-dosed-voterfinalize-due-to-unbounded-pending-removals-la.sol",
+      "patched": "patch/src/test/62810-h-3-dosed-voterfinalize-due-to-unbounded-pending-removals-la.sol"
+    }
+  ],
+  "test": "test/62810-h-3-dosed-voterfinalize-due-to-unbounded-pending-removals-la_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "finalize did not revert",
+    "label": "Reverts with \"finalize did not revert\": the 1.2M-gas finalize call completes one bounded batch, so no rewards are stranded"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "occurrence": 4,
+    "title": "Fix: the removal walk stops after one batch",
+    "text": "After the first removal, processed < maxToProcess is false (MAX_BATCH is 1), so the loop exits with gas to spare. The cursor is saved at 1 and the two remaining removals wait for the next finalize call. This call returns normally instead of running out of gas inside the walk."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "Same attack: queue three auto-voters",
+      "text": "run() starts exactly as before. Three addresses are enrolled and pushed onto pendingRemovals for the epoch."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Mint 100e18 of rewards onto the voter",
+      "text": "This is the epoch reward that _distribute pays once finalization completes."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "occurrence": 12,
+      "title": "finalize is called with a 1.2M gas stipend",
+      "text": "Same call and same gas as the vulnerable run. On the original code this walk of three removals ran out of gas."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "One checkpoint page for the first removal",
+      "text": "The first pending address is removed and its 40-slot checkpoint page is written. That is the bulk of the roughly 1M gas this call uses."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "occurrence": 4,
+      "title": "Fix: the walk stops after one batch",
+      "text": "processed < maxToProcess is now false, so the loop ends. pendingRemovalCursor is saved at 1 for the next call."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "occurrence": 2,
+      "title": "finalize returns before paying",
+      "text": "Not every removal is done, so _distribute waits for a later call. The call itself succeeds and no gas runs out."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "occurrence": 2,
+      "title": "The exploit's own check reverts",
+      "text": "ok is true, so require(finalized == false, \"finalize did not revert\") fails. Nothing is stranded: the patched test pays the 100e18 to the payee in three finalize calls of 1.2M gas each."
+    }
+  ]
+}

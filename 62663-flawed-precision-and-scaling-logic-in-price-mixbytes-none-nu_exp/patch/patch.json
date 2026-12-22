@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep every inverted feed on the 1e36 scale and convert to output decimals once",
+  "summary": "Each inverted feed now contributes `PRECISION * 10**feed.decimals() / feedPrice` and the accumulator is divided by `PRECISION` right after, so `10**assetDecimals` is no longer multiplied in once per feed. `price()` converts the 1e36 accumulator to the output decimals a single time on return, so two $2 feeds give the fair 2.5e17 instead of 2.5e35.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/NUTS%20Finance/Tapio/README.md#4-flawed-precision-and-scaling-logic-in-price",
+    "note": "MixBytes marked the finding Acknowledged with the comment that the contract was removed from the audit scope; no fix shipped. The last version of ChainlinkCompositeOracleProvider in nutsfinance/tapio-eth (commit c147bfd and later) still multiplies PRECISION by 10**assetDecimals * 10**feed.decimals() for inverted feeds. The patch applies the report's recommended uniform fold: rate = SCALING_FACTOR * 10**feed.decimals() / feedPrice, accumulator = accumulator * rate / SCALING_FACTOR, and one final conversion with 10**decimals(). The synthetic has no OpenZeppelin Math, so mulDiv is written as plain checked `*` then `/` (an overflow reverts instead of wrapping); with 8-decimal feeds the largest intermediate is about 5e71. decimals() is added with the audited contract's rule (the last feed decides: asset decimals if inverted, else feed decimals), because the recommendation's return uses this.decimals(). The non-inverted branch already keeps the 1e36 scale and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol",
+      "patched": "patch/src/test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu.sol"
+    }
+  ],
+  "test": "test/62663-flawed-precision-and-scaling-logic-in-price-mixbytes-none-nu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy borrow",
+    "label": "Reverts with \"buggy borrow\": the oracle prices the collateral at the fair 2.5e17, so the 2.5e35 mint never happens and no stable is issued"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 56,
+    "occurrence": 3,
+    "title": "Fix: the accumulator is scaled back to 1e36 after each inverted feed",
+    "text": "The second inverted feed multiplies the accumulator by its 1e36-scaled rate (5e35) and divides by PRECISION again, so the accumulator goes 1e36 -> 5e35 -> 2.5e35 and stays on one scale. The vulnerable code multiplied in another 10**18 here, reaching 2.5e71."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: borrow against 1 unit of collateral",
+      "text": "run() computes the fair price (2.5e17) and calls lender.borrow(1e18) exactly as before. The lender sizes the mint from the composite oracle's price()."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "Inverted rate on the 1e36 scale",
+      "text": "The accumulator starts at PRECISION = 1e36, as before. The first feed's rate is PRECISION * 10**8 / 2e8 = 5e35, i.e. 0.5 with 36 decimals; 10**assetDecimals is no longer part of the per-feed rate."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "occurrence": 3,
+      "title": "Fix: divide the scale back out on every feed",
+      "text": "After the second feed the accumulator is 1e36 * 0.5 * 0.5 = 2.5e35, still with 36 decimals, instead of the vulnerable 2.5e71."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Output decimals come from the last feed",
+      "text": "decimals() returns assetDecimals (18) because the last feed is inverted, the same rule as the audited contract's decimals()."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Convert to 18 decimals once",
+      "text": "2.5e35 * 10**18 / 1e36 = 2.5e17: the 1e36 accumulator is converted to 18 decimals once, so price() returns 0.25.",
+      "occurrence": 4
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 95,
+      "title": "Mint size is the fair 2.5e17",
+      "text": "1e18 * 2.5e17 / 1e18 = 2.5e17 stable, the same amount the fair fold gives. The 2.5e35 mint does not happen."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The PoC's bug check fails",
+      "text": "require(got == BUGGY_BORROW) sees 2.5e17 instead of 2.5e35 and reverts with \"buggy borrow\". The whole run is rolled back: no stable is issued."
+    }
+  ]
+}

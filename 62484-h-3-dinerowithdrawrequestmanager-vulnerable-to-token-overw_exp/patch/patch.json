@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give each withdrawal request its own upxETH holder and redeem only that holder's balance",
+  "summary": "`_initiateWithdrawImpl` now deploys a `DineroCooldownHolder` per request that runs the PirexETH redemption and receives that request's upxETH; the request id is the holder's address. `_finalizeWithdrawImpl` redeems only that holder's balance, so a request that shares a batch with another can no longer claim the other request's tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/20",
+    "note": "Notional fixed H-3 (Sherlock 2025-06-notional-exponent, issue #297) in notional-v4 PR #20 (merge 5e4786c) by moving each request's redemption into its own cloned DineroCooldownHolder. The finding's recommendation (per-request balance mappings in the manager) was not what shipped. The patch ports the shipped design to this PoC's model: the holder is deployed with `new` instead of OpenZeppelin Clones, pulls the pxETH with transferFrom (the PoC's pxETH double has no transfer) and sends redeemed ETH back to the manager, which still wraps it as WETH. The PR's unrelated `>` to `>=` change in canFinalizeWithdrawRequest is not adopted. `s_batchNonce` is left declared so the manager's storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overw.sol",
+      "patched": "patch/src/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overw.sol"
+    }
+  ],
+  "test": "test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overw_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker gets back only its own 50 WETH, the victim gets its 50, 0 WETH reaches the sink"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 206,
+    "occurrence": 1,
+    "title": "Fix: the attacker's finalize redeems only its own holder",
+    "text": "Both requests still landed in batch 5, but each request's upxETH sits in its own DineroCooldownHolder. Finalizing the attacker's request calls finalizeCooldown() on the attacker's holder, which holds 50 upxETH of batch 5, so 50 is redeemed instead of the batch-wide 100. The victim's 50 stays in the victim's holder."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 329,
+      "title": "Same attack: the victim queues 50 into batch 5",
+      "text": "run() starts exactly as before: the victim opens a 50 pxETH withdrawal that lands in batch 5."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 182,
+      "occurrence": 8,
+      "title": "The attacker's request gets its own holder",
+      "text": "The attacker queues 50 into the same batch 5. The patched manager deploys a separate DineroCooldownHolder for this request; the PirexETH redemption mints the attacker's 50 upxETH to that holder, not to a pool shared with the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 337,
+      "title": "The attacker finalizes first",
+      "text": "As in the vulnerable run, the attacker finalizes before the victim, hoping to redeem the whole batch."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 206,
+      "occurrence": 1,
+      "title": "Fix: only the attacker's own 50 is redeemed",
+      "text": "finalizeCooldown() runs on the attacker's holder and redeems its 50 upxETH. The batch's other 50 belong to the victim's holder and are not touched."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 206,
+      "occurrence": 11,
+      "title": "The victim is paid in full",
+      "text": "The victim's finalize redeems the 50 upxETH in the victim's holder and receives 50 WETH, instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 343,
+      "title": "Nothing to steal",
+      "text": "The attacker holds only its own 50 WETH, so stolen = 50 - 50 = 0 and 0 WETH goes to the sink."
+    }
+  ]
+}

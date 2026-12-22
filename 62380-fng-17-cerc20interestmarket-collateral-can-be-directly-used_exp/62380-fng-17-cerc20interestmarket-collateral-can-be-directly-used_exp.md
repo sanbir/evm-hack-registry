@@ -48,3 +48,57 @@ accountTokens[payer] = balancePayer - interestTokens; // @> VULN: collateral is 
 ## Impact
 
 The protocol is owed 8.5 DAI and holds none of the payer's collateral against it. The attacker keeps the 8.5 DAI. A redeem of the same 10 ether of cTokens would have been rejected.
+
+## Fix
+
+**Require Comptroller.isRedeemAllowed before interest is paid from cToken collateral.**
+`payInterestInternal` now asks the Comptroller whether the payer could redeem `interestTokens`
+and requires the answer to be 0 before it reduces `accountTokens[payer]`. Nothing else changes:
+no new state, the same external interface, and the rest of the function is as before.
+
+```diff
+-    // Quoted from CErc20InterestMarket.payInterestInternal. No redeem check.
++    // Quoted from CErc20InterestMarket.payInterestInternal, with the redeem health check added.
+     function payInterestInternal(address borrowMarket, address payer, uint256 interestAmount) internal {
+ ...
+         uint256 balancePayer = accountTokens[payer];
+         require(balancePayer >= interestTokens, "insufficient payer reserve");
+-        // Collateral is spent here. redeem's health check is not called.
+-        accountTokens[payer] = balancePayer - interestTokens; // @> VULN: collateral is reduced with no isRedeemAllowed health check
++        require(comptroller.isRedeemAllowed(address(this), payer, interestTokens) == 0, "redeem not allowed"); // FIX: same health check as redeem
++        accountTokens[payer] = balancePayer - interestTokens;
+```
+
+**Why it stops the exploit.** The attack borrows 8.5 DAI against 10 ether of cTokens and then
+pays 10 ether of interest out of that same balance. With the fix, `isRedeemAllowed` sees 0
+collateral left against an 8.5 DAI borrow and returns 2, so the payment reverts with
+`redeem not allowed`. The revert unwinds the whole `run()`: the collateral stays at 10 ether,
+`badDebt` stays 0 and the 8.5 DAI borrow is rolled back with it. A payer whose remaining
+collateral still covers the borrow pays interest as before.
+
+**Provenance.** Hexens' recommendation for FNG-17: call `Comptroller.isRedeemAllowed` for the
+payer and the payment amount in a `require`, as `redeem` does. The report marks the issue Fixed
+but links no fix commit, and Fungify's contracts are not public, so the patch implements the
+recommendation. It passes `interestTokens`, the cToken amount being removed, which is what a
+redeem checks; at this PoC's 1e18 exchange rate that equals the interest amount.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol](patch/src/test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol);
+[test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used_patch.sol](test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_interest_payment_creates_bad_debt` (control, original code) | PASS: collateral 10 ether to 0, borrow 8.5 DAI still open, `badDebt` 8.5 ether, borrower keeps 8.5 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `redeem not allowed`; step by step, collateral stays 10 ether and `badDebt` stays 0 |
+| `test_patched_interestPaidFromSurplusCollateral` (functionality) | PASS: 20 ether collateral, 8.5 DAI borrowed, 5 ether of interest paid; 15 ether left, `badDebt` 0 |
+| `test_patched_interestPaidWithoutBorrow` (functionality) | PASS: a payer with no borrow pays its whole 10 ether balance |
+| `test_patched_paymentThatWouldUndercollateralizeReverts` (boundary) | PASS: paying 11 of 20 ether would leave 7.65 of cover for 8.5 DAI, so it reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the `isRedeemAllowed` check that
+now reverts the interest payment.

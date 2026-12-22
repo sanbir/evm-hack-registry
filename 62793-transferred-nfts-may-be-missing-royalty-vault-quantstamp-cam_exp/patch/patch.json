@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the royalty to getOrCreateRoyaltyVault(recipient), not the raw mapping entry",
+  "summary": "buyAccess now asks the IpNFT for `getOrCreateRoyaltyVault(recipient)`, which deploys a `RoyaltyVault` when the holder has none, and pays that address on both the ETH and ERC-20 paths. A holder who received the NFT by transfer gets a vault on the first payment, so the share can no longer be sent to `address(0)`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.md",
+    "note": "Quantstamp recommended a get-or-create factory for royalty vaults, paid for by the buyer. The client marked the finding Fixed in commit efb615e3aef4e38ad324b2e9be5c5da16f0e7c83, but the Camp NFT repository is not public (GitHub commit and code search find no copy), so the shipped change could not be read. The patch applies the recommendation's intent to the PoC model: the model's IpNFT already has getOrCreateRoyaltyVault, so only Marketplace.buyAccess changes. The recommendation also makes the mapping private; that is left out here because the public getter is part of the model's interface (the exploit and tests read it) and is harmless once the payment path no longer uses it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol",
+      "patched": "patch/src/test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol"
+    }
+  ],
+  "test": "test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burned",
+    "label": "Reverts with burned: Bob's new vault received the 100 PAY, so nothing reached address(0) and the exploit's check fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 97,
+    "title": "Fix: the vault is fetched or created for the recipient",
+    "text": "buyAccess calls ipToken.getOrCreateRoyaltyVault(Bob). Bob has no entry because he received the NFT by transfer, so the IpNFT deploys a RoyaltyVault for him, stores it, and returns its address. Both payment branches now use that address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same setup: Alice mints and transfers to Bob",
+      "text": "run() starts as before. Alice's mint created her vault; after the transfer royaltyVaults(Bob) is still address(0)."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "The buyer pays 100 PAY for Bob",
+      "text": "The exploit approves 100 PAY and calls buyAccess with Bob, the current holder, as the recipient."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 97,
+      "title": "Fix: get or create Bob's vault",
+      "text": "The patched buyAccess asks the IpNFT for getOrCreateRoyaltyVault(Bob) instead of reading the empty mapping entry."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "A RoyaltyVault is deployed for Bob",
+      "text": "The entry is empty, so the IpNFT creates a vault owned by Bob and records it in royaltyVaults."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "100 PAY goes to Bob's vault",
+      "text": "payShare's transferFrom now moves the share from the payer to Bob's new vault, not to address(0)."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Nothing was burned: the exploit's check reverts",
+      "text": "pay.balanceOf(address(0)) is 0, so require(... == SHARE, \"burned\") fails. The whole run reverts and the zero address receives nothing."
+    }
+  ]
+}

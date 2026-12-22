@@ -1,0 +1,18 @@
+--- a/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol
++++ b/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol
+@@ -159,11 +159,11 @@
+     }
+ 
+     function _exitPool(uint256 poolClaim, uint256[] memory _minAmounts) internal returns (uint256 exitBalance) {
+-        // @> BUG: use_eth is HARDCODED to true, even though the vault entered with WETH.
+-        // @> The pool unwraps WETH and sends NATIVE ETH here, which this WETH vault
+-        // @> cannot receive → the exit reverts → funds are stuck.
++        // FIX: ask for native ETH only when the vault's token really is native ETH
++        // (Notional's ETH_ADDRESS = address(0)). A WETH vault now exits with
++        // use_eth = false, symmetric with its entry, and the pool returns WETH.
+         exitBalance = ICurve2TokenPoolV2(CURVE_POOL).remove_liquidity_one_coin(
+-            poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], true, address(this)
++            poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], address(TOKEN_1) == address(0), address(this)
+         );
+     }
+ 

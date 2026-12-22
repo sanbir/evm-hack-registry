@@ -1,0 +1,36 @@
+--- a/test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol
++++ b/test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol
+@@ -240,12 +240,12 @@
+             }
+         }
+ 
+-        // prevents owner from purposely causing a position to be underwater then profit from seizing it
+-        // side effect is that positions cannot be seized by owner contract, such as non-fungible position manager, which is acceptable
+-        // require(position.owner != msg.sender, CannotSeizeOwnPosition());
+-        if (position.owner == msg.sender) {
++        // prevents owner from purposely degrading a position to be underwater then profit from seizing it
++        // either directly or through a third party contract
++        // require(!_isRegistered(positionId), CannotSeizeRegisteredPosition());
++        if (_isRegistered(positionId)) {
+             assembly ("memory-safe") {
+-                mstore(0x00, 0x7c474390) // 'CannotSeizeOwnPosition()'
++                mstore(0x00, 0x4c2e8700) // 'CannotSeizeRegisteredPosition()'
+                 revert(0x1c, 0x04)
+             }
+         }
+@@ -306,6 +306,15 @@
+         }
+     }
+ 
++    /// @notice Whether the position was already touched (registered) in the current unlock.
++    ///         Mirrors Locker.isRegistered in the real fix.
++    function _isRegistered(uint256 positionId) internal view returns (bool) {
++        for (uint256 i = 0; i < registered.length; ++i) {
++            if (registered[i] == positionId) return true;
++        }
++        return false;
++    }
++
+     /*///////////////////////////// views ///////////////////////////////////*/
+ 
+     function ownerOf(uint256 positionId) external view returns (address) {

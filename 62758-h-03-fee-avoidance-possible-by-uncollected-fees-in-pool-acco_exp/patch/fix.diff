@@ -1,0 +1,67 @@
+--- a/test/62758-h-03-fee-avoidance-possible-by-uncollected-fees-in-pool-acco.sol
++++ b/test/62758-h-03-fee-avoidance-possible-by-uncollected-fees-in-pool-acco.sol
+@@ -118,10 +118,12 @@
+     MiniToken public assetToken; // the collateral (yzUSD)
+     uint256 public redeemFeePpm; // YuzuProto.redeemFeePpm
+     uint256 public poolSize; // YuzuILP.poolSize
++    address public feeReceiver; // FIX: YuzuProto.feeReceiver, where redeem fees are sent
+ 
+     constructor(MiniToken _asset, uint256 _redeemFeePpm) {
+         assetToken = _asset;
+         redeemFeePpm = _redeemFeePpm;
++        feeReceiver = msg.sender; // FIX: the deployer stands in for the admin that sets feeReceiver
+     }
+ 
+     // YuzuProto._decimalsOffset()
+@@ -158,13 +160,18 @@
+         return Math.mulDiv(assets, feePpm, feePpm + 1e6, Math.Rounding.Ceil);
+     }
+ 
+-    // ── verbatim YuzuILP.previewRedeem ──
+-    function previewRedeem(uint256 shares) public view returns (uint256) {
++    // ── YuzuProto._previewRedeem after the H-03 fix: the net payout AND the fee ──
++    function _previewRedeem(uint256 shares) internal view returns (uint256, uint256) {
+         uint256 assets = _convertToAssetsWithdrawn(shares, Math.Rounding.Floor);
+         uint256 fee = _feeOnTotal(assets, redeemFeePpm);
+-        return assets - fee;
++        return (assets - fee, fee);
+     }
+ 
++    function previewRedeem(uint256 shares) public view returns (uint256) {
++        (uint256 assets,) = _previewRedeem(shares);
++        return assets;
++    }
++
+     // YuzuIssuer.deposit -> previewDeposit -> _deposit
+     function deposit(uint256 assets, address receiver) public returns (uint256) {
+         uint256 shares = _convertToSharesMinted(assets, Math.Rounding.Floor);
+@@ -181,21 +188,22 @@
+         balanceOf[receiver] += shares;
+     }
+ 
+-    // YuzuIssuer.redeem: assets = previewRedeem(tokens) is the NET payout.
++    // YuzuIssuer.redeem after the H-03 fix: `assets` is the NET payout, `fee` the redeem fee.
+     function redeem(uint256 shares, address receiver, address owner) public returns (uint256) {
+-        uint256 assets = previewRedeem(shares);
+-        _withdraw(msg.sender, receiver, owner, assets, shares);
++        (uint256 assets, uint256 fee) = _previewRedeem(shares);
++        _withdraw(msg.sender, receiver, owner, assets, shares, fee);
+         return assets;
+     }
+ 
+-    // ── verbatim YuzuILP._withdraw (the bug) followed by the flattened
+-    //    YuzuIssuer._withdraw body (burn shares, pay out the net `assets`). ──
+-    function _withdraw(address, address receiver, address owner, uint256 assets, uint256 shares) internal {
+-        poolSize -= assets; // @> BUG: only the NET payout leaves poolSize; the redeem fee stays in the pool and inflates share price for remaining holders
++    // ── YuzuILP._withdraw after the H-03 fix, followed by the flattened YuzuIssuer /
++    //    YuzuProto._withdraw body (burn shares, pay out `assets`, send `fee` to feeReceiver). ──
++    function _withdraw(address, address receiver, address owner, uint256 assets, uint256 shares, uint256 fee) internal {
++        poolSize -= assets + fee; // FIX: the gross (net payout + fee) leaves poolSize; the fee no longer backs other holders' shares
+         // super._withdraw: burn the FULL share amount, transfer the NET assets out
+         balanceOf[owner] -= shares;
+         totalSupply -= shares;
+         assetToken.transfer(receiver, assets);
++        if (fee > 0) assetToken.transfer(feeReceiver, fee); // FIX: the fee is collected by feeReceiver
+     }
+ }
+ 

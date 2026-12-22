@@ -75,6 +75,57 @@ flowchart TD
 
 Alice's 1000 crvUSD, which should have been locked behind a fresh 30 minute timelock and a same-block deposit ban, is withdrawn by Bob in the deposit block. His `depositBlock` is still 0. A request that has not aged reverts, so the pre-queue is what makes the withdrawal possible.
 
+## Fix
+
+**Only let an account queue a withdrawal for RToken it already holds.** `requestWithdraw()` now
+requires `rToken.balanceOf(msg.sender) >= amount` before it writes the timelock. Nothing else
+changes: same storage layout, same external interface, and `deposit()` and `withdraw()` are
+untouched.
+
+```diff
+     function requestWithdraw(uint256 amount) external {
++        require(rToken.balanceOf(msg.sender) >= amount, "Insufficient balance for withdrawal request"); // FIX: only queue tokens you hold
+         Timelock storage t = timelock[msg.sender];
+-        t.amount = amount; // @> VULN: [S2] no RToken balance check. Bob can queue 1000 while holding 0.
+-        // FIX: require(rToken.balanceOf(msg.sender) >= amount).
++        t.amount = amount;
+         t.readyAt = uint64(block.timestamp + parameters.withdrawTimelockDuration); // [S3]
+         t.expireAt = uint64(block.timestamp + parameters.withdrawTimelockDuration + parameters.withdrawTimelockDelay);
+     }
+```
+
+**Why it stops the exploit.** The attack needs a matured request on an address that holds no
+RToken when it queues. With the fix Bob's `requestWithdraw(1000)` reverts with
+`Insufficient balance for withdrawal request` because his balance is 0, so no timelock is stored
+for him. Thirty minutes later Alice deposits and transfers her 1000 RToken to Bob, and his
+`withdraw(1000)` reverts with `amount` (his queued amount is 0). That revert also unwinds Alice's
+deposit and transfer: Bob receives 0 crvUSD and Alice keeps her 1000.
+
+**Provenance.** This is Pashov Audit Group's recommendation for H-05, with its revert message. The
+finding is marked Resolved, but the Regnum Aurum repository is private and the 26 June 2025 report
+is no longer in the `pashov/audits` repository, so the shipped change could not be checked. The
+check is placed before the timelock is written. It runs at request time only; it does not track
+the balance afterwards.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol](patch/src/test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol);
+[test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran_patch.sol](test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_prequeue_bypasses_timelock` (control, original code) | PASS: Bob queues with 0 RToken and withdraws Alice's 1000 crvUSD in her deposit block |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `queue()` reverts with `Insufficient balance for withdrawal request`, no timelock stored; `complete()` reverts with `amount`; Bob has 0 crvUSD, Alice keeps 1000 |
+| `test_patched_depositRequestWithdrawStillWorks` (functionality) | PASS: a depositor cannot queue more than her balance, can queue 1000, is still refused in the deposit block and before `readyAt`, and withdraws 1000 crvUSD after 30 minutes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the balance check in
+`requestWithdraw` that refuses Bob's request.
+
 ## How to reproduce
 
 ```bash

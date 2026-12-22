@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count the TON reserve in the liquidation fee check",
+  "summary": "`liquidate()` now refunds unless `msg.value` covers `ENOUGH_FEE + TON_RESERVE` (0.52 ether). A 0.51 ether call no longer reaches `lockForLiquidation()`, so the user vault's `state` stays 0 and its owner can still withdraw.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-08-evaafinance-securityreview.pdf",
+    "note": "Trail of Bits recommended adding the TON reserve to the fee check. The report's fix review (appendix H) marks TOB-EVAA-7 Resolved in commit c15b380 of the private evaafi/contracts_internal repository: the checked msg_value is reduced by liquidate_incoming_amount, the amount liquidate_ton also reserves. The public evaafi/contracts v8 master-liquidate.fc shows the same shape (liquidate_ton passes msg_value - liquidate_incoming_amount into the msg_value < enough_fee check). The patch expresses that as msg.value < ENOUGH_FEE + TON_RESERVE, which is the same condition without the Solidity underflow a subtraction would hit below 0.5 ether. The refund branch is unchanged. The later msg.value < ENOUGH_FEE + TON_RESERVE early return is left in place (now unreachable) so line numbers stay stable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62252-insufficient-fee-validation-leading-to-user-contract-state-l.sol",
+      "patched": "patch/src/test/62252-insufficient-fee-validation-leading-to-user-contract-state-l.sol"
+    }
+  ],
+  "test": "test/62252-insufficient-fee-validation-leading-to-user-contract-state-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in the refund: the user vault is never locked, state stays 0 and the 100e18 stays withdrawable"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 66,
+    "title": "Fix: 0.51 ether is below enough_fee + TON_reserve",
+    "text": "The check now compares msg.value with ENOUGH_FEE + TON_RESERVE, 0.02 + 0.50 = 0.52 ether. 0.51 ether is below that, so liquidate() takes the refund branch and never calls lockForLiquidation(). The user vault's state is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same attack: supply 100e18 to the user vault",
+      "text": "run() starts as before. This is the balance the vulnerable run froze."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Liquidate with 0.51 ether",
+      "text": "The same call with the same value: above enough_fee (0.02) but below enough_fee + reserve (0.52)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "title": "Fix: the fee check counts the reserve",
+      "text": "0.51 ether is below 0.52 ether, so the refund branch runs instead of the lock."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "The 0.51 ether is sent back and the call reverts",
+      "text": "The refund goes to the Liquidation caller contract, which has no receive function, so the transfer reverts and unwinds run(), including the mint. lockForLiquidation() never ran: the user vault's state stays 0 and withdraw keeps working."
+    }
+  ]
+}

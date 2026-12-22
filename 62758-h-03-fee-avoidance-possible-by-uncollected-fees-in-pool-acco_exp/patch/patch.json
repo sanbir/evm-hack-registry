@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the redeem fee from poolSize and send it to a fee receiver",
+  "summary": "`redeem` now gets both the net payout and the fee from `_previewRedeem` and passes the fee to `_withdraw`, which subtracts `assets + fee` from `poolSize` and transfers the fee to `feeReceiver`. The fee no longer stays behind as backing for the remaining shares, so the second redeemer gets the same 90.909 yzUSD as the first.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Telos-Consilium/ouroboros-contracts/commit/a6f63184389462d4e1a67efc2a31887fe944087a",
+    "note": "YuzuUSD's fix for H-03 (commit a6f6318, \"fix: [H-03]\") adds a feeReceiver to YuzuProto, makes _previewRedeem return (assets - fee, fee), passes the fee into _withdraw, transfers it to feeReceiver there, and in YuzuILP subtracts _discountYield(assets + fee) from poolSize when a redeem order is filled. By then the shipped YuzuILP had disabled the synchronous _withdraw (commit f51dbc0, \"fix: [L-12]\"), so the patch applies the H-03 accounting to the synchronous path this PoC reproduces; the yield rate is 0 here, so _discountYield(assets + fee) is assets + fee. The synthetic vault has no admin: feeReceiver is set to the deployer in the constructor, standing in for the initializer argument. feeReceiver is appended after poolSize; the external interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62758-h-03-fee-avoidance-possible-by-uncollected-fees-in-pool-acco.sol",
+      "patched": "patch/src/test/62758-h-03-fee-avoidance-possible-by-uncollected-fees-in-pool-acco.sol"
+    }
+  ],
+  "test": "test/62758-h-03-fee-avoidance-possible-by-uncollected-fees-in-pool-acco_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no fee avoidance",
+    "label": "Reverts with no fee avoidance: both redeemers get 90.909 yzUSD, no escaped fee is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 201,
+    "occurrence": 1,
+    "title": "Fix: the whole gross leaves poolSize",
+    "text": "User A redeems 100e30 shares worth 100 yzUSD: 90.909 net and a 9.091 fee. _withdraw now subtracts assets + fee = 100 yzUSD from poolSize, so the pool drops from 200 to 100 for B's 100e30 shares. A's fee no longer stays behind to back B's shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 347,
+      "title": "Same run: two 100 yzUSD deposits",
+      "text": "run() starts as before. Users A and B each deposit 100 yzUSD and each get 100e30 shares; poolSize is 200 yzUSD."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 193,
+      "title": "A's redeem: net payout and fee",
+      "text": "_previewRedeem values A's shares at 100 yzUSD and returns both the net payout (90.909) and the 9.091 fee, so _withdraw knows the fee."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 201,
+      "occurrence": 1,
+      "title": "Fix: the gross leaves the pool",
+      "text": "poolSize -= assets + fee removes the full 100 yzUSD. The vulnerable code removed only the 90.909 net and left 109.091 behind B's shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 206,
+      "occurrence": 8,
+      "title": "The fee is collected",
+      "text": "A gets 90.909 yzUSD and the 9.091 yzUSD fee is transferred to feeReceiver instead of staying in the vault."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 201,
+      "occurrence": 5,
+      "title": "B's redeem is priced the same",
+      "text": "B's 100e30 shares are worth the remaining 100 yzUSD, not 109.091. B also gets 90.909 net and pays the same 9.091 fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 356,
+      "title": "No windfall for the second redeemer",
+      "text": "B's net payout equals A's, so escapedFees = buggyNetB - buggyNetA is 0. At the end of run(), require(buggyNetB > buggyNetA) reverts with no fee avoidance and the whole run is rolled back: no escaped fee is marked at the sink."
+    }
+  ]
+}

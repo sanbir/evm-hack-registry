@@ -1,0 +1,57 @@
+--- a/test/62420-mnbd1-5-early-pair-creation-breaks-fair-launch-of-new-moon-t.sol
++++ b/test/62420-mnbd1-5-early-pair-creation-breaks-fair-launch-of-new-moon-t.sol
+@@ -98,17 +98,26 @@
+     Kas public kas;
+     uint112 public reserveMoon;
+     uint112 public reserveKas;
++    BondingCurvePool public launchpad; // FIX: the bonding curve whose graduation opens the pair
+ 
+     constructor(Moon _moon, Kas _kas) {
+         moon = _moon;
+         kas = _kas;
+     }
+ 
++    // FIX: the bonding curve claims the pair when it is deployed, before any liquidity exists.
++    function setLaunchpad() external {
++        require(address(launchpad) == address(0), "LAUNCHPAD_SET");
++        launchpad = BondingCurvePool(msg.sender);
++    }
++
+     function getReserves() external view returns (uint112, uint112) {
+         return (reserveMoon, reserveKas);
+     }
+ 
+     function mint(address) external {
++        // FIX: no liquidity before the token graduates, so nobody can seed and price the pair first.
++        require(address(launchpad) != address(0) && launchpad.graduated(), "NOT_GRADUATED");
+         reserveMoon = uint112(moon.balanceOf(address(this)));
+         reserveKas = uint112(kas.balanceOf(address(this)));
+     }
+@@ -196,15 +205,17 @@
+     uint256 public moonDeposited;
+     uint256 public kasDeposited;
+     uint256 public kasTaken;
++    bool public graduated; // FIX: the pair accepts liquidity only once this is set
+ 
+     constructor(ZealousRouter _router, ZealousPair _pair, Moon _moon, Kas _kas) {
+         router = _router;
+         pair = _pair;
+         moon = _moon;
+         kas = _kas;
++        _pair.setLaunchpad(); // FIX: claim the pair so it stays closed until graduation
+     }
+ 
+-    // Quoted graduation path. Mins are 0, 0, so a pre-seeded pair is accepted.
++    // Quoted graduation path. Mins stay 0, 0; the pair cannot be seeded before graduated is set.
+     function graduateToken() external {
+         uint256 tokenForLiquidity = moon.balanceOf(address(this));
+         uint256 kasCollected = kas.balanceOf(address(this));
+@@ -212,7 +223,7 @@
+         kas.approve(address(router), kasCollected);
+         uint256 moonBefore = moon.balanceOf(address(this));
+         uint256 kasBefore = kas.balanceOf(address(this));
+-        // Minimums are both zero, so the skewed quote cannot revert the graduation.
++        graduated = true; // FIX: mark the token graduated before adding liquidity
+         router.addLiquidityKAS(address(moon), tokenForLiquidity, 0, 0, address(this), block.timestamp + 15 minutes); // @> VULN: mins are 0, so the skewed quote deposits 100 wei of moon and all 100 KAS
+         moonDeposited = moonBefore - moon.balanceOf(address(this));
+         kasDeposited = kasBefore - kas.balanceOf(address(this));

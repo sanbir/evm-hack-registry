@@ -1,0 +1,13 @@
+--- a/test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol
++++ b/test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol
+@@ -135,8 +135,8 @@
+     }
+ 
+     function iDeposit(uint256 _id) internal {
+-        _updateRewards(msg.sender); // snapshot at stale rewardIndex
+-        // @> VULN: iDeposit never calls iClaimYield, so merge burns the pool NFT and strands its pending yield
++        if (totalSupply > 0) iClaimYield(); // FIX: flush pending yield into rewardIndex before merge burns the pool NFT
++        _updateRewards(msg.sender); // snapshot at the up-to-date rewardIndex
+         NFTID = spliter.merge(NFTID, _id); // burns old NFTID
+         userData[msg.sender].stableValueNet += MetaData.stableValueNet;
+         totalSupply += MetaData.stableValueNet;

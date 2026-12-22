@@ -85,6 +85,61 @@ The wrapper manager receives 0 of a 1000 token distribution. The tokens are stra
 
 Require `msg.sender == vault` in `claim`, and route collection through `claimYield` so the balance delta is the transfer the vault itself triggered.
 
+## Fix
+
+**Allow only the NFT vault to call YieldDistributor.claim.** The PoC distributor's existing
+vault check in `claim` becomes unconditional, and the comment on the transfer line is updated.
+Nothing else changes: the storage layout (the now-unused `onlyVault` flag stays), the
+interface and the `NftVault` are as before. This is the fix STBL shipped: per the report's fix
+log, `STBL_XLayer_Asset_YieldDistributor::claim` now enforces `msg.sender == nftVault`.
+
+```diff
+     function claim(uint256 id) external {
+-        if (onlyVault) require(msg.sender == vault, "vault");
++        require(msg.sender == vault, "vault"); // FIX: only the NFT vault may claim, so yield is collected via claimYield
+         uint256 reward = earned[id];
+         if (reward == 0) return;
+         earned[id] = 0;
+-        // @> VULN: claim has no owner check and safeTransfers the reward to YToken.ownerOf, the vault
++        // the reward still goes to YToken.ownerOf(id), the vault, but only inside the vault's own claimYield call
+         require(token.transfer(ytoken.ownerOf(id), reward), "push");
+     }
+```
+
+**Why it stops the exploit.** The attack needs one outside call to `claim(1)` that pushes the
+reward into the vault before `claimYield` takes its balance snapshot. With the fix that call
+reverts with `vault` before `earned[1]` is zeroed. The revert rolls back `run()`, and the vault
+holds 0 reward tokens instead of 1000 stranded ones. Collection through `claimYield` still works:
+the vault's own `claim` call moves the reward during the snapshot window, so the delta is 1000 and
+the wrapper manager is paid in full.
+
+**Provenance.** Cyfrin recommended restricting `claim` to the `nftVault` and routing collection
+through the vault. STBL fixed the finding in commits `c581339` and `5ec3804` of
+`stbl-contracts-evm-ess-common`, and Cyfrin verified the `msg.sender == nftVault` check
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-06-17-cyfrin-stbl-ess-v2.0.md)).
+The commits are not publicly readable, so the patch follows the verified description. STBL also
+added a sweep of any balance already in the vault to `_Vault_claimYield` as a second layer of
+defense. The patch leaves it out because the access check alone removes the cause.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol](patch/src/test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol);
+[test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis_patch.sol](test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_permissionless_claim_strands_1000` (control, original code) | PASS: 1000 reward tokens stranded in the vault, the manager receives 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `vault`; the vault holds 0 and nothing is stranded |
+| `test_patched_claimYieldPaysManager` (functionality) | PASS: an outside `claim` reverts and leaves 1000 pending; `claimYield` pays the manager 1000, then 1000 more on a second cycle |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed distributor. "Go to the fix" stops on the vault check in `claim`
+that now reverts the attacker's direct call.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rewrite the moved fungible's index when swap-and-pop removes an asset",
+  "summary": "When a full withdrawal moves the last fungible into the removed slot, withdraw() now also stores that slot's 1-based index in the moved asset's fungibleStates word (keeping its balance). fungibles[] and the index mapping stay in sync, so no later removal can act on a stale index and drop another asset from the array.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Licredity/licredity-v1-core/commit/ad095fc6d2de3f61f6c48ddfe60b98eff410f50d",
+    "note": "Licredity fixed Cyfrin's finding in PR#64 (commit ad095fc): Position::removeFungible loads the last fungible, writes it into the removed slot and then rewrites that fungible's FungibleState with the new index, masking in the old balance. Cyfrin verified the fix. The patch applies the same assembly to the PoC's PositionManager.withdraw; the only change is the bit position of the index, because this reduction packs the state as (index << 128) | balance, so the shift is 128 instead of the real FungibleState's 192 and the kept mask is the low 128 balance bits."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol",
+      "patched": "patch/src/test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol"
+    }
+  ],
+  "test": "test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "after A: C index stale",
+    "label": "Reverts with \"after A: C index stale\": index(C) is now 1, so the run is rolled back and B is never ghosted"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 175,
+    "title": "Fix: the moved fungible gets its new index",
+    "text": "Removing A copies C from the tail into slot 0, as before. The fix then rewrites fungibleStates[C]: the index becomes 1 (the slot it now occupies) and its 1-ether balance is kept. The array and the mapping agree again, so there is no stale index for a later removal to trust."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Same attack: deposit A, B, C",
+      "text": "run() starts exactly as before: A, B and C are deposited, the array is [A, B, C] with indexes 1, 2, 3 and 1 ether each."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Fully remove non-tail asset A",
+      "text": "Withdrawing all of A still triggers swap-and-pop: C is copied into slot 0 and the length becomes 2."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 175,
+      "title": "Fix: index(C) is rewritten to 1",
+      "text": "The new code updates C's state word to index 1 while keeping its balance. On the original code this step was missing and index(C) stayed 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The stale-index precondition fails",
+      "text": "The exploit needs index(C) to still be 3 before it removes C. It is now 1, so the require reverts with \"after A: C index stale\". The whole run is rolled back: no position is left behind and B is never dropped from the array."
+    }
+  ]
+}

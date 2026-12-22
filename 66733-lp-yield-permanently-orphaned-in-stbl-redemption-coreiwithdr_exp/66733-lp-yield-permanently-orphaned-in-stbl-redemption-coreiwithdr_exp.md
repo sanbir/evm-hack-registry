@@ -81,6 +81,39 @@ The distributor still holds 500 YLD after the withdrawal. The LP who accrued it 
 
 Call `iClaimYield` at the top of `iWithdraw` and `iRedeem`, before `spliter.split`.
 
+## Fix
+
+**Claim the pool NFT's pending yield before splitting it on withdraw.** `iWithdraw` now calls `iClaimYield()` as its first statement, before `_updateRewards` and `spliter.split`. Nothing else changes: no storage, interface or other function is touched. This is the fix STBL shipped (commit `cd80dd4`, verified by Cyfrin in the [report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-06-17-cyfrin-stbl-ess-v2.0.md)).
+
+```diff
+     function iWithdraw(uint256 _amt) internal {
++        iClaimYield();
+         _updateRewards(msg.sender);
+-        // @> VULN: iWithdraw splits the pool NFT before iClaimYield, so pending yield is snapshotted onto a burned id
+         (uint256 tokenIdA,) = spliter.split(NFTID, _amt);
+         NFTID = tokenIdA;
+         userData[msg.sender].stableValueNet -= _amt;
+```
+
+**Why it stops the exploit.** The 500 YLD pending on NFT 1 is claimed while that NFT is still alive. It moves to the pool and raises `rewardIndex` by 0.05 per share, so `_updateRewards` credits the LP with 500 before `split` burns the old id. `disableYield` then snapshots 0 onto the dead id. In the same `Exploit.run()`, the LP's harvest pays 500 YLD and the distributor keeps none, so the PoC's own `require(stranded == YIELD, "stranded")` reverts.
+
+**Provenance.** STBL's response to the finding names commit `cd80dd4` in `USD-Pi-Protocol/stbl-contracts-evm-redemptions`. That repository is not publicly reachable, so the change is taken from Cyfrin's verification note: `iWithdraw` and `iRedeem` both call `iClaimYield` at the top, before `spliter.split`. This is also Cyfrin's recommended mitigation. The PoC models only `iWithdraw`, so the patch adds the call there. The marker comment line is dropped so the remaining lines keep their numbers.
+
+**Verified with Foundry.** Patched source: [patch/src/test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol](patch/src/test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol). Test: [test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr_patch.sol](test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr_patch.sol).
+
+```bash
+cd 66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_orphans_lp_yield` (control, original code) | PASS: 500 YLD stranded on the burned id, the LP is paid 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stranded`; replaying the steps leaves 0 on the burned id and the LP harvests 500 YLD |
+| `test_patched_withdrawAndHarvestStillWork` (functionality) | PASS: a withdraw with no yield pending still splits; after 500 YLD accrues, a second withdraw leaves the distributor empty and the LP harvests 499.999999999999995 YLD (index rounding dust) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the new `iClaimYield()` call at the top of `iWithdraw`.
+
 ## How to reproduce
 
 ```bash

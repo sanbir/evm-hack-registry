@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259",
-    "note": "Pashov H-04 recommends a withdrawal mechanism on GigaNameNFT. The PDF marks H-04 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The verified GigaNameNFT at 0x57E8994e2Ac2e49974b0aE685C15b468d1C09259 inherits GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE), which pays msg.sender. This reduction has no AccessControl, so the deployer is the manager. The deployer in the recorded run is Exploit, which has no receive(), so withdraw takes the recipient the control FixedGameNFT.withdraw already uses. FixedGameNFT is left unchanged."
+    "note": "Pashov H-04 recommends a withdrawal mechanism on GigaNameNFT. The PDF marks H-04 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The verified GigaNameNFT at 0x57E8994e2Ac2e49974b0aE685C15b468d1C09259 inherits GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE), which pays msg.sender. This reduction has no AccessControl, so the deployer is the manager. The deployer in the recorded run is Exploit, which has no receive(), so withdraw takes the recipient the control FixedGameNFT.withdraw already uses. FixedGameNFT is left unchanged. Patched replay: a callScript runs the recorded Exploit.run() unchanged, then calls withdraw on the patched GigaNameNFT from Exploit, which is its manager because Exploit deployed it (the deploy record: manager = msg.sender in the constructor). No role is granted. The recipient is Exploit's own Manager contract, read with a static call to Exploit.manager()."
   },
   "targets": [
     {
@@ -18,44 +18,89 @@
   "test": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_patch.sol",
   "outcome": {
     "type": "no-profit",
-    "maxProfitWei": "0",
-    "label": "The manager withdraws the 1 ETH mint fee, so GigaNameNFT holds 0 and the fee is not locked"
+    "maxProfitWei": "1000000000000000000",
+    "label": "The probe still shows 1 STUCK-ETH, because run() mints it for the balance right after mintUsername. The manager's withdraw then moves that 1 ETH to the Manager contract, so GigaNameNFT ends with 0 ETH and nothing is stuck"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
-    "line": 40,
-    "title": "Fix: the manager can withdraw the collected mint fee",
-    "text": "withdraw is manager-only and sends the requested amount to the named recipient. After mintUsername the 1 ETH is still on the NFT until that call; the fee is no longer locked."
+    "line": 44,
+    "title": "Fix: the manager withdraws the collected mint fee",
+    "text": "withdraw passes the manager check (the caller is Exploit, which deployed the NFT) and sends 1 ETH to the Manager contract. GigaNameNFT goes from 1 ETH to 0."
   },
   "story": [
     {
       "contract": "exploit",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
-      "line": 88,
+      "line": 89,
       "title": "Same run: the call carries 2 ETH",
-      "text": "run() starts as before. One ETH is paid to the patched NFT and one ETH to the control NFT."
+      "text": "run() starts as before. One ETH goes to the patched NFT and one to the control NFT."
     },
     {
       "contract": "exploit",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 91,
       "title": "mintUsername still takes 1 ETH",
-      "text": "The patched mint still requires 1 ETH and increments the id. Collection is unchanged."
+      "text": "The patched mint still requires 1 ETH. Collection is unchanged."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 34,
       "title": "The fee is held until withdraw",
-      "text": "nextId becomes 1. The 1 ETH stays on the NFT, and withdraw can now move it."
+      "text": "nextId becomes 1 and the 1 ETH stays on the NFT for now."
     },
     {
       "contract": "exploit",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 94,
-      "title": "The contract balance is still 1 ETH after mint",
-      "text": "stuck reads 1000000000000000000. The fee is collected; it is not locked, because the manager can withdraw it."
+      "title": "Balance after mint is 1 ETH",
+      "text": "stuck reads 1000000000000000000, so run() still passes its checks."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 103,
+      "title": "The probe marks that 1 ETH",
+      "text": "run() mints 1 STUCK-ETH for the balance it read after the mint. This is why the profit column still shows 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 41,
+      "title": "Second call: withdraw from the manager",
+      "text": "The next call comes from Exploit, the NFT's deployer and so its manager. The check passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 44,
+      "title": "Fix: 1 ETH leaves the NFT",
+      "text": "withdraw sends 1 ETH to the Manager contract. GigaNameNFT holds 0 ETH and the fee is not stuck."
+    }
+  ],
+  "callScript": [
+    {
+      "caller": "attacker",
+      "to": "exploit",
+      "sig": "run()",
+      "valueWei": "2000000000000000000",
+      "note": "the recorded attack call, unchanged"
+    },
+    {
+      "caller": "exploit",
+      "to": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "sig": "withdraw(uint256,address)",
+      "args": [
+        "1000000000000000000",
+        {
+          "$staticCall": {
+            "to": "exploit",
+            "sig": "manager() view returns (address)"
+          }
+        }
+      ],
+      "note": "the manager (Exploit, the NFT's deployer) withdraws the 1 ETH mint fee to its Manager contract"
     }
   ]
 }

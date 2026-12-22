@@ -77,6 +77,72 @@ The packet owner receives two card bundles and 200 CARD for a single packet. The
 
 Clear the burn type, or take a reentrancy lock, before safeTransferFrom. The honest path, which does not reenter, pays one set.
 
+## Fix
+
+**Finalize the packet open before paying out or calling the receiver.** `authorizedOpenPacket`
+and `instantOpenPacket` now call `packet.finalizeOpen(id)` right after minting the card, then pay
+the 100 CARD set, then `safeTransferFrom` the card. No storage, interface or other contract
+changes; line numbers outside the two functions are unchanged.
+
+```diff
+     function authorizedOpenPacket(uint256 id, address to) external {
+         uint256 cardId = card.mint(address(this));
+-        // @> VULN: the card transfer notifies the receiver before finalizeOpen
+-        card.safeTransferFrom(address(this), to, cardId);
+-        valueToken.transfer(to, SET_VALUE);
++        // FIX: finalize the open (packet to inventory, burn type NONE) before any receiver call
+         packet.finalizeOpen(id);
++        valueToken.transfer(to, SET_VALUE);
++        card.safeTransferFrom(address(this), to, cardId);
+     }
+ 
+     function instantOpenPacket(uint256 id, address to) external {
+         require(msg.sender == address(packet), "packet");
+         uint256 cardId = card.mint(address(this));
+-        card.safeTransferFrom(address(this), to, cardId);
+-        valueToken.transfer(to, SET_VALUE);
+         packet.finalizeOpen(id);
++        valueToken.transfer(to, SET_VALUE);
++        card.safeTransferFrom(address(this), to, cardId);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the receiver hook to run while packet 1 is still
+the attacker's and still in the OPEN_PACKET burn. With the fix, `finalizeOpen` has already moved
+the packet to the inventory and reset its burn type to NONE when `onERC721Received` runs, so the
+callback's `cancelBurn(1)` reverts with `owner`. The revert unwinds the callback, the card
+transfer, the CARD payment and the open: the attacker gets no card and no CARD, nothing is
+finalized, and the pool keeps all 200 CARD. An honest receiver is still paid one card and 100 CARD.
+
+**Provenance.** Pashov's C-01 recommends reentrancy protection plus checks-effects-interactions in
+`CardAllocationPool` and `Packet`
+([report](https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md)).
+The finding is marked resolved at fixes-review commit `6e3f3fa` of `ripdotfun/rip-it-core`, which
+is not public, so the shipped code could not be checked. The patch applies the
+checks-effects-interactions part to both pool open functions. The reorder alone closes the window,
+because after `finalizeOpen` the owner can no longer cancel or restart a burn, so no separate lock
+is added; in this model a lock would never trigger.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol](patch/src/test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol);
+[test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic_patch.sol](test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_opens_one_packet_twice` (control, original code) | PASS: 2 cards, 200 CARD paid, `finalizeOpen` ran twice |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `owner`; 0 cards, 0 CARD paid, pool keeps 200 CARD, nothing finalized |
+| `test_patched_honestOpenPaysOneSet` (manager open) | PASS: 1 card, 100 CARD, packet in inventory with burn type NONE, 100 CARD left in the pool |
+| `test_patched_instantOpenPaysOneSet` (instant open) | PASS: 1 card, 100 CARD, one finalize, 100 CARD left in the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the `finalizeOpen` call that now runs
+before the card transfer.
+
 ## How to reproduce
 
 ```bash

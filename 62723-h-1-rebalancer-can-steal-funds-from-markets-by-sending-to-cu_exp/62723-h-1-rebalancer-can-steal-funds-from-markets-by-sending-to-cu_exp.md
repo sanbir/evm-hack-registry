@@ -62,3 +62,52 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **A semi-trusted rebalancer forwards the operator-supplied, unchecked params.receiver to Everclear's newIntent, so 1000e18 of market funds ext**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Require the Everclear intent's receiver to be the destination market.** `sendMsg` now checks,
+right after the amount check, that the decoded `params.receiver` is the `_market` being
+rebalanced, and reverts with the existing `BaseBridge_AddressNotValid` error otherwise. No
+storage, interface or other logic changes. This is the fix Malda shipped
+([malda-lending PR #103](https://github.com/malda-protocol/malda-lending/pull/103)).
+
+```diff
+         require(params.inputAsset == _token, Everclear_TokenMismatch());
+         require(_extractedAmount >= params.amount, BaseBridge_AmountMismatch());
++
++        require(address(uint160(uint256(params.receiver))) == _market, BaseBridge_AddressNotValid());
+ 
+         uint256 destinationsLength = params.destinations.length;
+```
+
+**Why it stops the exploit.** The attack relies on the rebalancer choosing the intent's
+`receiver` freely: it sets it to its own address `0x1111…1111` while calling `sendMsg` for the
+market `0x…0A4e70`. With the fix that mismatch reverts with `BaseBridge_AddressNotValid` before
+the bridge approves the fee adapter or calls `newIntent`, so the attacker receives 0 and the
+bridge keeps all 1000e18 of the extracted market funds. A rebalance whose receiver is the market
+works as before.
+
+**Provenance.** The finding recommends checking that `params.receiver` is a valid market on the
+destination chain; Malda's PR #103 (merge commit `cf6450c`) adds the single `require` above, and
+the patch applies it verbatim. The shipped fix rejects a mismatched receiver; it does not
+overwrite it, unlike the `EverclearBridgeFixed` control contract in the PoC file, which sets
+`params.receiver = _market` instead (both keep the funds away from the attacker).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol](patch/src/test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol);
+[test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu_patch.sol](test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_rebalancerRoutesMarketFundsToAttacker` (control, original code) | PASS: attacker receives 1000e18, market 0, bridge drained |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BaseBridge_AddressNotValid`; attacker 0, bridge keeps 1000e18, no approval to the fee adapter |
+| `test_patched_rebalanceToMarketStillWorks` (functionality) | PASS: receiver = market, the market receives 1000e18 |
+| `test_patched_excessReturnedToMarket` (functionality) | PASS: 400e18 excess returned directly, 600e18 via the intent; the market holds 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bridge. "Go to the fix" stops on the receiver check that now reverts.

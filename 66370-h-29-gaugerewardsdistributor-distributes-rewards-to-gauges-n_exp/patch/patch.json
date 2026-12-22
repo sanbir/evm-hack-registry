@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay only gauges registered for the reward token",
+  "summary": "distributeRewards() now copies an active gauge into the cycle only when `gaugeRewardTokens[gauge][token]` is set. A gauge that is active in the controller but was never passed to `addGaugeRewardToken` gets no share, so the registered gauge receives the whole balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-05-06, H-29: wrap the copy into allActiveGauges in if (gaugeRewardTokens[activeGauges[i]][token]). The patch applies that guard unconditionally in place of the PoC's fixedMode switch. Regnum Aurum's contracts repository is private and the review's markdown is no longer in pashov/audits, so the shipped fix could not be checked."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol",
+      "patched": "patch/src/test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol"
+    }
+  ],
+  "test": "test/66370-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker gauge took 50",
+    "label": "Reverts with \"attacker gauge took 50\": the registered gauge is paid all 100 RAAC and the unregistered gauge's staker gets 0"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 100,
+    "occurrence": 5,
+    "title": "Fix: the unregistered gauge is skipped",
+    "text": "The copy into the cycle now requires gaugeRewardTokens[gauge][token]. Gauge A was registered and passes. Gauge B is active but was never registered, so the check is false and B is not stored. The cycle holds one gauge."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same attack: anyone calls distributeRewards",
+      "text": "The distributor holds 100 RAAC. Gauge A was registered with addGaugeRewardToken. Gauge B is active in the controller and was not registered."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 95,
+      "title": "The controller's active list is read",
+      "text": "Both gauges come back, as before."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 100,
+      "occurrence": 5,
+      "title": "Fix: B fails the registration check",
+      "text": "gaugeRewardTokens[B][token] is false, so B is not copied into the cycle. Only A is."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 113,
+      "title": "A is notified with the whole balance",
+      "text": "count is 1, so the share is 100 RAAC and it all goes to the registered gauge. B is never approved or notified."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "B's staker claims nothing",
+      "text": "The unregistered gauge holds 0 RAAC, so the claim transfers 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The attack's own check reverts",
+      "text": "The caller holds 0 RAAC, not 50, so require(... == 50 ether, \"attacker gauge took 50\") reverts. Gauge A keeps all 100."
+    }
+  ]
+}

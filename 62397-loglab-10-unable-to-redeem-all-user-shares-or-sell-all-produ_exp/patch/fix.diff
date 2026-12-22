@@ -1,0 +1,23 @@
+--- a/test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol
++++ b/test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol
+@@ -144,7 +144,7 @@
+     }
+ 
+     function _adjustPosition(uint256 sizeDeltaInTokens, uint256 collateralDeltaAmount, bool isIncrease) internal {
+-        if (sizeDeltaInTokens > 0) {
++        if (sizeDeltaInTokens > 0 && sizeDeltaInTokens != type(uint256).max) { // FIX: never clamp the close-all sentinel
+             uint256 min;
+             uint256 max;
+             if (isIncrease) {
+@@ -154,9 +154,9 @@
+                 (min, max) = hedge.decreaseSizeMinMax();
+             }
+             recordedMax = max;
+-            // @> VULN: the close-all sentinel is clamped to decreaseSizeMax, so it is no longer type(uint256).max
+-            clampedSize = _clamp(min, sizeDeltaInTokens, max);
++            sizeDeltaInTokens = _clamp(min, sizeDeltaInTokens, max);
+         }
++        clampedSize = sizeDeltaInTokens; // the stored request: clamped size, or type(uint256).max to close all
+         storedCollateral = collateralDeltaAmount;
+     }
+ 

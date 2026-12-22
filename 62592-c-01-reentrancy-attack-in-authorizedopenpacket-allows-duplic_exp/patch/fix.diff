@@ -1,0 +1,26 @@
+--- a/test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol
++++ b/test/62592-c-01-reentrancy-attack-in-authorizedopenpacket-allows-duplic.sol
+@@ -112,18 +112,18 @@
+ 
+     function authorizedOpenPacket(uint256 id, address to) external {
+         uint256 cardId = card.mint(address(this));
+-        // @> VULN: the card transfer notifies the receiver before finalizeOpen
+-        card.safeTransferFrom(address(this), to, cardId);
+-        valueToken.transfer(to, SET_VALUE);
++        // FIX: finalize the open (packet to inventory, burn type NONE) before any receiver call
+         packet.finalizeOpen(id);
++        valueToken.transfer(to, SET_VALUE);
++        card.safeTransferFrom(address(this), to, cardId);
+     }
+ 
+     function instantOpenPacket(uint256 id, address to) external {
+         require(msg.sender == address(packet), "packet");
+         uint256 cardId = card.mint(address(this));
+-        card.safeTransferFrom(address(this), to, cardId);
+-        valueToken.transfer(to, SET_VALUE);
+         packet.finalizeOpen(id);
++        valueToken.transfer(to, SET_VALUE);
++        card.safeTransferFrom(address(this), to, cardId);
+     }
+ }
+ 

@@ -1,0 +1,101 @@
+--- a/test/62809-h-2-users-voting-weight-can-be-double-counted-when-finalize.sol
++++ b/test/62809-h-2-users-voting-weight-can-be-double-counted-when-finalize.sol
+@@ -24,6 +24,8 @@
+ ///      restaking to B (her own funds; she is authorised to do this).
+ interface ISbfBMX {
+     function balanceOf(address account) external view returns (uint256);
++    function snapshot() external returns (uint256 id); // FIX: freeze every balance at this point
++    function balanceOfAt(address account, uint256 id) external view returns (uint256); // FIX: balance at snapshot `id`
+ }
+ 
+ contract MiniToken {
+@@ -39,11 +41,14 @@
+     }
+ 
+     function mint(address to, uint256 amount) external {
++        _updateSnapshot(to); // FIX
+         balanceOf[to] += amount;
+         totalSupply += amount;
+     }
+ 
+     function transfer(address to, uint256 amount) external returns (bool) {
++        _updateSnapshot(msg.sender); // FIX
++        _updateSnapshot(to); // FIX
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;
+         return true;
+@@ -51,8 +56,45 @@
+ 
+     /// @dev Alice unstakes from `from` and restakes to `to` (same sbfBMX balance).
+     function move(address from, address to, uint256 amount) external {
++        _updateSnapshot(from); // FIX
++        _updateSnapshot(to); // FIX
+         balanceOf[from] -= amount;
+         balanceOf[to] += amount;
++    }
++
++    // FIX: balance snapshots (ERC20Snapshot-style). A balance is recorded the first
++    // time it changes after a snapshot, so later stake moves cannot change it.
++    uint256 public currentSnapshotId;
++    mapping(address => uint256[]) internal snapshotIds;
++    mapping(address => uint256[]) internal snapshotValues;
++
++    function snapshot() external returns (uint256 id) {
++        id = ++currentSnapshotId;
++    }
++
++    function balanceOfAt(address account, uint256 id) external view returns (uint256) {
++        require(id > 0 && id <= currentSnapshotId, "nonexistent snapshot");
++        uint256[] storage ids = snapshotIds[account];
++        // first recorded id >= `id`: the balance held when that snapshot was taken
++        uint256 lo = 0;
++        uint256 hi = ids.length;
++        while (lo < hi) {
++            uint256 mid = (lo + hi) / 2;
++            if (ids[mid] < id) lo = mid + 1;
++            else hi = mid;
++        }
++        if (lo == ids.length) return balanceOf[account]; // unchanged since the snapshot
++        return snapshotValues[account][lo];
++    }
++
++    function _updateSnapshot(address account) internal {
++        uint256 id = currentSnapshotId;
++        if (id == 0) return;
++        uint256[] storage ids = snapshotIds[account];
++        if (ids.length == 0 || ids[ids.length - 1] < id) {
++            ids.push(id);
++            snapshotValues[account].push(balanceOf[account]);
++        }
+     }
+ }
+ 
+@@ -74,14 +116,16 @@
+     mapping(uint256 => mapping(address => uint256)) public userVoteWeight;
+     mapping(uint256 => mapping(address => uint8)) public userChoice;
+     mapping(uint256 => address[]) internal pendingRemovals;
++    mapping(uint256 => uint256) public tallySnapshot; // FIX: sbfBMX snapshot id the epoch is tallied at
+ 
+     constructor(address sbfBmx) {
+         SBF_BMX = ISbfBMX(sbfBmx);
+     }
+ 
+-    /// @dev Processes up to `maxBatch` auto-voters for `ep`, adding live balances to option weights.
++    /// @dev Processes up to `maxBatch` auto-voters for `ep`, adding snapshot balances to option weights.
+     function _tallyAutoVotes(uint256 ep, uint256 maxBatch) internal returns (bool finished) {
+         EpochData storage e = epochInfo[ep];
++        if (tallySnapshot[ep] == 0) tallySnapshot[ep] = SBF_BMX.snapshot(); // FIX: freeze balances on the first batch
+         uint256 processed;
+         while (processed < maxBatch && batchCursor[ep] < autoVoterList.length) {
+             uint256 i = batchCursor[ep];
+@@ -93,8 +137,8 @@
+             if (opt >= 3) continue; // disabled
+             if (userVoteWeight[ep][voterAddr] > 0) continue;
+ 
+-            //@audit current balance is used for voterAddr
+-            uint256 bal = SBF_BMX.balanceOf(voterAddr); // @> live balance read at tally time — enables cross-batch double-count
++            // FIX: every batch reads the balance frozen when the tally started, not the live one
++            uint256 bal = SBF_BMX.balanceOfAt(voterAddr, tallySnapshot[ep]);
+             if (bal == 0) {
+                 // queue for removal instead of removing now
+                 pendingRemovals[ep].push(voterAddr);

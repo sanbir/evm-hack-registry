@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price a redeem order when it is filled, not when it is created",
+  "summary": "createRedeemOrder() no longer locks in the asset amount; finalizeRedeem() pays `previewRedeemOrder(o.tokens)` at the fill-time price. The escrowed shares stay in `totalSupply()` and keep earning yield while the order is pending, so that yield now goes to the withdrawer instead of the remaining holders.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Telos-Consilium/ouroboros-contracts/commit/f51dbc082e89e1ad47500d5d8c8fbdb49180b36f",
+    "note": "Pashov (H-01, marked Resolved) recommends excluding pending orders from totalAssets()/totalSupply() at creation. YuzuUSD shipped a different fix: in commit f51dbc0 (labelled \"fix: [L-12]\" in the repository, part of the fixes-review commit b4f1d18) createRedeemOrder() stops computing `assets`, _newRedeemOrder() stores `assets: 0`, and fillRedeemOrder() computes `(assets, fee) = _previewRedeemOrder(order.tokens, feePpm)` at fill time and writes `order.assets = assets`. The patch applies that change to the PoC's YuzuOrderBook, where finalizeRedeem() plays the role of the protocol's fill step. createRedeemOrder() keeps returning the creation-time preview as a quote so the interface stays as it was; the protocol dropped that return value. Storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62756-h-01-pending-withdrawals-in-yuzuilp-contract-are-not-conside.sol",
+      "patched": "patch/src/test/62756-h-01-pending-withdrawals-in-yuzuilp-contract-are-not-conside.sol"
+    }
+  ],
+  "test": "test/62756-h-01-pending-withdrawals-in-yuzuilp-contract-are-not-conside_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no shortfall -> no harm",
+    "label": "Reverts with \"no shortfall -> no harm\": the withdrawer is paid the full 150e18 pro-rata and no yield leaks to the remaining holder"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 188,
+    "title": "Fix: the order is priced when it is filled",
+    "text": "finalizeRedeem() now values the 100 escrowed shares at the current price with previewRedeemOrder(o.tokens). They were still part of totalSupply() while the order was pending, so they earned their half of the 100e18 yield: the payout is 100 * 300 / 200 = 150e18 instead of the 100e18 quoted at creation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Same attack: A opens a redeem order",
+      "text": "A and B have each deposited 100e18. A queues a redeem order for all 100 shares, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 158,
+      "title": "The creation-time price is only a quote",
+      "text": "previewRedeemOrder(tokens) still returns 100e18 to the caller, but the order no longer keeps it as the amount to pay."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 160,
+      "title": "The order records no asset amount",
+      "text": "The order is stored with assets = 0, as YuzuUSD's fixed _newRedeemOrder() does. Only the 100 escrowed shares are recorded."
+    },
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "Yield accrues while the order is pending",
+      "text": "100e18 of yield reaches the vault. The escrowed shares are still half of totalSupply(), so half of that yield is theirs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 188,
+      "title": "Fix: the payout is priced at fill time",
+      "text": "finalizeRedeem() pays previewRedeemOrder(o.tokens) = 150e18: the 100e18 principal plus the 50e18 the pending shares earned. B is left with exactly its fair 150e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 286,
+      "title": "No shortfall: the harm check reverts",
+      "text": "The payout (150e18) equals A's fair pro-rata (150e18), so the PoC's require(withdrawerPayout < withdrawerFair) fails with \"no shortfall -> no harm\" and the whole run is rolled back."
+    }
+  ]
+}

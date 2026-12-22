@@ -1,0 +1,11 @@
+--- a/test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol
++++ b/test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol
+@@ -17,7 +17,7 @@
+     uint256 public head;
+ 
+     function bridgeOut(uint256 originalAmount) external payable {
+-        // @> VULN: originalAmount is queued with no check against msg.value
++        require(msg.value == originalAmount, "value"); // FIX: the queued amount must be paid in msg.value
+         queue.push(Deposit({user: msg.sender, amount: originalAmount}));
+     }
+ 

@@ -78,6 +78,66 @@ The new owner loses the 100 PAY royalty. The payer's tokens are stuck at the zer
 
 Do not read `royaltyVaults` directly on the payment path. Use `getOrCreateRoyaltyVault(recipient)`, which deploys a vault when the mapping is empty, and pay that address. The report's factory helper is the same idea.
 
+## Fix
+
+**Pay the royalty to getOrCreateRoyaltyVault(recipient), not the raw mapping entry.**
+`Marketplace.buyAccess` now asks the IpNFT for `getOrCreateRoyaltyVault(recipient)`, which
+deploys a `RoyaltyVault` when the holder has none, and pays that address on both the ETH and
+the ERC-20 branch. Nothing else changes: no storage, constructor or interface change, and
+`IpNFT` is untouched (the model already has `getOrCreateRoyaltyVault`).
+
+```diff
+     function buyAccess(address token, address payer, address recipient, uint256 share) external {
+-        address vault = ipToken.royaltyVaults(recipient);
++        address vault = ipToken.getOrCreateRoyaltyVault(recipient); // FIX: create the vault if missing
+         lastRecipient = recipient;
+         lastShare = share;
+         if (token == address(0)) {
+-            SafeTransferLib.safeTransferETH(ipToken.royaltyVaults(recipient), share);
++            SafeTransferLib.safeTransferETH(vault, share);
+         } else {
+-            // @> VULN: royaltyVaults(recipient) is address(0), so the share is burned
+-            this.payShare(token, payer, ipToken.royaltyVaults(recipient), share);
++            // FIX: pay the vault that getOrCreateRoyaltyVault returned, never a zero entry
++            this.payShare(token, payer, vault, share);
+         }
+         paidTo = vault;
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `royaltyVaults(Bob)` being `address(0)` after
+the transfer. With the fix, `buyAccess` creates Bob's vault before paying, so `transferFrom`
+moves the 100 PAY into that vault. `address(0)` receives nothing, the exploit's own
+`require(pay.balanceOf(address(0)) == SHARE, "burned")` fails, and `run()` reverts with
+`burned`. An honest buyer who completes the same steps leaves 100 PAY in a vault owned by Bob.
+
+**Provenance.** Quantstamp recommended a get-or-create factory for the vaults, with the buyer
+paying the gas. The client marked the finding Fixed in commit `efb615e3`, but the Camp NFT
+repository is not public, so the shipped change could not be checked. The patch applies the
+recommendation to this model. The recommendation also makes the mapping private; the patch
+keeps the public getter because the model's exploit and tests read it, and it is harmless once
+the payment path no longer uses it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol](patch/src/test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam.sol);
+[test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam_patch.sol](test/62793-transferred-nfts-may-be-missing-royalty-vault-quantstamp-cam_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_royalty_for_new_owner_is_burned` (control, original code) | PASS: 100 PAY at `address(0)`, `paidTo` is zero, Bob has no vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `burned`; `address(0)` holds 0 PAY, the payer keeps its 100 |
+| `test_patched_transferredOwnerIsPaid` (functionality) | PASS: same steps by an honest buyer; a vault owned by Bob is created and holds 100 PAY |
+| `test_patched_existingVaultReused` (functionality) | PASS: two payments to the minter land in her mint-time vault (200 PAY), no new vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed marketplace. "Go to the fix" stops on the `getOrCreateRoyaltyVault`
+call that creates Bob's vault.
+
 ## How to reproduce
 
 ```bash

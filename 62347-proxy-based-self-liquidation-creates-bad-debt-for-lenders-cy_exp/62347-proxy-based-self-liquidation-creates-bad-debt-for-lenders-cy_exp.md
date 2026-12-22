@@ -157,6 +157,80 @@ owner interacted with earlier in the same `unlock` (or track the position's owne
 `unlock` entry), so an owner cannot self-liquidate through any caller. (The exact
 fix is out of scope for this reduced repro.)
 
+## Fix
+
+**Refuse to seize a position already touched in the current unlock.** `seize` no longer
+asks whether the caller is the owner. It reverts with `CannotSeizeRegisteredPosition()`
+when the position was already registered earlier in the same `unlock`, by a borrow, a
+seize, or any other call that registers it. No state variable, no other function and no
+external signature changes. This is the fix Licredity shipped
+([PR #57](https://github.com/Licredity/licredity-v1-core/pull/57/files), commit
+[`e9490bb`](https://github.com/Licredity/licredity-v1-core/commit/e9490bb3f82fdd829288a76af5d421c10570e6ba)).
+
+```diff
+-        // prevents owner from purposely causing a position to be underwater then profit from seizing it
+-        // side effect is that positions cannot be seized by owner contract, such as non-fungible position manager, which is acceptable
+-        // require(position.owner != msg.sender, CannotSeizeOwnPosition());
+-        if (position.owner == msg.sender) {
++        // prevents owner from purposely degrading a position to be underwater then profit from seizing it
++        // either directly or through a third party contract
++        // require(!_isRegistered(positionId), CannotSeizeRegisteredPosition());
++        if (_isRegistered(positionId)) {
+             assembly ("memory-safe") {
+-                mstore(0x00, 0x7c474390) // 'CannotSeizeOwnPosition()'
++                mstore(0x00, 0x4c2e8700) // 'CannotSeizeRegisteredPosition()'
+                 revert(0x1c, 0x04)
+             }
+         }
+@@
++    /// @notice Whether the position was already touched (registered) in the current unlock.
++    ///         Mirrors Locker.isRegistered in the real fix.
++    function _isRegistered(uint256 positionId) internal view returns (bool) {
++        for (uint256 i = 0; i < registered.length; ++i) {
++            if (registered[i] == positionId) return true;
++        }
++        return false;
++    }
+```
+
+**Why it stops the exploit.** The attack only pays if the owner both makes the position
+underwater and seizes it inside one `unlock`. The borrow (`increaseDebtShare`) registers
+the position for the end-of-unlock health check. When the `AttackerSeizer` proxy then calls
+`seize`, the position is already registered, so `seize` reverts with
+`CannotSeizeRegisteredPosition()`. Who the caller is no longer matters. The revert unwinds the
+whole `unlock`: no 1.0 top-up is minted, the pool keeps all 10 token behind the lender's
+10-token claim, and the attacker ends with the 0.5 token it started with (instead of 1.5).
+
+**Provenance.** Licredity's commit `e9490bb` replaces the `position.owner == msg.sender`
+check with `Locker.isRegistered(bytes32(positionId))`, a read of the transient-storage
+registration set, and renames the error to `CannotSeizeRegisteredPosition()`. Cyfrin
+verified the fix. Cyfrin's recommendation had been to keep the owner check and add the
+registration check; Licredity dropped the owner check, and this patch follows the shipped
+code. The reduced model in this PoC stores registrations in the `registered` storage array
+rather than in transient storage, so `_isRegistered` loops over that array in place of
+`Locker.isRegistered`.
+
+**Verified with Foundry.** Patched source:
+[patch/src/test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol](patch/src/test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol);
+tests:
+[test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy_patch.sol](test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy_patch.sol).
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_seize_ownPosition_using_external_contract` (control, original code) | PASS: the proxy seize succeeds; attacker 0.5 → 1.5 token, pool 10 → 9 token |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `CannotSeizeRegisteredPosition()`; pool keeps 10 token, attacker keeps 0.5, no debt or top-up booked |
+| `test_patched_liquidatorSeizesUnderwaterPosition` (functionality) | PASS: a position that went underwater in an earlier transaction (debt 0.8, collateral marked down to 0.5) is seized by a third party as the first step of its `unlock`; it gets the 0.6 top-up and the new owner |
+| `test_patched_borrowWorksAndHealthyPositionNotSeizable` (functionality) | PASS: borrowing inside `unlock` still works, and a healthy position still reverts with `PositionIsHealthy()` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `seize` check that finds the
+position already registered by the attacker's borrow and reverts.
+
 ## How to reproduce
 
 ```bash

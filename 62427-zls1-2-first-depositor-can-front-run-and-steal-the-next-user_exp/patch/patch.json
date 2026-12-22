@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1e9 dead shares on the first stake",
+  "summary": "The first `stake()` now mints `DEAD_SHARES` (1e9) to `0x…dEaD` and gives the staker `amount - DEAD_SHARES`, as Zealous shipped. The share supply can never fall back to a single wei, so a donation through `addRewards()` can no longer push the rate high enough to round the next stake down to 1 share.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/zealousswap/zealous-swap-contracts/commit/59ea32ad7542997fc1056c5021dfd44b6c949ba8",
+    "note": "Hexens (ZLS1-2) recommended burning an initial amount of xZeal as dead shares, like ZealousSwapPair. Zealous shipped that in ZEALInfinityPool.stake(): commit 59ea32a adds the first-stake branch that mints `minStakeAmount` dead shares and requires the stake to exceed them, a235205 sends them to 0x…dEaD instead of address(0), and 0b884d1 ('Remediation - ZLS1-2') simplifies it to xMint = _amount, deadShares = minStakeAmount (default 1e9). The model ZealPool has no minStakeAmount variable, so the patch uses a constant DEAD_SHARES = 1e9 (the shipped default) and records the dead shares in the model's own `shares` mapping and `totalShares`. The else branch (rate-based mint) is unchanged, as in the shipped fix. Storage layout and interface are unchanged apart from two public constants. ZealPoolFixed (the PoC's offset control) is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol",
+      "patched": "patch/src/test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol"
+    }
+  ],
+  "test": "test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the attacker holds only 1e18 - 1e9 shares, so unstake(1e18 - 1) underflows; the victim keeps its 1,000 ZEAL and the attacker its 501"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 64,
+    "title": "Fix: the first stake locks 1e9 dead shares",
+    "text": "The pool is empty, so this is the first stake. 1e9 shares go to 0x…dEaD, where nobody can unstake them, and the attacker receives 1e18 - 1e9 instead of 1e18. The share supply can no longer be cut to 1, which is what the donation needed to inflate the rate."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: the attacker stakes 1 ZEAL first",
+      "text": "run() starts exactly as before, staking 1e18 into the empty pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "Fix: 1e9 of the first shares are locked",
+      "text": "The first-stake branch mints DEAD_SHARES = 1e9 to 0x…dEaD. The attacker gets 1e18 - 1e9 shares; the supply is 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "The attacker tries to keep only 1 share",
+      "text": "unstake(1e18 - 1) is meant to leave a supply of 1 share against 1 wei, ready for the donation."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "Reverts: the attacker does not hold 1e18 - 1 shares",
+      "text": "shares[msg.sender] is 1e18 - 1e9, so the subtraction underflows with Panic(0x11). The whole run unwinds: no donation, no victim stake. The victim keeps 1,000 ZEAL and the attacker ends with the 501 it started with."
+    }
+  ]
+}

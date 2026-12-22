@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the PMM output to go to the router and enforce the output floor on exactIn",
+  "summary": "settle now rejects PMM orders whose `receiver` is not the router or that carry non-zero `packedCommands`, and checks `receiverAmount >= toAmountAfterFeeSlippage` for exactIn orders as well as exactOut. A relayer can no longer send the maker's output elsewhere or under-fill the order while the user's input is pulled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bebop-dex/bebop-rfqa/commit/9db95bc2b423d9317c149e90a70ae51565e26367",
+    "note": "Bebop's audit-fix commit 9db95bc adds `require(receiver == address(this), InvalidPmmReceiver())` and `require(packed_commands == 0, UnsupportedPmmCommand())` to BebopPmmHelper._decodeSinglePmm and drops the `!ctx.calc.isExactOut ||` short-circuit from both payout checks in BebopRouter._executeSwapCore (removing the now-unused isExactOut flag). This matches Cyfrin's recommended mitigation. The patch applies the same three checks to the PoC's single-PMM settle; the commit's other changes (aggregate-path command checks, fee-distribution and refund changes) address other findings or paths this reduction does not model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol",
+      "patched": "patch/src/test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol"
+    }
+  ],
+  "test": "test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidPmmReceiver",
+    "label": "Reverts with InvalidPmmReceiver: the user keeps 1000 USDC, the maker keeps 0.5 WETH, the relayer gets 0"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 84,
+    "title": "Fix: the PMM receiver must be the router",
+    "text": "settle now checks the decoded PMM receiver before moving any tokens. The relayer's PMM order names the relayer as receiver, so the call reverts with InvalidPmmReceiver. Nothing is pulled from the user. If the maker output did reach the router short, the exactIn floor at line 90 (receiverAmount >= toAmountAfterFeeSlippage) would now revert as well."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same attack: the user signs the router order only",
+      "text": "The order is 1000 USDC in, 0.5 WETH quoted, limitAmount 0, receiver = the user. As before, the PMM bytes are not part of this signature."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 75,
+      "title": "The hash still stops at routerNonce",
+      "text": "The fix does not change the signed hash. The relayer can still choose the PMM fields; the router now checks them instead."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 81,
+      "title": "The signature check passes",
+      "text": "The router order matches the user's committed hash, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 83,
+      "title": "Token and amount checks pass",
+      "text": "The PMM swaps USDC for WETH with non-zero amounts (1000 USDC, 0.5 WETH), so these existing checks pass."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 84,
+      "title": "Fix: the redirected receiver is rejected",
+      "text": "pmm.receiver is the relayer, not the router, so settle reverts with InvalidPmmReceiver. The user's 1000 USDC is never pulled and the maker keeps its 0.5 WETH."
+    }
+  ]
+}

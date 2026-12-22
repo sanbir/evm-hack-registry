@@ -1,0 +1,20 @@
+--- a/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol
++++ b/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol
+@@ -171,13 +171,13 @@
+     {
+         if (isSingleSided) {
+             exitBalances = new uint256[](_NUM_TOKENS);
+-            // Last two parameters are useEth = true and receiver = this contract
+-            exitBalances[_PRIMARY_INDEX] = CURVE_POOL.remove_liquidity_one_coin(poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], true, address(this)); // @> VULN: useEth hardcoded true
+-            // FIX: pass (TOKEN_1 == ETH_ADDRESS) instead of true
++            // Last two parameters are useEth and receiver = this contract. Check if one of the tokens
++            exitBalances[_PRIMARY_INDEX] = CURVE_POOL.remove_liquidity_one_coin(poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS, address(this));
++            // is ETH and have it return ETH in this case so that we can wrap it back into WETH if required.
+         } else {
+             exitBalances = new uint256[](_NUM_TOKENS);
+             ICurve2TokenPoolV2(CURVE_POOL).remove_liquidity(
+-                poolClaim, _minAmounts, true, address(this)
++                poolClaim, _minAmounts, TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS, address(this)
+             );
+         }
+     }

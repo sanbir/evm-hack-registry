@@ -110,6 +110,115 @@ A `uint120` nonce cannot overflow in any realistic timeframe, so the withdrawal 
 live. Notional fixed this in
 [notional-v4 PR #20](https://github.com/notional-finance/notional-v4/pull/20/files).
 
+## Fix
+
+**Give each withdrawal its own cooldown holder and use its address as the request id.**
+`_initiateWithdrawImpl` no longer runs `++s_batchNonce`. It deploys a `DineroCooldownHolder`
+that takes the pxETH, calls `PirexETH.initiateRedemption` and keeps the request's
+`initialBatchId`/`finalBatchId`, and it returns the holder's address as the request id. The
+manager's interface is unchanged, and `s_batchNonce` keeps its slot but is no longer read or
+incremented. This is the design Notional shipped in
+[notional-v4 PR #20](https://github.com/notional-finance/notional-v4/pull/20/files), reduced to
+this PoC's model.
+
+```diff
+ contract DineroWithdrawRequestManager {
+-    uint16 internal s_batchNonce; // @> too small — overflows at 65535
++    uint16 internal s_batchNonce; // FIX: no longer read or incremented (slot kept)
+     uint256 internal constant MAX_BATCH_ID = type(uint120).max;
+@@
+         internal
+         returns (uint256 requestId)
+     {
+-        uint256 initialBatchId = PirexETH.batchId();
++        // FIX: no ++s_batchNonce. A fresh holder redeems this request and keeps its batch ids;
++        // its address makes the request id unique, so there is no counter left to overflow.
++        DineroCooldownHolder holder = new DineroCooldownHolder(address(this), PirexETH, pxETH);
++        pxETH.approve(address(holder), amountToWithdraw);
++        holder.startCooldown(amountToWithdraw);
++        return uint256(uint160(address(holder)));
++    }
++}
++
++/*//////////////////////////////////////////////////////////////
++   DineroCooldownHolder — FIX: one per withdrawal request. It holds the
++   pxETH being redeemed, the upxETH receipts, and the batch range.
++//////////////////////////////////////////////////////////////*/
++contract DineroCooldownHolder {
++    address public immutable manager;
++    IPirexETH public immutable PirexETH;
++    PxETH public immutable pxETH;
++    uint256 public initialBatchId;
++    uint256 public finalBatchId;
++
++    constructor(address _manager, IPirexETH _pirex, PxETH _px) {
++        manager = _manager;
++        PirexETH = _pirex;
++        pxETH = _px;
++    }
++
++    function startCooldown(uint256 amountToWithdraw) external {
++        require(msg.sender == manager);
++        require(initialBatchId == 0 && finalBatchId == 0);
++        pxETH.transferFrom(manager, address(this), amountToWithdraw);
++
++        initialBatchId = PirexETH.batchId();
+         pxETH.approve(address(PirexETH), amountToWithdraw);
+         PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
+-        uint256 finalBatchId = PirexETH.batchId();
+-        // @> BUG: s_batchNonce is uint16; once it is 65535 this ++ reverts on overflow,
+-        // @> so initiateWithdraw reverts forever and deposited assets are locked.
+-        uint256 nonce = ++s_batchNonce;
+-
+-        require(initialBatchId < MAX_BATCH_ID);
+-        require(finalBatchId < MAX_BATCH_ID);
+-        return nonce << 240 | initialBatchId << 120 | finalBatchId;
++        finalBatchId = PirexETH.batchId();
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack needs every `initiateWithdraw` to run the `uint16`
+increment, so that once the counter reaches 65535 the call reverts. The patched withdrawal never
+touches the counter: uniqueness of the request id comes from the freshly deployed holder's
+address. With `s_batchNonce` seeded to 65535 exactly as before, the depositor's withdrawal
+returns normally, the 50 pxETH goes to PirexETH for redemption, and 0 pxETH is marked as locked
+(the original run locked 50 pxETH).
+
+**Provenance.** The finding recommended widening the nonce to `uint120` and storing a
+`deltaBatchId` instead of the full final batch id. The Remediation section above links PR #20 as
+that fix, but Notional shipped a different change: PR #20 ("Bugfix/dinero batch ids", merge
+commit 5e4786c) removes `s_batchNonce` and moves each redemption into a per-request
+`DineroCooldownHolder` clone whose address is the request id. This patch applies that change to
+the PoC's reduction of `_initiateWithdrawImpl`, with three deviations: the holder is created with
+`new` rather than as an OpenZeppelin `Clones` copy of an implementation deployed in
+`_initialize`; the holder pulls the pxETH with `transferFrom` after the manager approves it,
+because the PoC's pxETH double has no `transfer()`; and the PR's finalize side
+(`_finalizeWithdrawImpl`, `canFinalizeWithdrawRequest` reading the batch ids from the holder) is
+not part of this model. `s_batchNonce`, `MAX_BATCH_ID` and the PoC's `_forceBatchNonce` /
+`batchNonce` helpers stay so the storage layout and the unchanged `Exploit` still compile.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi.sol](patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi.sol);
+[test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi_patch.sol](test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initi_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_nonceOverflow_bricksWithdrawals` (control, original code) | PASS: `s_batchNonce` at 65535, `initiateWithdraw` reverts, 50 pxETH locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: counter still at 65535, 0 pxETH locked, 50 pxETH in redemption at PirexETH; a second withdrawal also succeeds and the counter is never incremented |
+| `test_patched_withdrawRequestsAreUniqueAndRecordBatches` (functionality) | PASS: two withdrawals (50 and 100 pxETH) get distinct ids, each holder records batch 5 as its range, PirexETH receives all 150 pxETH, and a holder cannot be started twice or by anyone but its manager |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops where the holder's `startCooldown`
+returns: the step after it on the original code was the reverting `++s_batchNonce`, and the
+patched manager instead returns the holder's address as the request id.
+
 ## References
 
 - Sherlock 2025-06-notional-exponent, issue #580: https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/580

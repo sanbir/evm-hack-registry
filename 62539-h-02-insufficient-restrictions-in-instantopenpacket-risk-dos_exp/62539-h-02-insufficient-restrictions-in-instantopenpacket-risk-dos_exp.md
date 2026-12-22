@@ -62,3 +62,71 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **Two same-block INSTANT_OPEN_PACKET requests for a packetType with only 1 bundle both pass the request-time check; the first VRF fulfillment **. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Reserve a card bundle for every pending instant-open request.** `CardAllocationPool` gets one
+new mapping, `pendingRequests` (packet type to VRF requests not yet fulfilled), on the free line
+after its last state variable. `instantOpenPacket` accepts a request only while there are more
+bundles than pending requests and then reserves one; `fulfillRandomWords` releases the
+reservation after it takes the bundle. Existing state variables, the external interface and the
+line numbers of the vulnerable code are unchanged.
+
+```diff
+     mapping(address => uint256) public cardsDelivered;
+     uint256 public fulfilledCount;
+-
++    mapping(uint256 => uint256) public pendingRequests; // FIX: packetType => VRF requests not yet fulfilled
+     event PacketOpened(uint256 requestId, address owner, uint256 numCards);
+ 
+     function instantOpenPacket(uint256 packetId, uint256 packetType, address owner) external {
+         if (msg.sender != packetNFTAddress) revert UnauthorizedCaller();
+-
+-        if (packetTypeToCardBundles[packetType].length == 0) revert InsufficientCardBundles(); // @> request-time check does NOT reserve/decrement a bundle: two same-block requests both pass while only one bundle exists (TOCTOU DoS)
+ 
++        if (packetTypeToCardBundles[packetType].length <= pendingRequests[packetType]) revert InsufficientCardBundles(); // FIX: each pending request already holds one bundle, so a new request needs a free one
++        pendingRequests[packetType] += 1; // FIX: reserve a bundle for this request until VRF fulfills it
+         // Request randomness from Chainlink VRF
+         uint256 requestId = requestRandomWords(packetType);
+ 
+         // Select random cards using the provided randomness
+         uint256[] memory selectedCards = selectRandomCards(cardBundles, randomWords[0]);
+-
++        pendingRequests[request.packetType] -= 1; // FIX: the reserved bundle has now been taken
+         // deliver the selected cards to the owner (delivery modeled via counter + event)
+         request.fulfilled = true;
+```
+
+**Why it stops the exploit.** The attack needs two VRF requests for a packet type that has one
+bundle. With the fix, user1's request reserves that bundle (`pendingRequests` = 1), so user2's
+request in the same block fails the check `1 <= 1` and reverts with `InsufficientCardBundles`
+before any randomness is requested. No callback is left that could revert on an empty pool, user2
+is never left with an unopenable packet, and the attack ends with 0 LOCKED-PACKET instead of 1.
+When enough bundles exist, concurrent requests are all accepted and served.
+
+**Provenance.** This follows Pashov Audit Group's recommendation for H-02 in the
+[RipIt security review](https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-04-25.md):
+make `instantOpenPacket` refuse more requests than there are bundles for the packet type. The
+report marks the finding Resolved at fixes-review commit `2c22ac3` of `ripdotfun/rip-it-core`, a
+repository that is not public, so the shipped code could not be compared. The counter of pending
+requests is our implementation of the recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol](patch/src/test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol);
+[test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos_patch.sol](test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_secondFulfillmentReverts_locksUser2Packet` (control, original code) | PASS: user1 served, user2's fulfillment reverts, 1 locked packet at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts with `InsufficientCardBundles`; no VRF request for user2, 0 locked packets, user1 still gets 3 cards |
+| `test_patched_concurrentRequestsServedWhenBundlesSuffice` (functionality) | PASS: with 2 bundles, two same-block requests are both fulfilled (3 cards each), `pendingRequests` back to 0 |
+| `test_patched_refusedRequestSucceedsAfterRestock` (functionality) | PASS: user2's refused request succeeds after a bundle is added |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the second pass through the bundle
+check, where user2's request is refused.

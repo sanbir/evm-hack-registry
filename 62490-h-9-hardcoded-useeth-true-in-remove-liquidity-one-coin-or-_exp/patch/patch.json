@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Exit the Curve V2 pool with use_eth only when the vault's token is native ETH",
+  "summary": "_exitPool no longer hardcodes use_eth = true: it passes `address(TOKEN_1) == address(0)` (Notional's ETH_ADDRESS), which is false for a WETH vault. The pool then returns WETH, as on entry, instead of sending native ETH the vault cannot take, so the withdrawal succeeds and nothing is stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-exponent/commit/892c387086245c97fc9a95272e35b6ab8d2933d6",
+    "note": "Notional first answered issue #691 with PR #26 (re-wrap received ETH into WETH, use_eth still hardcoded true), then replaced the hardcoded flag in commits 961d50b (`TOKEN_1 == ETH_ADDRESS`) and 892c387 (`TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS`), matching the finding's recommendation. The PoC's vault has a single primary token TOKEN_1 (no TOKEN_2), so the shipped expression reduces to `address(TOKEN_1) == address(0)`; ETH_ADDRESS is address(0) in Notional's Constants.sol."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol",
+      "patched": "patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol"
+    }
+  ],
+  "test": "test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Withdrawal succeeds: the pool returns 10 WETH to the vault and 0 STUCK-WETH is marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 166,
+    "title": "Fix: exit with use_eth = false for a WETH vault",
+    "text": "_exitPool now passes use_eth = (address(TOKEN_1) == address(0)). TOKEN_1 is WETH, so the flag is false, the same value _enterPool used. The pool keeps the coin as WETH and transfers it back instead of unwrapping it and pushing native ETH at a vault with no receive()."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 158,
+      "title": "Enter with WETH (use_eth = false)",
+      "text": "Unchanged: the WETH vault deposits with msgValue == 0, so use_eth = (0 < msgValue) = false and the pool pulls 10 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 261,
+      "title": "Same attack: try to withdraw the position",
+      "text": "run() calls vault.withdraw(10 WETH) exactly as in the vulnerable run, ready to mark the 10 WETH as stuck if the exit reverts."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 166,
+      "title": "Fix: use_eth follows the vault's token",
+      "text": "The exit flag is now address(TOKEN_1) == address(0), which is false for this WETH vault: symmetric with the entry."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "title": "Pool returns WETH",
+      "text": "With use_eth = false the pool skips the unwrap-and-send-ETH branch and transfers 10 WETH to the vault. No native ETH is sent, so nothing reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 261,
+      "occurrence": 4,
+      "title": "Withdrawal succeeds, nothing stuck",
+      "text": "withdraw returns normally, so the catch branch that mints STUCK-WETH never runs: 0 STUCK-WETH, the vault holds its 10 WETH again."
+    }
+  ]
+}

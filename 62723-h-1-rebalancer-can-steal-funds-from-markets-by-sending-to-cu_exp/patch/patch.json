@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the Everclear intent's receiver to be the destination market",
+  "summary": "`sendMsg` now reverts with `BaseBridge_AddressNotValid` unless the decoded `params.receiver` is the `_market` being rebalanced, the check Malda shipped in PR #103. A rebalancer can no longer name its own address as the intent's receiver, so the extracted market funds never leave the bridge for anyone but the market.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/malda-protocol/malda-lending/pull/103",
+    "note": "The Sherlock finding recommended checking that params.receiver is a valid market on the destination chain. Malda's PR #103 (merge commit cf6450c) adds `require(address(uint160(uint256(params.receiver))) == _market, BaseBridge_AddressNotValid());` after the amount check in EverclearBridge.sendMsg; the patch applies that line verbatim (with the blank line the PR adds). The PR's neighbouring single-destination check comes from a different change and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol",
+      "patched": "patch/src/test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol"
+    }
+  ],
+  "test": "test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BaseBridge_AddressNotValid()",
+    "label": "Reverts with BaseBridge_AddressNotValid: the attacker gets nothing, the bridge keeps the market's 1000e18"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 308,
+    "title": "Fix: the receiver must be the market",
+    "text": "After decoding the message, sendMsg compares the intent's `receiver` with the `_market` it is rebalancing. The rebalancer set the receiver to its own address 0x1111…1111, not the market 0x…0A4e70, so the call reverts with `BaseBridge_AddressNotValid` before any approval or `newIntent` call. The 1000e18 stay in the bridge."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 551,
+      "title": "Same attack: receiver = attacker",
+      "text": "The rebalancer builds the same intent message as before: destination chain 8453, amount 1000e18, and the attacker's address as `receiver`."
+    },
+    {
+      "contract": "exploit",
+      "line": 554,
+      "title": "sendMsg is called for the market",
+      "text": "It calls `sendMsg(1000e18, market, 8453, token, message, \"\")` with its REBALANCER role, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 303,
+      "title": "The message is decoded (unchanged)",
+      "text": "`_decodeIntent` turns the bytes into `IntentParams`; `params.receiver` holds the attacker's address."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 306,
+      "title": "Token and amount checks pass",
+      "text": "The input asset matches `_token` and the extracted 1000e18 covers the intent amount, so the existing checks pass as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 308,
+      "title": "Fix: receiver is not the market, revert",
+      "text": "`params.receiver` is not `_market`, so sendMsg reverts with `BaseBridge_AddressNotValid`. No approval, no intent: the attacker gets 0 and the bridge keeps all 1000e18."
+    }
+  ]
+}

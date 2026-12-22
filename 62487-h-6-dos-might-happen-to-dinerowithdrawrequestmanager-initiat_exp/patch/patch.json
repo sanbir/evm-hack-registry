@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give each withdraw request its own holder and use the holder's address as the request id",
+  "summary": "The request id no longer comes from `++` on a bounded batch nonce. `initiateWithdraw()` deploys a fresh `WithdrawRequestHolder` per request and returns its address as the id, as Notional shipped in notional-exponent PR #20, so ids stay unique and no counter can run out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-exponent/pull/20",
+    "note": "Sherlock H-6 (issue #580) recommended repacking the request id so s_batchNonce can be a uint120. Notional instead removed s_batchNonce in PR #20 (\"Bugfix/dinero batch ids\", merged 2025-07-29, merge commit 5e4786c): _initiateWithdrawImpl clones a DineroCooldownHolder per request, moves the pxETH to it, starts the redemption there, and returns uint256(uint160(address(holder))). The reduction has no PirexETH or pxETH, so the stand-in holder only records its manager; `new` replaces Clones.clone (no OpenZeppelin in the PoC). run() still presets the counter slot to type(uint256).max; the id simply no longer depends on it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat.sol",
+      "patched": "patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat.sol"
+    }
+  ],
+  "test": "test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nonce did not wrap",
+    "label": "Reverts with nonce did not wrap: the request id is a fresh nonzero holder address, so no id wraps or runs out"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 12,
+    "title": "Fix: a fresh holder per withdraw request",
+    "text": "initiateWithdraw() deploys a WithdrawRequestHolder and returns its address as the request id. No counter is incremented, so the counter sitting at type(uint256).max no longer matters."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 5,
+      "title": "Same run: the batch counter is at capacity",
+      "text": "run() starts as before and sets the counter to type(uint256).max, the state the attacker reaches by spamming requests (65535 for the real uint16 s_batchNonce)."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "The request asks for an id",
+      "text": "On the original code this line ran `unchecked { ++nonce; }` and the id wrapped to 0 (the real checked uint16 increment reverts, freezing withdrawals). Now it calls initiateWithdraw()."
+    },
+    {
+      "contract": "exploit",
+      "line": 12,
+      "title": "Fix: a fresh holder per withdraw request",
+      "text": "initiateWithdraw() deploys a WithdrawRequestHolder for this request, the stand-in for Notional's DineroCooldownHolder clone."
+    },
+    {
+      "contract": "exploit",
+      "line": 13,
+      "title": "The holder's address is the request id",
+      "text": "The id is uint256(uint160(address(holder))): nonzero and unique for every request, with nothing to overflow."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "occurrence": 4,
+      "title": "run() reverts with nonce did not wrap",
+      "text": "The id is not 0, so harmed is false and require(harmed, \"nonce did not wrap\") fails. The run is rolled back: no wrapped id is recorded."
+    }
+  ]
+}

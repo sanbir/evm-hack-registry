@@ -79,6 +79,59 @@ Staker B loses their half of the funded week, 302400000000000000 wei, because st
 
 Round the elapsed time up by `DURATION - 1` before dividing, and return `firstCycleStart + completedCycles * DURATION`.
 
+## Fix
+
+**Round the elapsed cycle count up and drop the extra cycle in getNextCycleStart.** `getNextCycleStart`
+counts completed cycles with `(timeElapsedSinceFirst + (DURATION - 1)) / DURATION` and returns
+`firstCycleStart + completedCycles * DURATION`, with no `+ 1`. That is the only change: the storage
+layout, the interface, `roll`, `settle` and the reference helper `getNextCycleStartFixed` are as before.
+
+```diff
+         uint256 timeElapsedSinceFirst = block.timestamp - firstCycleStart;
+-        return firstCycleStart + ((timeElapsedSinceFirst / DURATION) + 1) * DURATION; // @> VULN: floor division at an exact boundary skips the cycle that is starting now
+-        // FIX: completedCycles = (timeElapsedSinceFirst + DURATION - 1) / DURATION;
+-        // FIX: return firstCycleStart + completedCycles * DURATION;
++        uint256 completedCycles = (timeElapsedSinceFirst + (DURATION - 1)) / DURATION; // FIX: round up, so an exact boundary counts as the cycle starting now
++        return firstCycleStart + completedCycles * DURATION; // FIX: no extra + 1; at a boundary this is block.timestamp itself
++        // Mid-cycle the result is unchanged: the next boundary after block.timestamp.
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the roll at the exact boundary: the old helper
+returned `timestamp + 7 days`, `periodFinish` landed 14 days out and the leftover was booked as two
+weeks (1209600000000000000 wei) against a one-week pot. With the fix the helper returns the timestamp
+itself, `periodFinish` is `timestamp + 7 days` and the leftover is 604800000000000000 wei, the gauge's
+balance. Each staker is owed 302400000000000000 wei and both are paid in full. The run's check that the
+leftover was doubled (`require(gauge.leftover() == 2 * 7 days * 1e12, "leftover doubled")`) reverts, the
+whole run is rolled back, staker A ends with 0 and the gauge keeps all 604800000000000000 wei. Away from
+a boundary nothing changes: mid-cycle the rounded-up count equals the old `floor + 1`.
+
+**Provenance.** Pashov Audit Group's recommendation for H-30 in the Regnum Aurum review of 2025-05-06
+(see the AuditVault finding linked in Sources; AuditVault files the same finding as 66192 too), adopted
+as written except that `DURATION - 1` is parenthesized. The value is identical; the parentheses only make
+the via-IR compiler attribute the fixed return to its own line, so the Playground can stop on it. The
+`pashov/audits` repository no longer has the Regnum Aurum report and no public Regnum Aurum contracts
+repository was found, so no shipped fix commit could be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66371-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of.sol](patch/src/test/66371-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of.sol);
+[test/66371-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of_patch.sol](test/66371-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_boundary_pays_one_staker_the_whole_week` (control, original code) | PASS: leftover 2 weeks, `periodFinish` = TS + 14 days, A paid 604800000000000000, B paid 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `leftover doubled`; gauge keeps 604800000000000000, A holds 0. The same roll then books 604800000000000000 and pays A and B 302400000000000000 each |
+| `test_patched_nextCycleStartAtAndBetweenBoundaries` (functionality) | PASS: mid-cycle returns the next boundary as before; four exact boundaries return themselves; zero elapsed returns `firstCycleStart` |
+| `test_patched_rollAtLaterBoundarySplitsTheWeek` (functionality) | PASS: a roll at the next boundary books one week and splits it evenly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the return that now gives the boundary itself.
+
 ## How to reproduce
 
 ```bash

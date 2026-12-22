@@ -76,6 +76,72 @@ The victim deposits 1,000 tokens and receives 0 shares. The attacker redeems 1 s
 
 Require the minted share count to be greater than zero, and compare minMintAmount with that share count. A dead share on the first mint is the report's other fix. The control uses the share check.
 
+## Fix
+
+**Lock 1000 dead shares at address(0) on the first mint.** When `totalShares` is 0, `mint()` now
+gives the minter `amount - NUMBER_OF_DEAD_SHARES` shares, credits 1000 shares to `address(0)`, and
+starts `totalShares` at the first deposit. Later mints, `redeem()`, the storage layout and the
+external interface are unchanged. This is the fix NUTS Finance shipped
+([tapio-eth commit 906ed86](https://github.com/nutsfinance/tapio-eth/commit/906ed8644825673b069f2eaf79d117eb7f07ed4c)).
+
+```diff
+     SpaToken public immutable token;
+     uint256 public totalShares;
+     mapping(address => uint256) public sharesOf;
++    uint256 public constant NUMBER_OF_DEAD_SHARES = 1000; // FIX: minted to address(0) on the first mint
+ 
+     constructor(SpaToken _token) {
+         token = _token;
+     }
+ 
+     function mint(uint256 amount, uint256 minMintAmount) external returns (uint256 shares) {
+         token.transferFrom(msg.sender, address(this), amount);
+         uint256 supply = totalShares;
+         if (supply == 0) {
+-            shares = amount;
++            shares = amount - NUMBER_OF_DEAD_SHARES; // FIX: the first minter pays for the dead shares
++            sharesOf[address(0)] = NUMBER_OF_DEAD_SHARES; // FIX: owned by nobody, never redeemed
++            supply = NUMBER_OF_DEAD_SHARES; // FIX: totalShares starts at 1000, not at 0
+         } else {
+```
+
+**Why it stops the exploit.** The attack needs a 1-share supply that a donation can inflate. The
+attacker's 1 wei first mint now has to cover 1000 dead shares, so `1 - 1000` underflows and
+`run()` reverts with `Panic(0x11)` before the donation and before the victim's mint: the victim
+keeps its 1,000 SPA, the attacker keeps its 1,000 SPA plus 1 wei, and no share exists. The smallest
+seed that does buy 1 share (1001 wei) leaves 1001 shares outstanding; with the same 1,000 SPA
+donation the victim gets 500 shares instead of 0, and the attacker's 1 share redeems only 1.33 SPA,
+a loss of 998.67 SPA.
+
+**Provenance.** MixBytes recommended dead shares on the first mint, or a paused pool with an admin
+first mint ([report](https://github.com/mixbytes/audits_public/blob/master/NUTS%20Finance/Tapio/README.md#1-initial-mint-front-run-inflation-attack)).
+NUTS Finance added `NUMBER_OF_DEAD_SHARES = 1000` to `LPToken._mintShares` in commit 906ed86,
+which is part of the re-audit commit b5b9278 that the report lists as the fix. The shipped code
+gives the first minter `totalSupply + _tokenAmount - 1000`; this model folds the LP token into
+`SelfPeggingAsset` and has no separate token supply, so the first minter gets `amount - 1000`.
+`minMintAmount` is still compared with the token amount, as in the shipped code. The PoC's control
+test uses a nonzero-shares check instead, which neither the report nor the protocol chose.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol](patch/src/test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol);
+[test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f_patch.sol](test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_victim_mints_zero_shares` (control, original code) | PASS: profit 1,000 SPA, victim shares 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x11)`; victim keeps 1,000 SPA, attacker keeps 1,000 SPA + 1 wei, pool empty, 0 shares |
+| `test_patched_largerSeedLosesMoney` (1001 wei seed) | PASS: victim gets 500 shares, attacker redeems 1.33 SPA and loses 998.67 SPA |
+| `test_patched_mintAndRedeemStillWork` (functionality) | PASS: a first mint of 1,000 SPA gets 1,000e18 - 1000 shares, a second mint gets shares, both redeem; only 1126 wei stays behind the dead shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops at the first-mint branch of
+`SelfPeggingAsset.mint`, where the 1 wei mint reverts.
+
 ## How to reproduce
 
 ```bash

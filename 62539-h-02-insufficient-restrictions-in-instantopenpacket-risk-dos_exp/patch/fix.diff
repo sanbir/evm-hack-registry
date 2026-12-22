@@ -1,0 +1,32 @@
+--- a/test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol
++++ b/test/62539-h-02-insufficient-restrictions-in-instantopenpacket-risk-dos.sol
+@@ -113,7 +113,7 @@
+     // Reconstruction bookkeeping: card delivery modeled via counters/events.
+     mapping(address => uint256) public cardsDelivered;
+     uint256 public fulfilledCount;
+-
++    mapping(uint256 => uint256) public pendingRequests; // FIX: packetType => VRF requests not yet fulfilled
+     event PacketOpened(uint256 requestId, address owner, uint256 numCards);
+ 
+     constructor(address _coordinator, address _packetNFTAddress) {
+@@ -133,9 +133,9 @@
+     // ===================== VERBATIM vulnerable function =====================
+     function instantOpenPacket(uint256 packetId, uint256 packetType, address owner) external {
+         if (msg.sender != packetNFTAddress) revert UnauthorizedCaller();
+-
+-        if (packetTypeToCardBundles[packetType].length == 0) revert InsufficientCardBundles(); // @> request-time check does NOT reserve/decrement a bundle: two same-block requests both pass while only one bundle exists (TOCTOU DoS)
+ 
++        if (packetTypeToCardBundles[packetType].length <= pendingRequests[packetType]) revert InsufficientCardBundles(); // FIX: each pending request already holds one bundle, so a new request needs a free one
++        pendingRequests[packetType] += 1; // FIX: reserve a bundle for this request until VRF fulfills it
+         // Request randomness from Chainlink VRF
+         uint256 requestId = requestRandomWords(packetType);
+ 
+@@ -164,7 +164,7 @@
+ 
+         // Select random cards using the provided randomness
+         uint256[] memory selectedCards = selectRandomCards(cardBundles, randomWords[0]);
+-
++        pendingRequests[request.packetType] -= 1; // FIX: the reserved bundle has now been taken
+         // deliver the selected cards to the owner (delivery modeled via counter + event)
+         request.fulfilled = true;
+         cardsDelivered[request.owner] += selectedCards.length;

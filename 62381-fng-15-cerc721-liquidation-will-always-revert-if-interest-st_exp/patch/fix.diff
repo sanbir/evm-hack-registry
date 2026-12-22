@@ -1,0 +1,11 @@
+--- a/test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol
++++ b/test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol
+@@ -19,7 +19,7 @@
+     function accrueInterest() public returns (uint256) {
+         uint256 currentBlockNumber = block.number;
+         if (accrualBlockNumber == currentBlockNumber) {
+-            return NO_ERROR; // quoted short-circuit: rate is not returned
++            return exchangeRate; // FIX: the short-circuit returns the stored rate, not NO_ERROR (0)
+         }
+         accrualBlockNumber = currentBlockNumber;
+         return exchangeRate;

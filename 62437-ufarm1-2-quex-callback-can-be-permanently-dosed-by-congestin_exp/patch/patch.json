@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the deposit and withdrawal requests handled per Quex callback",
+  "summary": "`quexCallback` now handles at most `MAX_REQUESTS_PER_CALLBACK` (5) deposit requests and `_settleWithdrawals` at most 5 withdrawal requests; the rest stay queued for the next callback. However many empty requests are queued, one callback costs a bounded amount of gas, so it finishes inside Quex's 1,000,000 gas and the queued withdrawal is paid.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2025-06-10-Ufarm.md",
+    "note": "Hexens UFARM1-2 recommends that quexCallback handle only a maximum number of deposit/withdraw requests; the report marks it Fixed, but UFarm's contracts and fix commit are not public, so the patch implements the recommendation. The cap is a constant (no storage change) applied to both loops by stopping after N pops. 5 is our choice: a full batch of 5 funded deposits plus 5 withdrawals uses about 619k gas in the patch test, inside the 1m limit. Processing order (newest first, UFARM1-3) is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62437-ufarm1-2-quex-callback-can-be-permanently-dosed-by-congestin.sol",
+      "patched": "patch/src/test/62437-ufarm1-2-quex-callback-can-be-permanently-dosed-by-congestin.sol"
+    }
+  ],
+  "test": "test/62437-ufarm1-2-quex-callback-can-be-permanently-dosed-by-congestin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "callback must run out of gas",
+    "label": "Reverts with callback must run out of gas: the capped callback finishes inside 1m gas and pays the queued 100, so the PoC's own check fails and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 133,
+    "title": "Fix: the callback stops after 5 deposit requests",
+    "text": "depositsStop is the queue length minus MAX_REQUESTS_PER_CALLBACK. With 800 empty requests queued, the loop pops 5 of them and exits, leaving 795 for later callbacks. The gas used no longer grows with the queue, so the callback reaches _settleWithdrawals."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Same attack: the pool takes the investor's 100",
+      "text": "run() starts as before. The investor deposits 100 and then queues a withdrawal of the 100 shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "title": "The attacker queues 800 empty deposits",
+      "text": "floodDepositQueue pushes 800 requests that each try to pull 1 token the attacker never approved. Queueing them is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 133,
+      "title": "Fix: the callback works out where to stop",
+      "text": "Quex calls quexCallback with 1,000,000 gas. depositsStop is 800 - 5 = 795, so the loop will handle only the 5 newest requests."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 148,
+      "title": "An empty request fails and is popped",
+      "text": "safeTransferToPool reverts as before and the catch pops the request. After 5 pops the loop ends instead of walking all 800."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 170,
+      "title": "The withdrawal is paid, so the PoC's check fails",
+      "text": "_settleWithdrawals is reached with gas to spare. It burns the investor's 100 shares and transfers the 100 back. The callback returns success, so the PoC's own require(!ok) then reverts with callback must run out of gas and the run is rolled back; the patch test replays the same steps without that check and the investor keeps the 100.",
+      "occurrence": 7
+    }
+  ]
+}

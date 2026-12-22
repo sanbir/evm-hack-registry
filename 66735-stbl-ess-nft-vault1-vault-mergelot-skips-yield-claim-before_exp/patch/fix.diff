@@ -1,0 +1,23 @@
+--- a/test/66735-stbl-ess-nft-vault1-vault-mergelot-skips-yield-claim-before.sol
++++ b/test/66735-stbl-ess-nft-vault1-vault-mergelot-skips-yield-claim-before.sol
+@@ -144,10 +144,19 @@
+     }
+ 
+     function mergeLot(uint256 lotA, uint256 lotB) external returns (uint256 merged) {
+-        // @> VULN: merge burns both NFTs before any yield claim, stranding earned rewards
++        // FIX: claim the yield of both input lots before merge burns their NFTs
++        _claimYield(lotA);
++        _claimYield(lotB);
+         merged = splitMerge.merge(msg.sender, lotA, lotB);
+         lastMerged = merged;
+     }
++
++    function _claimYield(uint256 lot) internal {
++        YieldDistributor dist = splitMerge.issuer().dist();
++        uint256 amount = dist.earned(lot);
++        dist.claim(lot);
++        dist.reward().transfer(msg.sender, amount);
++    }
+ }
+ 
+ contract VaultFixed {

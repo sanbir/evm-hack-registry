@@ -1,0 +1,21 @@
+--- a/test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol
++++ b/test/62659-initial-mint-front-run-inflation-attack-mixbytes-none-nuts-f.sol
+@@ -44,6 +44,7 @@
+     SpaToken public immutable token;
+     uint256 public totalShares;
+     mapping(address => uint256) public sharesOf;
++    uint256 public constant NUMBER_OF_DEAD_SHARES = 1000; // FIX: minted to address(0) on the first mint
+ 
+     constructor(SpaToken _token) {
+         token = _token;
+@@ -53,7 +54,9 @@
+         token.transferFrom(msg.sender, address(this), amount);
+         uint256 supply = totalShares;
+         if (supply == 0) {
+-            shares = amount;
++            shares = amount - NUMBER_OF_DEAD_SHARES; // FIX: the first minter pays for the dead shares
++            sharesOf[address(0)] = NUMBER_OF_DEAD_SHARES; // FIX: owned by nobody, never redeemed
++            supply = NUMBER_OF_DEAD_SHARES; // FIX: totalShares starts at 1000, not at 0
+         } else {
+             uint256 bal = token.balanceOf(address(this));
+             // @> VULN: share count rounds down. minMintAmount is checked on tokens, not shares.

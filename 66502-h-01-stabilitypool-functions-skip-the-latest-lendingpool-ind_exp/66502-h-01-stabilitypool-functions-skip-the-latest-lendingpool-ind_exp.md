@@ -82,6 +82,53 @@ The depositor receives 3 crvUSD. The fair raw amount at the updated index is 2 c
 
 Call `lendingPool.updateState()` before `getNormalizedIncome()` in `deposit` and `withdraw`.
 
+## Fix
+
+**Update the lending pool's state before StabilityPool.deposit reads the index.** `deposit`
+calls `lendingPool.updateState()` before `getNormalizedIncome()`, so pending interest is in the
+index before the deposit is priced. One line changes. Storage layout and interface are unchanged.
+
+```diff
+     {
+-        // @> VULN: poolIndex is read without lendingPool.updateState(), so accrued interest is not in the price
++        lendingPool.updateState(); // FIX: accrue pending interest into the index before pricing the deposit
+         uint256 poolIndex = ILendingPool(lendingPool).getNormalizedIncome();
+         uint256 userIndex = uint256(IRToken(rToken).getUserIndex(msg.sender));
+```
+
+**Why it stops the exploit.** The overpayment needs `poolIndex` to equal the depositor's 1 RAY
+user index, so the zero-increase branch pays the scaled amount 1:1. With the fix, `updateState`
+first merges the 5 of pending interest. The index becomes 1.5 RAY and cash becomes 15. The
+increase is then 0.5 RAY, and the 3-scaled deposit pays the fair 2, leaving cash at 13. The
+Exploit's own check that it was paid at the stale index (`require(pool.lastIndex() == 1e27, "stale index")`)
+fails, so `run()` reverts with `stale index` and nothing is paid out.
+
+**Provenance.** This is Pashov Audit Group's recommendation: "Trigger `lendingPool.updateState`
+inside `deposit` and `withdraw` operations." The finding is marked Resolved, but the protocol's
+repository is private and the 2025-06-26 report is no longer on the `pashov/audits` master
+branch, so the change Regnum Aurum shipped could not be read. The PoC's `StabilityPool` models
+only `deposit`, so only `deposit` changes. A real fix applies the same line to `withdraw`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol](patch/src/test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol);
+[test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind_patch.sol](test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_index_overpays_depositor` (control, original code) | PASS: pays 3 against a fair 2, supplier cash 7, 5 of interest still pending |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale index`; the attacker gets 0, cash stays 10, the 3 scaled rTokens are not burned |
+| `test_patched_depositPaysFreshIndex` (functionality) | PASS: an honest 3-scaled deposit uses the 1.5 RAY index, pays 2, cash 13, pending interest 0 |
+| `test_patched_noInterestDepositUnchanged` (functionality) | PASS: with no pending interest the index stays 1 RAY and the deposit pays 3, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `updateState()` call that moves
+the index to 1.5 RAY before the deposit is priced.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,18 @@
+--- a/test/66734-stbl-redemption-coreiredeem-burns-the-wrong-split-slice-caus.sol
++++ b/test/66734-stbl-redemption-coreiredeem-burns-the-wrong-split-slice-caus.sol
+@@ -108,11 +108,11 @@
+ 
+     function iRedeem(uint256 amt) external {
+         (uint256 a, uint256 b) = yld.split(nftId, amt);
+-        nftId = a; // @> VULN: pool keeps the `_amt` slice and withdraws the remainder
++        nftId = b; // FIX: the pool keeps the remainder _B
+         usst.transferFrom(msg.sender, address(this), amt); // S4 collects only `_amt`
+-        usst.approve(address(issuer), amt);
+-        uint256 burned = yld.stableValueNet(b);
+-        issuer.withdraw(b);
++        uint256 burned = yld.stableValueNet(a); // FIX: value of the burned `_amt` slice _A
++        usst.approve(address(issuer), burned); // FIX: allowance matches the burn
++        issuer.withdraw(a); // FIX: burn _A, the `_amt` slice
+         lastBurned = burned;
+         overpaid = amt - burned; // S6
+     }

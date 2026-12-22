@@ -1,0 +1,35 @@
+--- a/test/62437-ufarm1-2-quex-callback-can-be-permanently-dosed-by-congestin.sol
++++ b/test/62437-ufarm1-2-quex-callback-can-be-permanently-dosed-by-congestin.sol
+@@ -62,7 +62,7 @@
+     uint256 public totalCost;
+     uint256 public highWaterMark;
+     uint256 public paidOut;
+-
++    uint256 public constant MAX_REQUESTS_PER_CALLBACK = 5; // FIX: per-callback cap on queue items
+     constructor(ValueToken _token) {
+         token = _token;
+     }
+@@ -128,10 +128,10 @@
+         uint256 amountToInvest;
+         bytes32 depositRequestHash;
+         QueueItem memory depositItem;
+-
++        // FIX: handle at most MAX_REQUESTS_PER_CALLBACK deposits; the rest wait for the next callback
+         uint256 requestsLength = depositQueue.length;
+-        // @> VULN: unbounded loop over the whole deposit queue inside the 1_000_000 gas callback
+-        while (requestsLength > 0) {
++        uint256 depositsStop = requestsLength > MAX_REQUESTS_PER_CALLBACK ? requestsLength - MAX_REQUESTS_PER_CALLBACK : 0;
++        while (requestsLength > depositsStop) {
+             depositItem = depositQueue[requestsLength - 1];
+             amountToInvest = depositItem.amount;
+             address investor = depositItem.investor;
+@@ -161,7 +161,8 @@
+ 
+     function _settleWithdrawals() internal {
+         uint256 requestsLength = withdrawQueue.length;
+-        while (requestsLength > 0) {
++        uint256 withdrawalsStop = requestsLength > MAX_REQUESTS_PER_CALLBACK ? requestsLength - MAX_REQUESTS_PER_CALLBACK : 0; // FIX: same cap for withdrawals
++        while (requestsLength > withdrawalsStop) {
+             QueueItem memory item = withdrawQueue[requestsLength - 1];
+             uint256 sharesToBurn = item.amount;
+             if (sharesOf[item.investor] >= sharesToBurn && sharesToBurn != 0) {

@@ -68,6 +68,55 @@ Depositors' principal is 0.005 asset smaller, and `unclaimedRewards` is overstat
 
 Store the minted shares in `totalDeposits`, which is what the finding recommends. Yield is then `shares * priceDifference / 1e18`.
 
+## Fix
+
+**Price the harvested yield on the vault's shares, not on the assets deposited.** One line of
+`VaultYield.harvest()` changes: the price difference is multiplied by `shares`, the vault's share
+balance, instead of `totalDeposits`. `totalDeposits` keeps recording assets. Storage layout and the
+interface do not change.
+
+```diff
+         uint256 priceDifference = currentSharePrice - lastSharePrice;
+-        // @> VULN: totalDeposits is assets deposited, not the shares that earn the price
+-        uint256 totalYield = (totalDeposits * priceDifference) / 1e18;
++        // FIX: price the yield on the shares held, not on the assets deposited
++        uint256 totalYield = (shares * priceDifference) / 1e18;
+         uint256 yieldToWithdraw = totalYield > assets ? assets : totalYield;
+```
+
+**Why it stops the exploit.** The share price still rises from 1.0 to 1.1, but the yield is now
+`0.95e18 * 0.1e18 / 1e18 = 0.095e18`. Harvest sends 0.095 to the lending pool and leaves 0.95 in the
+vault, exactly the principal at the old price. The PoC's own check `booked == 0.1 ether` fails with
+`books 0.1 yield`, so `run()` reverts: nothing is booked and the vault keeps its 1.045 assets.
+
+**Provenance.** The finding recommends storing shares in `vaultRewards.totalDeposits` and is marked
+Resolved. Regnum Aurum's repository is private, so the fix commit is not linked. Pashov's next review
+of the same contracts ([2025-08-12, commit d4f76fb](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md))
+quotes the shipped `_harvestYield`. It multiplies the price difference by a separate share counter,
+`vaultRewards.totalShares`, and keeps `totalDeposits` as the asset record. The patch applies that
+shape. In this model the vault's share balance is the `shares` variable, so no new state is needed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol](patch/src/test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol);
+[test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc_patch.sol](test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_harvest_books_principal` (control, original code) | PASS: books 0.1, fair 0.095, vault assets fall to 0.945 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `books 0.1 yield`; nothing booked, vault keeps 1.045, lending pool gets 0 |
+| `test_patched_harvestBooksShareYield` (functionality) | PASS: harvest books 0.095, sends 0.095 to the pool, leaves 0.95; a second harvest books nothing |
+| `test_patched_firstHarvestInitialisesPrice` (functionality) | PASS: the first harvest records the price and moves no funds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on line 79, where the yield is now
+0.95 shares times 0.1.
+
 ## How to reproduce
 
 ```bash

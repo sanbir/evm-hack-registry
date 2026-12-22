@@ -1,0 +1,13 @@
+--- a/test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol
++++ b/test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol
+@@ -42,8 +42,8 @@
+             uint256 duration = epochEnd - currentTimestamp;
+             uint256 decayAmount = (effectiveTotalLocked * duration) / MAX_TIME;
+             decayedBias -= int128(int256(decayAmount));
+-            // @> VULN: duration 0 still subtracts the expired-lock bucket a second time
+-            effectiveTotalLocked = _decrease(user, effectiveTotalLocked, epochEnd);
++            // FIX: duration 0 means this boundary was already processed; do not subtract its bucket again
++            if (duration > 0) effectiveTotalLocked = _decrease(user, effectiveTotalLocked, epochEnd);
+             currentTimestamp = epochEnd;
+             epochEnd += WEEK;
+         }

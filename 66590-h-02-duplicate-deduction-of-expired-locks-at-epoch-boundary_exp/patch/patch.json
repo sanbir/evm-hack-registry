@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the expired-lock subtraction when no time has elapsed to the boundary",
+  "summary": "`decayBias` now calls `_decrease` only when `duration > 0`. A walk that starts on a boundary an earlier checkpoint already processed no longer subtracts that boundary's `userTotalLockedAtEpochEnd` bucket a second time, so the active 100 stays in the base and the vote decays from 158 to 133.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md",
+    "note": "Pashov Audit Group H-02 recommends zeroing the mapping in _checkpointExpiredLocksCumulative, or skipping the epoch-bucket subtraction when duration is 0. The finding is marked Resolved and the report names a fixes-review commit (1da61a2) in RegnumAurumAcquisitionCorp/contracts, but that repository is not public, so the shipped change could not be read. The reduced PoC has no checkpoint function (the residual bucket is set directly), so the patch applies the second option in decayBias. It replaces the VULN comment line and the call line in place: line numbers, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol",
+      "patched": "patch/src/test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary.sol"
+    }
+  ],
+  "test": "test/66590-h-02-duplicate-deduction-of-expired-locks-at-epoch-boundary_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "active lock base was deducted twice down to 0",
+    "label": "Reverts with active lock base was deducted twice down to 0: the base stays 100 and the vote decays to 133, below the 140 counterparty"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 46,
+    "occurrence": 1,
+    "title": "Fix: a zero-duration boundary is not subtracted again",
+    "text": "The walk starts on week 1, which the previous checkpoint already processed, so duration is 0. The patched loop skips _decrease here and effectiveTotalLocked stays 100 instead of dropping to 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same run: decay walks from week 1 to week 2",
+      "text": "run() starts as before. Bias entering the walk is 158, the locked base is 100, and the week-1 bucket still holds 100."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "occurrence": 1,
+      "title": "Fix: duration is 0, the bucket is not subtracted",
+      "text": "No time has elapsed to week 1, so the 100 already deducted at that boundary is not deducted again. The base stays 100."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "occurrence": 2,
+      "title": "Week 2 is processed normally",
+      "text": "Over the week the active 100 decays the bias by 100 * 7 / 28 = 25, to 133. Nothing expires at week 2, so the base stays 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "occurrence": 1,
+      "title": "The reference walk runs next",
+      "text": "run() calls fairDecay over the same week. It returns 133 and base 100, the same as the patched decayBias."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "occurrence": 12,
+      "title": "The zeroed base never appears",
+      "text": "The next check in run() requires the base to be 0. It is 100, so the require reverts with active lock base was deducted twice down to 0 and the run is rolled back. The vote is 133 and loses to the 140 counterparty. (via-IR attributes this require to the fairDecay line.)"
+    }
+  ]
+}

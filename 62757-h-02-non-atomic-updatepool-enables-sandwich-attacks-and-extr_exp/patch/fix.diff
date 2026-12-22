@@ -1,0 +1,25 @@
+--- a/test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol
++++ b/test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol
+@@ -67,10 +67,10 @@
+         liquid += assets;
+     }
+ 
+-    function updatePool(uint256 newPoolSize, uint256 newDailyLinearYieldRatePpm) external onlyRole {
++    function updatePool(uint256 currentPoolSize, uint256 newPoolSize, uint256 newDailyLinearYieldRatePpm) external onlyRole {
++        require(currentPoolSize == poolSize, "InvalidCurrentPoolSize"); // FIX: a redeem or deposit since the manager read poolSize makes the update revert
+         require(newDailyLinearYieldRatePpm <= 1e6, "yield");
+-        poolSize = newPoolSize; // @> VULN: poolSize is replaced without checking the post-redeem liquid balance
+-        // FIX: require(newPoolSize == liquid) or accept updates only while deposits and redeems are paused
++        poolSize = newPoolSize;
+         dailyLinearYieldRatePpm = newDailyLinearYieldRatePpm;
+         lastPoolUpdateTimestamp = block.timestamp;
+     }
+@@ -98,7 +98,7 @@
+     }
+ 
+     function push() external {
+-        ilp.updatePool(180 ether, 100000); // S4 manager restores the stale size
++        ilp.updatePool(180 ether, 180 ether, 100000); // S4 manager's update, prepared when the pool was 180
+     }
+ }
+ 

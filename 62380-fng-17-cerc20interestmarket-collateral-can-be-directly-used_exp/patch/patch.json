@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require Comptroller.isRedeemAllowed before interest is paid from cToken collateral",
+  "summary": "`payInterestInternal` now calls `comptroller.isRedeemAllowed(address(this), payer, interestTokens)` and requires 0 before it reduces `accountTokens[payer]`. Spending cTokens on interest gets the same health check as redeeming them, so 10 ether of collateral that backs an 8.5 DAI borrow can no longer be removed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2023-11-06-Fungify.md",
+    "note": "Hexens (FNG-17) recommends that payInterestInternal require Comptroller.isRedeemAllowed for the payer and the payment amount, as redeem does. The report marks the issue Fixed but links no fix commit, and Fungify's contracts are not public, so the patch implements the recommendation. The check is passed interestTokens (the cToken amount being removed), which is what redeem checks; at this PoC's 1e18 exchange rate it equals the interest amount."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol",
+      "patched": "patch/src/test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol"
+    }
+  ],
+  "test": "test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeem not allowed",
+    "label": "Reverts with redeem not allowed: the 10 ether of collateral stays, badDebt stays 0 and the 8.5 DAI borrow is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 107,
+    "title": "Fix: the interest payment must pass the redeem health check",
+    "text": "Before accountTokens[payer] is reduced, isRedeemAllowed checks the payer's position. Removing all 10 ether of cTokens leaves 0 collateral against an 8.5 DAI borrow, so it returns 2 and the require reverts with redeem not allowed. The revert unwinds the whole run, including the borrow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same attack: borrow 8.5 DAI against 10 ether of cTokens",
+      "text": "run() starts as before. The borrow is at the 85 percent limit and is allowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Pay 10 ether of interest from the collateral",
+      "text": "repayBorrowBehalf asks the market to take 10 ether of cTokens from the borrower's own collateral balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "Comptroller allows the interest payment (unchanged)",
+      "text": "payInterestAllowed returns 0. That check is not a collateral-health check."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "Payer holds 10 ether of cTokens (unchanged)",
+      "text": "The raw balance check passes: the payer holds exactly the 10 ether owed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 107,
+      "title": "Fix: the redeem check rejects the payment",
+      "text": "isRedeemAllowed sees 0 collateral left against 8.5 DAI borrowed and returns 2. The require reverts with redeem not allowed, so accountTokens[payer] stays 10 ether and badDebt stays 0."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim the pool NFT's pending yield before splitting it on withdraw",
+  "summary": "`iWithdraw` now calls `iClaimYield()` first, so the yield pending on the pool NFT is pulled into `rewardIndex` while that NFT is still alive, and only then credits the LP and splits. `split` can burn the old id with nothing left pending on it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-06-17-cyfrin-stbl-ess-v2.0.md",
+    "note": "STBL fixed this in commit cd80dd4 of USD-Pi-Protocol/stbl-contracts-evm-redemptions (not publicly reachable); Cyfrin verified that iWithdraw and iRedeem now call iClaimYield at the top of the function, before spliter.split. This matches Cyfrin's recommended mitigation. The PoC models only iWithdraw, so the patch adds the call there; the VULN comment line is replaced so the remaining lines keep their numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol",
+      "patched": "patch/src/test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol"
+    }
+  ],
+  "test": "test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stranded",
+    "label": "Reverts with \"stranded\": nothing is left on the burned NFT, the LP's harvest pays the full 500 YLD and the distributor keeps none"
+  },
+  "fix": {
+    "contract": "0x1fa8f97875d78b4eea3196d1c51e937199d095bc",
+    "line": 130,
+    "title": "Fix: withdraw claims the pool's yield before the split",
+    "text": "iWithdraw now starts with iClaimYield(). The distributor pays the 500 YLD pending on NFT 1 to the pool and rewardIndex rises by 0.05 per share, so the LP's _updateRewards on the next line credits all 500 before spliter.split burns the old id."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Same attack: 500 YLD accrues on the pool NFT",
+      "text": "run() starts as before. The LP holds 10,000 shares under NFT id 1 and the distributor mints 500 YLD of pending yield for that id."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "The LP withdraws 1,000 shares",
+      "text": "The same permissionless withdraw call as in the vulnerable run."
+    },
+    {
+      "contract": "0x1fa8f97875d78b4eea3196d1c51e937199d095bc",
+      "line": 130,
+      "title": "Fix: iClaimYield runs first",
+      "text": "Before any reward update or split, the pool claims the yield of its current NFT."
+    },
+    {
+      "contract": "0xe46d2a3348d7bde0d7c08fa7fc6c139ca49715d3",
+      "line": 53,
+      "title": "The 500 YLD leaves the distributor while NFT 1 is alive",
+      "text": "claim(1) succeeds and transfers the 500 YLD to the pool. rewardIndex is raised, and _updateRewards credits the LP with 500."
+    },
+    {
+      "contract": "0x1fa8f97875d78b4eea3196d1c51e937199d095bc",
+      "line": 132,
+      "title": "split still burns the old NFT, but nothing is pending on it",
+      "text": "disableYield snapshots 0 into earned[1]. Nothing is orphaned."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "The LP harvests the full 500 YLD",
+      "text": "harvest pays the 500 YLD credited before the split."
+    },
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "The exploit's own check fails",
+      "text": "require(stranded == YIELD) finds 0 stranded on the burned id and reverts with \"stranded\". The whole run is rolled back."
+    }
+  ]
+}

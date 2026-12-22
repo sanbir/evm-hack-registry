@@ -1,0 +1,11 @@
+--- a/test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol
++++ b/test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol
+@@ -84,7 +84,7 @@
+ 
+     function markBeetleSafe(uint256 _tokenId) public virtual {
+         if (isStaked[_tokenId] != msg.sender) revert InvalidTokenOwner();
+-        // @> VULN: no timing check, so the loser can shield this NFT after the battle
++        if (battleOf[_tokenId] != 0) revert("battle already recorded"); // FIX: no shield once the beetle is in a battle
+         safeBeetle[msg.sender] = _tokenId;
+ 
+         emit SafeBeetleUpdated(msg.sender, _tokenId);

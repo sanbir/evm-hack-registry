@@ -93,6 +93,96 @@ veRAAC receives 100,000 crvUSD that the report assigns to the RAAC corp revenue 
 
 Restrict `claimCollectorRewards` and `claimNFTUnderlying` to the fee operator. Do not let the caller select a fee type that changes the beneficiary of funds already collected for a different purpose.
 
+## Fix
+
+**Restrict the fee claims to the fee manager and bind each target's fee type.**
+`claimCollectorRewards` and `claimNFTUnderlying` now require the fee manager, and
+`_pullAndSplit` rejects a claim whose `feeType` differs from the fee type the fee manager bound
+to that target with the new `setTargetFeeType`. The two new state variables are appended after
+the last one, the existing layout is unchanged, and the external functions keep their
+signatures. This is the behaviour RAAC shipped: in its later core contracts both claim functions
+need `FEE_MANAGER_ROLE` and revert with `TargetFeeTypeMismatch` unless the fee type matches the
+target's
+([FeeCollector.test.js](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/97587ed3688ff62ab67e292719bbd4a33140b264/test/unit/core/collectors/FeeCollector.test.js)).
+
+```diff
+     uint256 private locked;
++    address public feeManager;
++    mapping(address => bytes32) public targetFeeType;
+ 
++    modifier onlyFeeManager() {
++        require(msg.sender == feeManager, "fee manager");
++        _;
++    }
++
+     constructor(CrvUsd _token, address _corp, address _ve) {
+         token = _token;
+         corp = _corp;
+         veRaac = _ve;
++        feeManager = msg.sender;
+     }
+ 
++    function setTargetFeeType(address target, bytes32 feeType) external onlyFeeManager {
++        targetFeeType[target] = feeType;
++    }
++
+     function claimCollectorRewards(address _token, address target, bytes32 feeType)
+         external
++        onlyFeeManager
+         nonReentrant
+ 
+     function claimNFTUnderlying(address _token, address target, uint256 amount, bytes32 feeType)
+         external
++        onlyFeeManager
+         nonReentrant
+ 
+     function _pullAndSplit(address _token, address target, uint256 amount, bytes32 feeType) internal returns (bool) {
+         require(whitelisted[target], "target");
++        require(feeType == targetFeeType[target], "fee type");
+         require(CrvUsd(_token).transferFrom(target, address(this), amount), "pull");
+-        // @> VULN: no onlyOwner. The caller-supplied feeType chooses who receives the fees.
+         if (feeType == ROYALTY_FEE) {
+```
+
+**Why it stops the exploit.** The attack works by passing `ROYALTY_FEE` for fees that belong to
+the corp. With the fix the split is no longer the caller's choice: the claim must use the fee
+type the fee manager bound to the NFT fee source, and that source was never bound to
+`ROYALTY_FEE`. The claim reverts with `fee type` before anything is pulled, so veRAAC receives 0
+and the source keeps all 100,000 crvUSD. Any caller other than the fee manager is rejected
+earlier, with `fee manager`.
+
+**Provenance.** Pashov marks H-08 resolved; the fixes-review repository is private and the
+FeeCollector source is not in RAAC's public bounty repository, but its tests, docs
+(`docs/core/collectors/FeeCollector.md`) and `IFeeCollector` show both checks. The patch
+reimplements them in this model: a `feeManager` set to the deployer stands in for
+`FEE_MANAGER_ROLE`. Here the `Exploit` contract deploys the collector, so it holds that role and
+the replay is stopped by the fee-type binding; the role check is exercised by
+`test_patched_strangerCannotClaim`. The recommendation's other half, an owner-only collector that
+always pays the corp (the `FeeCollectorFixed` control), would block a stranger but not this
+deployer-run attack.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol](patch/src/test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse.sol);
+[test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse_patch.sol](test/66509-h-08-access-control-missing-on-fee-functions-enables-misuse_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66509-h-08-access-control-missing-on-fee-functions-enables-misuse_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_royalty_fee_takes_corp_crvusd` (control, original code) | PASS: veRAAC 100,000 crvUSD, corp 0, source 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fee type`; veRAAC 0, corp 0, source keeps 100,000 crvUSD |
+| `test_patched_strangerCannotClaim` (access control) | PASS: a stranger's claims (either fee type) and `setTargetFeeType` revert with `fee manager`; source untouched |
+| `test_patched_feeManagerClaimPaysCorp` (functionality) | PASS: source bound to `CORP_REVENUE`; a `ROYALTY_FEE` claim reverts, the `CORP_REVENUE` claim pays the corp 100,000 |
+| `test_patched_royaltyTargetPaysVe` (functionality) | PASS: a target bound to `ROYALTY_FEE` still pays veRAAC 100,000 via `claimCollectorRewards` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed collector. "Go to the fix" stops on the fee-type check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

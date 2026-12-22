@@ -99,6 +99,67 @@ function redeemExpiredPT(..., uint256 netPtIn, uint256 minTokenOut) external ret
 }
 ```
 
+## Fix
+
+**Pass the redeemer's minTokenOut floor to sy.redeem instead of 0.** `redeemExpiredPT` takes a
+`minTokenOut` argument and passes it to `sy.redeem`, so the caller can set a floor quoted before
+the transaction. Nothing else in `PendlePTLib` changes; the PoC's `redeemExpiredPTFixed` control
+is left as it was.
+
+```diff
+ contract PendlePTLib {
+-    function redeemExpiredPT(MiniToken pt, YT yt, SY sy, address tokenOutSy, uint256 netPtIn)
++    function redeemExpiredPT(MiniToken pt, YT yt, SY sy, address tokenOutSy, uint256 netPtIn, uint256 minTokenOut)
+         external
+         returns (uint256 netTokenOut)
+     {
+         // PT Tokens are known to be ERC20 compliant
+         pt.transfer(address(yt), netPtIn);
+         uint256 netSyOut = yt.redeemPY(address(sy));
+-        // @> no slippage protection: minTokenOut = 0
+-        netTokenOut = sy.redeem(address(this), netSyOut, tokenOutSy, 0, true);
++        // FIX: the caller's slippage floor is passed through to sy.redeem (was hardcoded to 0)
++        netTokenOut = sy.redeem(address(this), netSyOut, tokenOutSy, minTokenOut, true);
+     }
+```
+
+**Why it stops the exploit.** The sandwich works only because the victim's SY→sUSDe swap
+accepts any output. With a floor quoted before the front-run (99% of the fair 990.10 sUSDe, so
+980.20), the skewed swap would return 248.76 sUSDe, `SY.redeem` reverts with
+`SY: insufficient out`, and the victim keeps the 1000 PT. The PoC's `Exploit` still sends the
+old floor-less five-argument call, which the patched library no longer has, so `run()` reverts
+with empty data: no redemption at the skewed rate, no back-run profit, no loss recorded. With a
+fair pool the same 99% floor passes and the redeemer gets the full 990.10 sUSDe.
+
+**Provenance.** The fix is the finding's recommended mitigation
+([Sherlock issue #874](https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/874)).
+Notional did not ship it: the issue is labelled Sponsor Disputed and Won't Fix, with the answer
+that redemptions will always go to the SY's matching token (no trade, so a zero floor is safe),
+and `notional-exponent` master still calls `sy.redeem(..., 0, true)`. This PoC's SY converts
+through a DEX swap, so the code fix applies here. Because the patched function takes six
+arguments, the patched `Exploit` reaches the old selector through a one-function interface
+(`IPendlePTLibV1`) and sends the same calldata as before.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol](patch/src/test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol);
+[test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca_patch.sol](test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca_patch.sol)
+runs the same `Exploit` and the sandwich against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sandwich_userLoses` (control, original code) | PASS: fair 990.10 sUSDe, sandwiched 248.76 sUSDe, user loss 741.34 sUSDe, attacker profit 750.62 SY |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; no redemption, no profit, no loss marker |
+| `test_patched_sandwichedRedemptionRevertsAtFloor` (sandwich with a 980.20 floor) | PASS: reverts with `SY: insufficient out`; the 1000 PT stay unredeemed |
+| `test_patched_fairRedemptionWithFloorSucceeds` (functionality) | PASS: fair pool, same floor, redeemer receives 990.10 sUSDe |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed library. "Go to the fix" stops on the victim's floor-less
+redemption call, which now reverts.
+
 ## References
 
 - Sherlock 2025-06-notional-exponent, issue #874: https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/874

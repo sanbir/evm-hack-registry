@@ -1,0 +1,24 @@
+--- a/test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol
++++ b/test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol
+@@ -93,9 +93,9 @@
+     }
+ 
+     function _getPTRate() internal view returns (int256) {
+-        uint256 ptRate = useSyOracleRate
+-            ? PENDLE_ORACLE.getPtToSyRate(pendleMarket, twapDuration) // @> SY-per-PT used as if YieldToken-per-PT
+-            : PENDLE_ORACLE.getPtToAssetRate(pendleMarket, twapDuration);
++        // FIX: no feed prices SY and 1 SY can redeem for less than 1 Yield Token, so never use
++        // getPtToSyRate here: always take the asset-per-PT rate, the unit baseToUSD prices.
++        uint256 ptRate = PENDLE_ORACLE.getPtToAssetRate(pendleMarket, twapDuration);
+         return int256(ptRate);
+     }
+ 
+@@ -103,7 +103,7 @@
+         (, int256 baseToUSD,,,) = baseToUSDOracle.latestRoundData();
+         require(baseToUSD > 0, "Chainlink Rate Error");
+         int256 ptRate = _getPTRate();
+-        // @> answer treats SY-per-PT as YieldToken-per-PT → inflated when 1 SY < 1 YieldToken
++        // ptRate is asset per PT, the same unit baseToUSD prices, so the product is USD per PT
+         answer = (ptRate * baseToUSD) / baseToUSDDecimals;
+     }
+ 

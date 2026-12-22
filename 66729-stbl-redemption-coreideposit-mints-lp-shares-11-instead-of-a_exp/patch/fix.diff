@@ -1,0 +1,16 @@
+--- a/test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol
++++ b/test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol
+@@ -115,10 +115,10 @@
+             userData[msg.sender].stableValueNet += meta.stableValueNet;
+             totalSupply += meta.stableValueNet;
+         } else {
++            uint256 shares = (meta.stableValueNet * totalSupply) / yld.getNFTData(NFTID).stableValueNet; // FIX: mint at the pool rate
+             NFTID = yld.merge(NFTID, id);
+-            // @> VULN: shares are minted 1:1 with stableValueNet, ignoring pool value / totalSupply
+-            userData[msg.sender].stableValueNet += meta.stableValueNet;
+-            totalSupply += meta.stableValueNet;
++            userData[msg.sender].stableValueNet += shares;
++            totalSupply += shares;
+         }
+     }
+ 

@@ -1,0 +1,24 @@
+--- a/test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol
++++ b/test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol
+@@ -104,16 +104,19 @@
+     }
+ 
+     /// @notice Deposit `assets` USH and mint sUSH to `receiver`.
+-    /// @dev BUG: no `require(shares > 0)` — a zero-share deposit still pulls the
+-    ///      assets in, locking the depositor's funds. Shares are priced on the
++    /// @dev FIX: a deposit that prices to zero shares reverts before the assets
++    ///      are pulled in, so no funds are locked. Shares are priced on the
+     ///      PRE-transfer balance (OZ previewDeposit semantics), so an attacker's
+     ///      prior direct transfer floors the first depositor's shares to 0.
+     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
+         shares = _convertToShares(assets);
++        if (shares == 0) revert ZeroShares(); // FIX: reject zero-share deposits.
+         ush.transferFrom(msg.sender, address(this), assets);
+         totalSupply += shares;
+         balanceOf[receiver] += shares;
+     }
++
++    error ZeroShares();
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

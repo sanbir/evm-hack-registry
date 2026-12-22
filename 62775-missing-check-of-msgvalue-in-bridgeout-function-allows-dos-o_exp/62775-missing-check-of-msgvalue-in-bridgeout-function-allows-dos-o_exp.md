@@ -76,6 +76,53 @@ Bob deposited 10 ETH and received 0. The attacker, who deposited 0, received tha
 
 Require msg.value == _originalAmount before enqueueing, including any bridge fee. The control uses that check.
 
+## Fix
+
+**Require msg.value to equal the amount bridgeOut queues.** `bridgeOut` gains one line,
+`require(msg.value == originalAmount, "value")`, in place of the VULN comment. That is the only
+change: the storage layout, the interface and `releaseNext` are as before.
+
+```diff
+     function bridgeOut(uint256 originalAmount) external payable {
+-        // @> VULN: originalAmount is queued with no check against msg.value
++        require(msg.value == originalAmount, "value"); // FIX: the queued amount must be paid in msg.value
+         queue.push(Deposit({user: msg.sender, amount: originalAmount}));
+     }
+```
+
+**Why it stops the exploit.** The attack depends on queueing 10 ETH of debt with `msg.value` 0, so
+that `releaseNext` later pays it from Bob's deposit. With the fix that first
+`bridgeOut{value: 0}(10 ether)` reverts with `value` and the whole run is rolled back: nothing is
+queued, the bridge holds 0 and the attacker receives 0. After that, Bob's own 10 ETH deposit is
+queue index 0 and `releaseNext` pays his 10 ETH back to him.
+
+**Provenance.** Quantstamp's recommendation for this finding (CAMP-1): check the native deposit
+against `msg.value`, including the bridging fee covered by CAMP-2. The report marks the finding
+fixed by the client in `95fad25a5770015dba8595595249a9fe8257b35e`, but Camp's repository is not
+public, so that commit could not be read and the patch follows the recommendation. The model
+charges no fee, so the check is `msg.value == originalAmount`, the same check the PoC's control
+contract `BridgeFixed` uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol](patch/src/test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol);
+[test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o_patch.sol](test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_value_deposit_takes_next_deposit` (control, original code) | PASS: attacker holds 10 ETH, bridge 0, Bob 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `value`; attacker 0, bridge 0; Bob then deposits 10 ETH and is paid 10 ETH |
+| `test_patched_paidDepositsQueueAndRelease` (functionality) | PASS: paid deposits of 3 and 7 ETH are queued and released in order; over- and under-paid calls revert with `value` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bridge. "Go to the fix" stops on the `require` in `bridgeOut` that
+rejects the 0-value call for 10 ETH.
+
 ## How to reproduce
 
 ```bash

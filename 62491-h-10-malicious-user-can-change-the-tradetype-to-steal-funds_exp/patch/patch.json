@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hardcode the redemption trade type to EXACT_IN_SINGLE",
+  "summary": "The redemption Trade is built with `TradeType.EXACT_IN_SINGLE` instead of the caller's `t.tradeType`, so `amount` (the exit balance) is always the amount sold. A redeemer can no longer turn it into an exact output amount of the asset paid for out of the vault's other reserves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/18",
+    "note": "Notional's PR #18 ('fix: use hardcoded trade types', the fix Sherlock lists for issue #715) replaces `tradeType: t.tradeType` with `tradeType: TradeType.EXACT_IN_SINGLE` in `_executeRedemptionTrades`, as the finding recommended. The same PR also hardcodes it in `AbstractWithdrawRequestManager._preStakingTrade` and restricts deposit trades to EXACT_IN_SINGLE or STAKE_TOKEN; this PoC models only the redemption path, so only that one-line change applies."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol",
+      "patched": "patch/src/test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol"
+    }
+  ],
+  "test": "test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "10000000000000000000",
+    "label": "The redemption completes at the fair price: the attacker gets the 10 asset an honest EXACT_IN sale of 1,000 DAI gives (not 1,000), and the vault keeps 99,000 of its 100,000 DAI"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 145,
+    "occurrence": 2,
+    "title": "Fix: the trade type is no longer the caller's",
+    "text": "The Trade is built with TradeType.EXACT_IN_SINGLE whatever the redeemer put in t.tradeType. The attacker's EXACT_OUT_SINGLE is ignored, so amount = 1,000 is the DAI to sell, not the asset to buy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "Same attack: redeem with tradeType = EXACT_OUT_SINGLE",
+      "text": "run() deploys the same vault, DEX and tokens and calls executeRedemption with the same malicious redemptionTrades: tradeType EXACT_OUT_SINGLE for a 1,000 DAI exit balance."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 135,
+      "occurrence": 6,
+      "title": "Redemption trades each non-asset exit balance into the asset",
+      "text": "The loop reaches the 1,000 DAI exit balance, which has to be sold for the primary asset."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 145,
+      "occurrence": 2,
+      "title": "Fix: the trade type is hardcoded",
+      "text": "tradeType is TradeType.EXACT_IN_SINGLE regardless of t.tradeType, so the 1,000 exit balance stays the sell amount."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 153,
+      "occurrence": 6,
+      "title": "The DEX sells exactly 1,000 DAI for 10 asset",
+      "text": "With EXACT_IN the DEX pulls only the 1,000 DAI exit balance and returns 1,000 / 100 = 10 asset. The vault's other 99,000 DAI is not touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The attacker gets only the fair 10 asset",
+      "text": "The redeemer forwards what it received: 10 asset, the fair EXACT_IN amount, instead of the 1,000 the flip took on the vulnerable vault."
+    }
+  ]
+}

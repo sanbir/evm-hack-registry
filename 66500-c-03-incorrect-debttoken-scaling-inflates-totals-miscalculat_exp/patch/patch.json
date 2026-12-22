@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store each borrow as scaled principal so the index is applied once",
+  "summary": "`borrow()` now adds `amount * 1 ether / index` to the stored total instead of the raw `amount`. `totalSupply()` multiplies that scaled principal by the index once, so a borrow of 100 at index 2 counts as 100 of debt, not 200, and the total reads 300 instead of 400.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.md",
+    "note": "Pashov's recommendation for C-03 (Regnum Aurum review, 2025-06-26): divide each borrow by the current usage index before adding it to the total, and apply the index only in totalSupply(). The finding is marked Resolved, but the 2025-06-26 report is no longer in pashov/audits and no fix commit is public, so the patch follows the recommendation. The recommendation also scales repayments in burn(); this PoC's DebtToken has no repay path, so only borrow() changes. The stored variable keeps its name `raw` so the storage layout and interface stay the same; it now holds scaled principal."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol",
+      "patched": "patch/src/test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol"
+    }
+  ],
+  "test": "test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reports 400",
+    "label": "Reverts with \"reports 400\": totalSupply reads 300, the scaled debt, so no over-debt is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 25,
+    "occurrence": 5,
+    "title": "Fix: the second borrow is stored as 50 of principal",
+    "text": "The index is 2 when the second 100 is borrowed, so borrow() adds 100 / 2 = 50 to the stored total instead of 100. The stored total is 150 of principal, and totalSupply() later reports 150 * 2 = 300."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "occurrence": 1,
+      "title": "First borrow at index 1 is stored as 100",
+      "text": "The same attack starts. At index 1 the scaled amount equals the borrowed amount, so 100 is stored."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "The index is now 2",
+      "text": "The 100 of principal now reads as 200 of debt."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "occurrence": 5,
+      "title": "Fix: the second 100 is divided by the index",
+      "text": "borrow() adds 100 / 2 = 50, not 100. The stored principal is 150."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 32,
+      "title": "totalSupply applies the index once: 300",
+      "text": "150 of principal times index 2 is 300: the 200 the first loan has grown to plus the new 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The Exploit's check for 400 fails",
+      "text": "run() requires a reported debt of 400. It gets 300 and reverts with \"reports 400\", so no over-debt is minted to the probe."
+    }
+  ]
+}

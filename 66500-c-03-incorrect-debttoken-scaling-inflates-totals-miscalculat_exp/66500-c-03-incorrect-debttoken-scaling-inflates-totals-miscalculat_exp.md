@@ -50,6 +50,59 @@ function totalSupply() public returns (uint256 supply) {
 
 Utilization and the rates that read total debt see 400 where the scaled debt is 300. The second borrow of 100 is counted as 200 the moment it is opened.
 
+## Fix
+
+**Store each borrow as scaled principal so the index is applied once.** `borrow()` divides the
+borrowed amount by the current `index` before adding it to the stored total, and `totalSupply()`
+keeps multiplying that total by the index once. The stored variable keeps its name `raw` and its
+slot; the storage layout and the interface are unchanged.
+
+```diff
+     function borrow(uint256 amount) external {
+-        raw += amount;
++        raw += amount * 1 ether / index; // FIX: store scaled principal (amount / index), not the raw amount
+         lastRaw = raw;
+         borrows += 1;
+     }
+ 
+     function totalSupply() public returns (uint256 supply) {
+         uint256 idx = index;
+-        supply = raw * idx / 1 ether; // @> VULN: the new 100 is multiplied by the index that already scaled the old debt
++        supply = raw * idx / 1 ether; // the index is applied once, to scaled principal
+         lastSupply = supply;
+     }
+```
+
+**Why it stops the exploit.** The second borrow of 100 happens at index 2, so it is stored as
+50 of principal instead of 100. The stored total is 150, and `totalSupply()` reports
+`150 * 2 = 300`: the 200 the first loan has grown to plus the new 100. The Exploit's
+`require(reported == 400 ether, "reports 400")` fails, the whole run reverts, and no over-debt
+is minted to the probe.
+
+**Provenance.** This is the auditor's recommendation for C-03: divide each borrow by the usage
+index and apply the index only in `totalSupply()`. The finding is marked Resolved, but no
+fix commit is public, so the patch follows the recommendation. The recommendation also scales
+repayments in `burn()`; this model's `DebtToken` has no repay path, so only `borrow()` changes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol](patch/src/test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol);
+[test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat_patch.sol](test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_borrow_is_doubled` (control, original code) | PASS: `totalSupply` reports 400, 100 of over-debt minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reports 400`; the same borrows report 300 with 150 of scaled principal |
+| `test_patched_debtGrowsWithIndexAndMatchesScaledReference` (functionality) | PASS: debt grows with the index (100 to 200); after borrows at index 1, 2 and 3 it reads 480, equal to `DebtTokenFixed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DebtToken`. "Go to the fix" stops on the second borrow, which
+now adds 50 of principal instead of 100.
+
 ## How to reproduce
 
 ```bash

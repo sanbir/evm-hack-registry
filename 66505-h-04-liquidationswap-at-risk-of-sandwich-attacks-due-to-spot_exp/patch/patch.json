@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the liquidation's slippage floor from a pre-transaction price, not from get_dy",
+  "summary": "`_swap` now values the clip at the pool's `price_oracle()` (the spot as of the start of the block) instead of `get_dy` on the live reserves, and applies `slippageProtectionBps` to that. A front-run in the same transaction moves `get_dy` but not the floor, so the sandwiched swap fails the pool's `slippage` check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/main/contracts/core/pools/StabilityPool/LiquidationSwap.sol",
+    "note": "Pashov marked H-04 Resolved and recommended a weighted-average price instead of the spot. RAAC's later LiquidationSwap (the published RAAC core contracts; Pashov's 2025-08-12 review L-01 also notes that minDy is now derived from pricePerShare()) computes expectedDy = pricePerShare() * amount / crvUSD-USD price and no longer calls get_dy. The synthetic PoC has no vault or crvUSD oracle and its deployment cannot be given one without changing the Exploit, so the patch keeps the shipped shape (a linear valuation from a price the swap cannot move) and takes the price from a Curve-style price_oracle() added to the PoC's pool: the spot as it stood when the block began. Like the shipped fix, the floor ignores price impact, so a clip that is large against the pool needs a wider slippageProtectionBps."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol",
+      "patched": "patch/src/test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol"
+    }
+  ],
+  "test": "test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slippage",
+    "label": "Reverts with slippage: the sandwiched swap would return 250 crvUSD against a 742.5 floor; the 1000 index stay unsold and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 125,
+    "title": "Fix: the floor comes from the pre-transaction price",
+    "text": "expectedDy is now price_oracle() times the amount. The oracle is the pool's spot as of the start of the block, 0.75 crvUSD per index, so the attacker's front-run in this transaction does not move it: expectedDy is 750 crvUSD for the 1000 index, where the vulnerable code read the already-moved get_dy of 250."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Same front-run: sell 1000 index",
+      "text": "run() starts as before. The pool holds 2000 index / 1500 crvUSD; the attacker sells 1000 index and takes 500 crvUSD, so the live quote for the liquidation's 1000 index drops from 500 to 250."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The liquidation sells the seized index",
+      "text": "LiquidationSwap holds 1000 index from the stability pool and swaps them for crvUSD with 1% slippage protection, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 125,
+      "title": "Fix: value the clip at the pre-transaction price",
+      "text": "price_oracle() still returns 0.75 crvUSD per index: trades in the current block do not move it. expectedDy is 750 crvUSD."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 127,
+      "title": "The 1% haircut now protects something",
+      "text": "minDy is 99% of 750, so 742.5 crvUSD. In the vulnerable run the same haircut was taken from the moved quote and gave 247.5."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 129,
+      "title": "The sandwiched swap reverts",
+      "text": "The pool computes a real output of 250 crvUSD, below the 742.5 floor, and reverts with slippage. The revert unwinds the liquidation and the attacker's front-run: the stability pool keeps its 1000 index and the attacker ends with the 1000 index it started with."
+    }
+  ]
+}

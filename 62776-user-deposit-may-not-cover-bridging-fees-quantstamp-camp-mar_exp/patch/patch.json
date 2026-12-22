@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require each bridgeOut deposit to include the bridge fee",
+  "summary": "bridgeOut now requires `msg.value` to equal `originalAmount` plus the 10% fee that `send()` later pays. Every queued deposit escrows its own fee, so a `send()` can no longer pay its fee out of the next user's deposit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/camp/ae830654-5f2b-4d21-aba2-1de572092da6/index.html",
+    "note": "Quantstamp recommended checking msg.value in bridgeOut so the deposit covers the incurred fees. Camp marked the finding fixed in commits 95fad25 and 3f19c06 of CampTimelockEscrowNativeOFT.sol, but that repository is not public, so the patch applies the recommendation to this model's bridgeOut. It is the same check as the PoC's CampBridgeFixed control, written on one line so the rest of the file keeps its line numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol",
+      "patched": "patch/src/test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar.sol"
+    }
+  ],
+  "test": "test/62776-user-deposit-may-not-cover-bridging-fees-quantstamp-camp-mar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "principal plus fee",
+    "label": "Reverts with \"principal plus fee\": Alice's 100 ETH deposit without its 10 ETH fee is refused, no fee is paid out of Bob's deposit"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 30,
+    "title": "Fix: bridgeOut refuses a deposit that does not cover the fee",
+    "text": "bridgeOut now requires msg.value to be the principal plus the 10% fee that send() will pay. Alice's Depositor sends exactly 100 ETH for a 100 ETH bridge, so the check fails with \"principal plus fee\" and the whole run reverts before any deposit is queued."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same attack: 200 ETH for two 100 ETH deposits",
+      "text": "run() starts exactly as before. Each deposit will carry only its principal, with no fee on top."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Alice deposits 100 ETH",
+      "text": "Her Depositor is asked to bridge 100 ETH and is given exactly 100 ETH."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 93,
+      "title": "bridgeOut is called with the principal only",
+      "text": "The Depositor forwards 100 ETH for a 100 ETH bridge. The 10 ETH fee that send() pays later is not included."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 30,
+      "title": "Fix: the deposit must cover the fee",
+      "text": "100 ETH is less than the required 110 ETH, so bridgeOut reverts with \"principal plus fee\". Nothing is queued, the bridge holds nothing, and Bob's deposit never pays Alice's fee."
+    }
+  ]
+}

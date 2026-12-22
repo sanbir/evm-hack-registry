@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert swaps that end below parity instead of back-running them",
+  "summary": "`_afterSwap` no longer fires a reverse swap that pays LPs a second fee when a swap leaves the price below 1; it reverts with `MinPriceNotMet()`, as Licredity did in its fix. The dominant LP's push can no longer cross parity, so there is no back-run fee leg to collect.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Licredity/licredity-v1-core/commit/ddee552ce5c1343ed0de1630776655f5313324bb",
+    "note": "Cyfrin listed three options; Licredity took the first (remove the back-run, revert swaps ending below 1) in PR#61 (commit ddee552, 'fix cyfrin07'), verified by Cyfrin. The patch applies the _afterSwap part of that commit to the PoC's reduced pool: the back-run helper is deleted and a swap ending with price < 1 reverts (exactly 1 is still allowed, as in the shipped check). The same commit also reworked exchangeFungible into a single 1:1 exchangeable amount; that part is not needed to stop this attack and is not ported."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62349-self-triggered-licredity-afterswap-back-run-enables-lp-fee-f.sol",
+      "patched": "patch/src/test/62349-self-triggered-licredity-afterswap-back-run-enables-lp-fee-f.sol"
+    }
+  ],
+  "test": "test/62349-self-triggered-licredity-afterswap-back-run-enables-lp-fee-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MinPriceNotMet()",
+    "label": "Reverts with MinPriceNotMet: the push swap is rolled back, no LP fees accrue and the attacker's 200 base+debt notional is unchanged"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 175,
+    "title": "Fix: a swap ending below 1 reverts",
+    "text": "The push leaves the pool price at about 0.981. Where the vulnerable hook would now run a fee-paying back-run swap, the patched _afterSwap checks price < 1 and reverts with MinPriceNotMet(). The revert unwinds the whole push swap, so neither fee leg is paid and the price stays at 1.001."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "Same attack: price starts a hair above 1",
+      "text": "run() starts exactly as before: the pool sits at 1.001, so a base→debt push can cross through parity."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Push: base → debt for 20 debt",
+      "text": "The dominant LP swaps about 20.04 base (fee included) for 20 debt, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 131,
+      "title": "The push drives price under 1",
+      "text": "The swap math is unchanged: the price drops by about 0.02 to roughly 0.981."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 163,
+      "title": "afterSwap runs",
+      "text": "The hook still runs after every swap. In the vulnerable pool this is where the back-run that pays the second LP fee was started."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 175,
+      "title": "Fix: the swap reverts with MinPriceNotMet",
+      "text": "price < 1, so _afterSwap reverts instead of back-running. The push swap and its fee are rolled back; run() never reaches collectLpFees and the attacker's base+debt notional stays at 200."
+    }
+  ]
+}

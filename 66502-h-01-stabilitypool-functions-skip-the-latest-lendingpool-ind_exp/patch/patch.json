@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the lending pool's state before StabilityPool.deposit reads the index",
+  "summary": "`deposit` now calls `lendingPool.updateState()` before `getNormalizedIncome()`, so pending interest is in the index before the deposit is priced. The 3-scaled deposit is priced at the fresh 1.5 RAY index and pays 2 instead of 3.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-06-26, H-01: 'Trigger lendingPool.updateState inside deposit and withdraw operations.' The finding is marked Resolved, but the protocol repository (RegnumAurumAcquisitionCorp/contracts) is private and the 2025-06-26 report is no longer on pashov/audits master, so the shipped change could not be read; the patch applies the recommendation. The PoC's StabilityPool models only deposit, so only deposit changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol",
+      "patched": "patch/src/test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol"
+    }
+  ],
+  "test": "test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale index",
+    "label": "Reverts with \"stale index\": deposit priced at the fresh 1.5 RAY index pays 2, not 3, so the Exploit's check fails and nothing is overpaid"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 153,
+    "title": "Fix: deposit updates the lending pool's state first",
+    "text": "lendingPool.updateState() runs before the index is read. Cash is 10 and 5 of interest is pending, so the liquidity index moves from 1 RAY to 1.5 RAY and cash to 15 before anything is priced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "Same attack: the fair price is 2",
+      "text": "run() starts exactly as before. At the fresh 1.5 RAY index, 3 scaled rTokens are worth 2 raw tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "deposit is called with 3 scaled",
+      "text": "The depositor holds 3 scaled rTokens recorded at user index 1 RAY, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 153,
+      "title": "Fix: the index is refreshed first",
+      "text": "updateState() merges the 5 of pending interest: the liquidity index becomes 1.5 RAY and cash 15."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 154,
+      "title": "poolIndex is now 1.5 RAY",
+      "text": "getNormalizedIncome() returns the updated index. The user's index is 1 RAY, so the increase is 0.5 RAY, not 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 163,
+      "title": "The raw amount is 2",
+      "text": "The non-zero branch ray-divides 3 by 1.5 RAY. The zero-increase shortcut that paid 3 is no longer taken."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 181,
+      "title": "The pool sends 2 crvUSD",
+      "text": "Cash falls from 15 to 13. The suppliers keep the interest they earned."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The Exploit's check fails",
+      "text": "The deposit used the 1.5 RAY index, not the stale 1 RAY, so require(lastIndex == 1e27, \"stale index\") reverts and the whole run is rolled back."
+    }
+  ]
+}

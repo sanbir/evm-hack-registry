@@ -1,0 +1,12 @@
+--- a/test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol
++++ b/test/66733-lp-yield-permanently-orphaned-in-stbl-redemption-coreiwithdr.sol
+@@ -127,8 +127,8 @@
+     }
+ 
+     function iWithdraw(uint256 _amt) internal {
++        iClaimYield();
+         _updateRewards(msg.sender);
+-        // @> VULN: iWithdraw splits the pool NFT before iClaimYield, so pending yield is snapshotted onto a burned id
+         (uint256 tokenIdA,) = spliter.split(NFTID, _amt);
+         NFTID = tokenIdA;
+         userData[msg.sender].stableValueNet -= _amt;

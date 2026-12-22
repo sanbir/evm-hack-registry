@@ -1,0 +1,49 @@
+--- a/test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol
++++ b/test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol
+@@ -136,7 +136,7 @@
+     }
+ 
+     /// @notice Withdraw `amount` of `asset`. When balance hits zero, swap-and-pop
+-    ///         the fungibles array — missing the moved-element index fix-up.
++    ///         the fungibles array and fix up the moved element's index.
+     function withdraw(uint256 id, address asset, uint256 amount) external {
+         Position storage self = positions[id];
+         require(self.owner == msg.sender, "NotPositionOwner");
+@@ -156,7 +156,7 @@
+             self.fungibleStates[asset] = 0;
+ 
+             // remove a fungible from the fungibles array
+-            // VERBATIM from Position.sol@e8ae10a (lines 90-102) — missing index fix-up
++            // Position.sol after the fix (PR#64, commit ad095fc) — moved element's index is fixed up
+             assembly ("memory-safe") {
+                 let slot := add(self.slot, FUNGIBLES_OFFSET)
+                 let len := sload(slot)
+@@ -164,14 +164,22 @@
+                 let dataSlot := keccak256(0x00, 0x20)
+ 
+                 if iszero(eq(index, len)) {
+-                    // overwrite removed slot with the last element (swap)
+-                    sstore(add(dataSlot, sub(index, 1)), sload(add(dataSlot, sub(len, 1))))
+-                }
++                    // overwrite removed fungible's slot with the last fungible
++                    let lastFungible := sload(add(dataSlot, sub(len, 1)))
++                    sstore(add(dataSlot, sub(index, 1)), lastFungible)
+ 
+-                // pop — shrinks length but never rewrites fungibleStates[moved].index
++                    // update moved fungible's state (index in the high 128 bits, balance kept)
++                    mstore(0x00, lastFungible)
++                    mstore(0x20, add(self.slot, FUNGIBLE_STATES_OFFSET))
++                    let stateSlot := keccak256(0x00, 0x40)
++                    sstore(
++                        stateSlot, or(shl(128, index), and(sload(stateSlot), 0xffffffffffffffffffffffffffffffff))
++                    )
++                }
++
++                // pop
+                 sstore(add(dataSlot, sub(len, 1)), 0)
+-                sstore(slot, sub(len, 1)) // @> VULN: swap-and-pop without updating the moved element's cached index
+-                // FIX: after the swap, set fungibleStates[moved].index = index (1-based)
++                sstore(slot, sub(len, 1))
+             }
+         }
+ 

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Tally every batch of an epoch from one sbfBMX balance snapshot",
+  "summary": "The first `finalizeEpoch` batch of an epoch takes an sbfBMX balance snapshot, and `_tallyAutoVotes` reads each voter's weight with `balanceOfAt(voter, snapshot)` instead of the live `balanceOf`. Stake moved to a not-yet-tallied address between batches is worth zero at the snapshot, so it cannot be counted a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-09-bmx-deli-swap-judging/issues/62",
+    "note": "The finding recommends either restricting sbfBMX staking while finalization is in progress or tallying from a balance snapshot. BMX chose the first option operationally: the public deli-swap-contracts repo leaves _tallyAutoVotes reading live balances, makes finalizationInProgress public (commit fede7e3) and documents that staking must be disabled in the external RewardRouter during finalization batches (commit b4bd1be). That pause lives outside the audited code, so this patch applies the recommendation's snapshot option. The recommendation's sketch (reuse a voter's userVoteWeight from an earlier epoch) would still read balances taken at different times; the patch instead snapshots all sbfBMX balances once, at the first batch, with an ERC20Snapshot-style record added to the PoC's sbfBMX double."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62809-h-2-users-voting-weight-can-be-double-counted-when-finalize.sol",
+      "patched": "patch/src/test/62809-h-2-users-voting-weight-can-be-double-counted-when-finalize.sol"
+    }
+  ],
+  "test": "test/62809-h-2-users-voting-weight-can-be-double-counted-when-finalize_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy did not double-count",
+    "label": "Reverts with \"buggy did not double-count\": the 1000e18 stake is counted once, no phantom vote weight"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 141,
+    "occurrence": 8,
+    "title": "Fix: batch 2 reads VOTER_B's balance at the snapshot",
+    "text": "The second batch tallies VOTER_B with `balanceOfAt(VOTER_B, tallySnapshot[ep])`. The snapshot was taken by the first batch, before the attacker moved the 1000e18 sbfBMX from VOTER_A to VOTER_B, so VOTER_B is worth 0: it is queued for removal instead of adding the same stake to option 0 a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 340,
+      "title": "Same attack: the first finalization batch",
+      "text": "run() starts as before: VOTER_A (1000e18 sbfBMX) and VOTER_B (0) are auto-voters for option 0, and finalization is split into batches of one voter."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 128,
+      "title": "The first batch snapshots sbfBMX balances",
+      "text": "No snapshot exists for this epoch yet, so `_tallyAutoVotes` takes one. Every later batch of the epoch reads balances from it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 141,
+      "title": "VOTER_A is counted at its snapshot balance",
+      "text": "VOTER_A held 1000e18 when the snapshot was taken, so option 0 gets 1000e18, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 341,
+      "title": "The attacker moves the stake between batches",
+      "text": "1000e18 sbfBMX is unstaked from VOTER_A and restaked to VOTER_B. The move still succeeds; the token records that VOTER_B held 0 at the snapshot."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 141,
+      "occurrence": 8,
+      "title": "Fix: VOTER_B is worth 0 at the snapshot",
+      "text": "The second batch reads VOTER_B's snapshot balance, 0, instead of its live 1000e18. Nothing is added to option 0; VOTER_B is queued for removal like any voter without stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 362,
+      "title": "Option 0 stays at the real 1000e18",
+      "text": "The tally ends at 1000e18, not 2000e18, so the PoC's check `buggyOptionWeight == 2 * STAKE` fails and run() reverts with \"buggy did not double-count\". No phantom vote weight is recorded."
+    }
+  ]
+}

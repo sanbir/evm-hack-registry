@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle interest on the balances held before the transfer, then move the tokens",
+  "summary": "`transfer` now settles the sender's accrued interest and takes the recipient's interest on the balance held before the transfer, moving both indexes to the pool index before `deposits[to]` grows. The 1000 that arrives no longer earns Bob's old 0.4 gap, so his interest is 40, not 440.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los.md",
+    "note": "Pashov Audit Group, Regnum Aurum security review 2025-06-26, finding C-04 (marked Resolved). The recommendation: compute interest for the sender and the recipient before changing deposits or indexes, exclude the transferred amount from the recipient's interest, update both indexes to the pool index, then move the deposits. The protocol's fix commit is in a private repository (RegnumAurumAcquisitionCorp/contracts) and the 2025-06-26 report is no longer in pashov/audits, so the patch implements the recommendation in the PoC's DEToken model. The sender's settled interest is recorded in one appended state variable (senderInterest); the existing layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los.sol",
+      "patched": "patch/src/test/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los.sol"
+    }
+  ],
+  "test": "test/66501-c-04-incorrect-detoken-interest-causes-pool-drainage-and-los_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "440 interest",
+    "label": "Reverts with 440 interest: Bob is credited 40 on the 100 he held, so no EXTRA-INTEREST is marked to the probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 34,
+    "title": "Fix: interest on the balance Bob held before the transfer",
+    "text": "The interest is taken before deposits[to] grows: 100 * (1.5 - 1.1) = 40. The 1000 Alice sends is added afterwards, at the current index.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same run: Alice sends Bob 1000",
+      "text": "Alice holds 1000 at the pool index 1.5. Bob holds 100 at index 1.1."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "title": "Alice's accrued interest is settled first",
+      "text": "She is already at the pool index 1.5, so her settled interest is 0. Then the 1000 is debited."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "Bob's stored index is 1.1",
+      "text": "His deposit is still 100: the 1000 has not been added yet. The gap to the pool index is 0.4."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 34,
+      "occurrence": 2,
+      "title": "Fix: Bob earns on the 100 he held",
+      "text": "100 * (1.5 - 1.1) = 40. Then his index moves to 1.5 and the 1000 is added, so Bob holds 1100."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 38,
+      "title": "40 is stored",
+      "text": "The interest stored and paid is 40, not 440. The 1000 still moved."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The 440 never appears",
+      "text": "The run requires 440 of interest. It got 40, so require reverts with 440 interest and the whole run is rolled back: no EXTRA-INTEREST is marked."
+    }
+  ]
+}

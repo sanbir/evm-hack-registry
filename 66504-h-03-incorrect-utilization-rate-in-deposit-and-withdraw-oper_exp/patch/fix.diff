@@ -1,0 +1,12 @@
+--- a/test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol
++++ b/test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol
+@@ -85,8 +85,8 @@
+         if (liquidityTaken > 0) {
+             reserve.totalLiquidity -= liquidityTaken;
+         }
++        reserve.totalUsage = reserve.normalizedDebt; // FIX: refresh usage to the accrued debt first
+         uint256 totalDebt = reserve.totalUsage;
+-        // @> VULN: utilization is calculated from stale totalUsage, not the interest-accrued debt
+         uint256 utilizationRate = calculateUtilizationRate(reserve.totalLiquidity, totalDebt);
+         currentUsageRate = utilizationRate;
+     }

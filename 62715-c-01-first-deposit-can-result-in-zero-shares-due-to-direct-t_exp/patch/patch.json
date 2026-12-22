@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a deposit that would mint zero shares",
+  "summary": "StakedUSH.deposit() now reverts with ZeroShares() when the share price rounds the deposit down to 0 shares, before the USH is pulled in. A direct transfer into the empty vault can still inflate totalAssets(), but the first depositor's deposit reverts instead of locking 100 USH against 0 shares.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Kann-Audits/Kann-Audits/blob/main/reports/md-format/ManifestFinance-security-review_2025-08-26.md",
+    "note": "The Kann report gives no recommendation and no fix commit (the team response is only \"Fixed.\"; the StakedUSH repository is private). The report says the zero-share deposit should revert (\"the user receives 0 shares (REVERTS)\"), so the patch adds that check in deposit() before the transfer. This is the same guard as the PoC's own StakedUSHFixed control contract; the pricing formula is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol",
+      "patched": "patch/src/test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol"
+    }
+  ],
+  "test": "test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroShares()",
+    "label": "Reverts with ZeroShares(): the victim's 100 USH is never pulled in, nothing is locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 113,
+    "title": "Fix: a zero-share deposit reverts",
+    "text": "The donation still makes _convertToShares() return 100e18 * 1 / (100e18 + 1) = 0. The new check sees shares == 0 and reverts with ZeroShares() before transferFrom runs, so the victim's 100 USH never enters the vault. The revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: 100 USH sent straight to the vault",
+      "text": "The attacker transfers 100 USH to the empty vault without calling deposit(). totalAssets() becomes 100e18 while totalSupply stays 0, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "The first real deposit",
+      "text": "The victim deposits 100 USH into the donated vault."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 103,
+      "title": "Shares still round down to 0",
+      "text": "The pricing is unchanged: 100e18 * (0 + 1) / (100e18 + 1) floors to 0 shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 113,
+      "title": "Fix: the zero-share deposit reverts",
+      "text": "shares == 0, so deposit() reverts with ZeroShares() before pulling the USH. No 100 USH is locked and the run is rolled back."
+    }
+  ]
+}

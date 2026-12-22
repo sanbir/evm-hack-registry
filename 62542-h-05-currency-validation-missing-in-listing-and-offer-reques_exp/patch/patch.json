@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject listings and offers whose currency is not the marketplace's acceptedCurrency",
+  "summary": "`acceptOffer()` and `buy()` now revert with `MismatchedCurrency()` unless the request's currency equals `acceptedCurrency`, as the audit recommended. A fee can then only be booked into `totalPendingFees` when it is paid in the token that `emergencyShutdown()` pays out, so a worthless-token offer is rejected before it books anything.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-04-25.md",
+    "note": "Pashov Audit Group recommended validating that the currency in both ListingRequest and OfferRequest matches acceptedCurrency before executing; RipIt marked the finding Resolved (fixes review commit 2c22ac3 in ripdotfun/rip-it-core), but that repository is private, so the shipped diff could not be read. The patch implements the recommendation with the PoC's existing MismatchedCurrency() error: one check at the top of each acceptOffer and buy loop iteration, written on the blank line that already stood there, so no line number moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62542-h-05-currency-validation-missing-in-listing-and-offer-reques.sol",
+      "patched": "patch/src/test/62542-h-05-currency-validation-missing-in-listing-and-offer-reques.sol"
+    }
+  ],
+  "test": "test/62542-h-05-currency-validation-missing-in-listing-and-offer-reques_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MismatchedCurrency()",
+    "label": "Reverts with MismatchedCurrency(): the worthless-token offer books no fee, so nothing is locked and the LOCKED-USDC marker is never minted"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 226,
+    "occurrence": 11,
+    "title": "Fix: the worthless-token offer is rejected",
+    "text": "acceptOffer() now compares the offer's `offerCurrency` with `acceptedCurrency` before it books the fee. The attacker's second offer is denominated in WORTH, not USDC, so the check reverts with MismatchedCurrency() before `totalPendingFees += feeAmount` runs. The revert unwinds run(): no phantom 1,000 USDC fee is booked and emergencyShutdown() is never bricked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 359,
+      "title": "Same attack: the legit USDC offer",
+      "text": "run() deploys USDC, a worthless WORTH token and the Marketplace as before, then submits an honest 40,000 USDC offer."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 226,
+      "title": "The USDC offer passes the new check",
+      "text": "`offerCurrency` is USDC, which is the marketplace's `acceptedCurrency`, so the new check lets the honest offer through."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 228,
+      "title": "A backed 1,000 USDC fee is booked",
+      "text": "`totalPendingFees` becomes 1,000 USDC, and the next line pulls exactly that fee in USDC, so the booked total is fully backed."
+    },
+    {
+      "contract": "exploit",
+      "line": 365,
+      "title": "The attacker's offer in WORTH",
+      "text": "run() submits a second 40,000-unit offer, this time denominated in the worthless token, to book a fee the contract never receives in USDC."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 226,
+      "occurrence": 11,
+      "title": "Fix: the WORTH offer reverts",
+      "text": "`offerCurrency` is WORTH, not `acceptedCurrency`, so acceptOffer() reverts with MismatchedCurrency(). No phantom fee is booked, run() unwinds, and the 1,000 USDC of real fees would stay withdrawable."
+    }
+  ]
+}

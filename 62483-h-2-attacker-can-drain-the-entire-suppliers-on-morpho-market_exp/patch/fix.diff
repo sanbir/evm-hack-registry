@@ -1,0 +1,48 @@
+--- a/test/62483-h-2-attacker-can-drain-the-entire-suppliers-on-morpho-market.sol
++++ b/test/62483-h-2-attacker-can-drain-the-entire-suppliers-on-morpho-market.sol
+@@ -115,8 +115,25 @@
+             / (10 ** (yieldTokenDecimals + DEFAULT_DECIMALS));
+     }
+ 
++    // FIX: only the lending router opens a pricing window (t_CurrentAccount). Outside it
++    // price() is 0, so a direct Morpho.borrow cannot use the share price at all.
++    LendingRouter public immutable lendingRouter = new LendingRouter(this);
++    address internal transient t_CurrentAccount;
++
++    function setCurrentAccount(address account) external {
++        require(msg.sender == address(lendingRouter), "Unauthorized");
++        require(!hasWithdrawRequest[account], "CannotEnterPosition");
++        t_CurrentAccount = account;
++    }
++
++    function clearCurrentAccount() external {
++        require(msg.sender == address(lendingRouter), "Unauthorized");
++        delete t_CurrentAccount;
++    }
++
+     /// @notice Morpho oracle: value of 1e18 shares in loan-token units, 1e36 scale.
+     function price() public view returns (uint256) {
++        if (t_CurrentAccount == address(0)) return 0; // FIX: disable direct borrowing from Morpho
+         // price of 1 share unit * 1e36 / 1e18 = convertToAssets(1e18) scaled when decimals match
+         // Morpho: collateral * price / 1e36 = max borrow in loan assets
+         return convertToAssets(1e18) * 1e18; // → 1e36-ish scale when convertToAssets ~ 1e18
+@@ -259,3 +276,19 @@
+         require(usdc.balanceOf(address(this)) >= SUPPLIER_USDC, "harm: suppliers drained");
+     }
+ }
++
++/// @notice FIX: stand-in for Notional's lending router, the only caller that may open the
++///         strategy's pricing window. It borrows for msg.sender only and closes the window.
++contract LendingRouter {
++    YieldStrategy public immutable strategy;
++
++    constructor(YieldStrategy _strategy) {
++        strategy = _strategy;
++    }
++
++    function borrow(MockMorpho morpho, uint256 assets) external {
++        strategy.setCurrentAccount(msg.sender);
++        morpho.borrow(assets, msg.sender, msg.sender);
++        strategy.clearCurrentAccount();
++    }
++}

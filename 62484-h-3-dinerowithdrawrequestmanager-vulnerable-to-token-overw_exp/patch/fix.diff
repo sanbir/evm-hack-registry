@@ -1,0 +1,142 @@
+--- a/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overw.sol
++++ b/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overw.sol
+@@ -147,8 +147,8 @@
+ }
+ 
+ /*//////////////////////////////////////////////////////////////
+-   DineroWithdrawRequestManager — VULNERABLE. _finalizeWithdrawImpl
+-   claims the aggregate per-batch balance, not the per-request share.
++   DineroWithdrawRequestManager — PATCHED. Each request's upxETH sits in
++   its own DineroCooldownHolder (end of file), finalized separately.
+ //////////////////////////////////////////////////////////////*/
+ contract DineroWithdrawRequestManager {
+     uint16 internal s_batchNonce;
+@@ -178,24 +178,14 @@
+         internal
+         returns (uint256 requestId)
+     {
+-        uint256 initialBatchId = PirexETH.batchId();
+-        pxETH.approve(address(PirexETH), amountToWithdraw);
+-        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
+-        uint256 finalBatchId = PirexETH.batchId();
+-        uint256 nonce = ++s_batchNonce;
++        // FIX: each request gets its own holder, which receives this request's upxETH and nothing else
++        DineroCooldownHolder holder = new DineroCooldownHolder(PirexETH, upxETH, pxETH);
++        pxETH.approve(address(holder), amountToWithdraw);
++        holder.startCooldown(amountToWithdraw);
+ 
+-        // Initial and final batch ids may overlap between requests so the nonce is used to ensure uniqueness
+-        require(initialBatchId < MAX_BATCH_ID);
+-        require(finalBatchId < MAX_BATCH_ID);
+-        // @> the requestId is unique (nonce), but the CLAIMING below is per-batch aggregate
+-        return nonce << 240 | initialBatchId << 120 | finalBatchId;
++        return uint256(uint160(address(holder)));
+     }
+ 
+-    function _decodeBatchIds(uint256 requestId) internal pure returns (uint256 initialBatchId, uint256 finalBatchId) {
+-        initialBatchId = requestId >> 120 & MAX_BATCH_ID;
+-        finalBatchId = requestId & MAX_BATCH_ID;
+-    }
+-
+     function finalizeWithdraw(uint256 requestId) external returns (uint256 claimed) {
+         (uint256 tokensClaimed, bool finalized) = _finalizeWithdrawImpl(requestAccount[requestId], requestId);
+         require(finalized, "not finalized");
+@@ -210,24 +200,19 @@
+         finalized = canFinalizeWithdrawRequest(requestId);
+ 
+         if (finalized) {
+-            (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
+-
+-            for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+-                // @> BUG: claims the manager's ENTIRE balance of batch i (summed across
+-                // @> ALL requests in that batch), not this request's share. The first
+-                // @> finalizer of an overlapping batch drains the others' tokens.
+-                uint256 assets = upxETH.balanceOf(address(this), i);
+-                if (assets == 0) continue;
+-                PirexETH.redeemWithUpxEth(i, assets, address(this));
+-                tokensClaimed += assets;
+-            }
++            DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++            // FIX: redeem only the upxETH held by this request's own holder; another request's
++            // share in the same batch sits in its own holder and cannot be claimed here
++            tokensClaimed = holder.finalizeCooldown();
+         }
+ 
+         WETH.deposit{value: tokensClaimed}();
+     }
+ 
+     function canFinalizeWithdrawRequest(uint256 requestId) public view returns (bool) {
+-        (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
++        DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++        uint256 initialBatchId = holder.initialBatchId();
++        uint256 finalBatchId = holder.finalBatchId();
+         uint256 totalAssets;
+ 
+         for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+@@ -235,7 +220,7 @@
+             if (st != IPirexETH.ValidatorStatus.Dissolved && st != IPirexETH.ValidatorStatus.Slashed) {
+                 return false;
+             }
+-            totalAssets += upxETH.balanceOf(address(this), i);
++            totalAssets += upxETH.balanceOf(address(holder), i);
+         }
+         return PirexETH.outstandingRedemptions() > totalAssets;
+     }
+@@ -361,3 +346,57 @@
+ 
+     receive() external payable {}
+ }
++
++/*//////////////////////////////////////////////////////////////
++   DineroCooldownHolder — FIX (notional-v4 PR #20): one holder per
++   withdrawal request. It runs the PirexETH redemption for that request
++   alone, so the upxETH it holds in any batch is exactly that request's
++   share, and finalizing it can never touch another request's tokens.
++//////////////////////////////////////////////////////////////*/
++contract DineroCooldownHolder {
++    address public immutable manager;
++    IPirexETH public immutable PirexETH;
++    UpxETH public immutable upxETH;
++    PxETH public immutable pxETH;
++
++    uint256 public initialBatchId;
++    uint256 public finalBatchId;
++
++    constructor(IPirexETH _pirex, UpxETH _up, PxETH _px) {
++        manager = msg.sender;
++        PirexETH = _pirex;
++        upxETH = _up;
++        pxETH = _px;
++    }
++
++    modifier onlyManager() {
++        require(msg.sender == manager, "only manager");
++        _;
++    }
++
++    function startCooldown(uint256 amountToWithdraw) external onlyManager {
++        require(initialBatchId == 0 && finalBatchId == 0);
++
++        pxETH.transferFrom(manager, address(this), amountToWithdraw);
++        initialBatchId = PirexETH.batchId();
++        pxETH.approve(address(PirexETH), amountToWithdraw);
++        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
++        finalBatchId = PirexETH.batchId();
++    }
++
++    function finalizeCooldown() external onlyManager returns (uint256 tokensClaimed) {
++        uint256 i = initialBatchId;
++        uint256 end = finalBatchId;
++
++        for (; i <= end; i++) {
++            uint256 assets = upxETH.balanceOf(address(this), i); // this holder's balance = this request's share
++            if (assets == 0) continue;
++            PirexETH.redeemWithUpxEth(i, assets, address(this));
++            tokensClaimed += assets;
++        }
++        (bool ok,) = manager.call{value: tokensClaimed}("");
++        require(ok, "eth send failed");
++    }
++
++    receive() external payable {}
++}

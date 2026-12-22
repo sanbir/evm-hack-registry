@@ -1,0 +1,11 @@
+--- a/test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol
++++ b/test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol
+@@ -142,7 +142,7 @@
+             // Always sell the entire exit balance to the primary token
+             if (exitBalances[i] > 0) {
+                 Trade memory trade = Trade({
+-                    tradeType: t.tradeType, // @> caller-controlled: EXACT_OUT flips amount to a buy amount
++                    tradeType: TradeType.EXACT_IN_SINGLE, // FIX: always sell exactly the exit balance
+                     sellToken: address(tokens[i]),
+                     buyToken: address(asset),
+                     amount: exitBalances[i],

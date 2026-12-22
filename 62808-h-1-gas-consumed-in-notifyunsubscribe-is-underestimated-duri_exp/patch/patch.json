@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forfeit rewards on unsubscribe instead of syncing and accruing them",
+  "summary": "The gauge's unsubscribe path no longer walks the multi-day reward integration; it only removes the position's liquidity and state, as Deli did in PR #30. notifyUnsubscribe then costs well under 100k gas, far below the Notifier's 300k cap, so the try/catch can no longer swallow an out-of-gas and leave phantom liquidity in the gauge.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/useboardwalk/deli-swap-contracts/pull/30",
+    "note": "Deli's fix for this finding (Sherlock issue #27, branch fix-27, commit d27a0c7 'forfeit rewards in daily gauge for unsubscribe gas limit') removed the pool sync, the reward accrual and the claim from DailyEpochGauge.notifyUnsubscribeWithContext: unsubscribing forfeits unclaimed rewards and only removes the liquidity and the position. The audit had recommended a deferred 'pendingUnsubscribe' flag instead. In this reduction the 80-day x 8-incentive walk in unsubscribeHeavy() stands for that sync/accrue/claim work, so the patch removes it and keeps the liquidity and position cleanup."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol",
+      "patched": "patch/src/test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol"
+    }
+  ],
+  "test": "test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "notify must exceed 300k gas stipend",
+    "label": "Reverts with \"notify must exceed 300k gas stipend\": the unsubscribe cleanup now fits the Notifier's 300k cap, so no force-unsubscribe can leave phantom gauge liquidity"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 126,
+    "title": "Fix: the unsubscribe cleanup is now cheap",
+    "text": "This call runs DailyEpochGauge.unsubscribeHeavy(), which on the patched gauge no longer walks 80 days x 8 incentives to sync and accrue rewards. It only removes the position's liquidity and state (rewards are forfeited), so the whole notifyUnsubscribe costs well under 100k gas instead of more than 1.2M, comfortably inside the 300k stipend the Uniswap Notifier gives it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Same attack: position 2 is subscribed",
+      "text": "run() starts exactly as before: token 2 is subscribed and its 1e22 liquidity is booked in the gauge."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Fix: the cleanup the attack relies on is now cheap",
+      "text": "The exploit measures a full notifyUnsubscribe. On the patched gauge it removes the liquidity and position state without the multi-day reward walk, so it finishes far below 300k gas."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The measured cost is read back",
+      "text": "The exploit takes the larger of its own measurement and the adapter's lastNotifyGasUsed. Both are now well under the 300k stipend."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The attack's precondition fails",
+      "text": "The force-unsubscribe only leaves phantom liquidity if notifyUnsubscribe needs more than the 300k stipend. It no longer does, so run() reverts here and never reaches pm.unsubscribe: through the capped Notifier path the gauge cleanup now completes."
+    }
+  ]
+}

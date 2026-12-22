@@ -82,6 +82,69 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Give each withdraw request its own holder and use the holder's address as the request id.**
+The id no longer comes from `++` on a bounded batch nonce: `run()` calls a new
+`initiateWithdraw()`, which deploys a `WithdrawRequestHolder` for the request and returns its
+address as the id. Storage layout and `run()`'s signature are unchanged; the counter slot is
+still there, it just no longer feeds the id. This is the design Notional shipped for
+`DineroWithdrawRequestManager` ([notional-exponent PR #20](https://github.com/notional-finance/notional-exponent/pull/20)).
+
+```diff
+     function run() external { nonce=type(uint256).max;
+         // @> uint256 nonce = ++s_batchNonce;
+-        unchecked { ++nonce; } harmed=nonce==0; emit Proof(nonce); require(harmed,"nonce did not wrap"); }
++        nonce = initiateWithdraw(); harmed=nonce==0; emit Proof(nonce); require(harmed,"nonce did not wrap"); } // FIX: request id from a fresh holder, not ++counter
++
++    /// @dev FIX (notional-exponent PR #20): each withdraw request gets its own holder contract and the
++    /// request id is that holder's address, so ids stay unique without a counter that can run out.
++    function initiateWithdraw() public returns (uint256 requestId) {
++        WithdrawRequestHolder holder = new WithdrawRequestHolder(address(this));
++        return uint256(uint160(address(holder)));
++    }
+ }
++
++/// @dev FIX: stand-in for DineroCooldownHolder, one instance per withdraw request.
++contract WithdrawRequestHolder { address public immutable manager; constructor(address m) { manager = m; } }
+```
+
+**Why it stops the exploit.** The run puts the counter at its maximum, `type(uint256).max`
+(the real `uint16 s_batchNonce` tops out at 65535), and on the original code the next increment
+wraps the id to 0 (`Proof(nonceAfter: 0)`). With the fix the id is the address of the holder
+deployed for this request, a nonzero value that is different for every request, so the counter's
+value no longer matters. `harmed` stays false and the run's own check
+`require(harmed, "nonce did not wrap")` reverts, rolling the run back. The same contract, with its
+counter slot forced to `type(uint256).max`, still issues a valid id, and 300 requests in a row
+get 300 distinct holder ids.
+
+**Provenance.** The Sherlock report (issue #580) recommended repacking the request id as
+nonce | initial batch id | batch delta so the nonce can be a `uint120`. Notional fixed it
+differently in PR #20 ("Bugfix/dinero batch ids", merged 2025-07-29): `s_batchNonce` is removed,
+`_initiateWithdrawImpl` clones a `DineroCooldownHolder` per request, moves the pxETH to it, starts
+the PirexETH redemption there and returns `uint256(uint160(address(holder)))`. The patch adopts
+that design. The reduction has no PirexETH or pxETH, so its holder only records its manager, and
+it uses `new` instead of OpenZeppelin's `Clones.clone`.
+
+**Verified with Foundry.** The patched copy of the PoC's contract is
+[patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat.sol](patch/src/test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat.sol);
+[test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat_patch.sol](test/62487-h-6-dos-might-happen-to-dinerowithdrawrequestmanager-initiat_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `Proof(nonceAfter: 0)`, the id wraps to 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `nonce did not wrap`; with the counter at `type(uint256).max` a request still gets a nonzero holder id owned by the manager |
+| `test_patched_requestIdsStayUnique` (functionality) | PASS: 300 requests in a row get 300 distinct, nonzero holder ids; no counter is consumed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops where `initiateWithdraw()` deploys the
+request's holder instead of incrementing the counter.
+
 ## How to reproduce
 
 ```bash

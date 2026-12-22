@@ -1,0 +1,14 @@
+--- a/test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol
++++ b/test/66731-missing-assetid-validation-in-stbl-redemption-coreideposit-f.sol
+@@ -97,10 +97,10 @@
+ 
+     function iDeposit(uint256 id) external {
+         YLD.Meta memory meta = yld.getNFTData(id);
++        require(meta.assetID == AssetID, "STBL_InvalidAsset"); // FIX: only the pool's asset, first deposit included
+         yld.transferFrom(msg.sender, address(this), id);
+         require(valueToken.transferFrom(msg.sender, address(this), meta.stableValueNet), "value");
+         if (NFTID == 0) {
+-            // @> VULN: first deposit stores _id and never checks MetaData.assetID == AssetID
+             NFTID = id;
+         } else {
+             NFTID = splitter.merge(NFTID, id);

@@ -89,6 +89,47 @@ Alice receives 200 reward tokens. Her pro-rata share of a 200 pot against 200 of
 
 Pop `epochEnd` from `globalEpochEnds` only when `totalLockedAtEpochEnd[epochEnd]` is 0 after the subtraction. The report states that condition directly. Removing a user's own `userEpochEnds` entry is fine, because that user's balance at the epoch did hit zero. The global index is the one other users still depend on.
 
+## Fix
+
+**Remove an epoch from globalEpochEnds only when its global aggregate reaches zero.** In `_subtractFromEpochEndLocked`, the swap-and-pop now runs only if `totalLockedAtEpochEnd[epochEnd]` is 0 after the user's amount is subtracted. Nothing else changes: the storage layout, the constructor and the external interface are the same. The `useFix` flag is still stored but is no longer read.
+
+```diff
+         uint256[] memory epochEnds = _globalEpochEnds;
+         for (uint256 i; i < epochEnds.length; i++) {
+             if (epochEnds[i] == epochEnd) {
+-                if (useFix && totalLockedAtEpochEnd[epochEnd] != 0) continue;
+-                _globalEpochEnds[i] = epochEnds[epochEnds.length - 1]; // @> VULN: epoch slot is overwritten while other users still have a balance
+-                _globalEpochEnds.pop();
+-                // FIX: pop only when totalLockedAtEpochEnd[epochEnd] == 0
++                if (totalLockedAtEpochEnd[epochEnd] == 0) {
++                    _globalEpochEnds[i] = epochEnds[epochEnds.length - 1];
++                    _globalEpochEnds.pop();
++                }
+             }
+         }
+     }
+```
+
+**Why it stops the exploit.** Alice's `extendLock(100, 1000, 2000)` lowers the aggregate at epoch 1000 from 200 to 100, which is Bob's lock. The guard is false, so epoch 1000 stays in the index next to epoch 2000. `totalSupply()` returns 200, Alice's claim is `100 * 200 / 200 = 100`, and Bob's claim pays the other 100. The exploit's own check `require(locker.globalEpochCount() == 1, "shared epoch removed")` then reverts, which rolls back the whole run. The 200 pot stays in the locker and Alice ends with 0 reward tokens. When the last user leaves an epoch, its aggregate reaches 0 and the epoch is still removed.
+
+**Provenance.** This is the condition Pashov Audit Group recommends in H-03 of the [Regnum Aurum review](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md): `if (totalLockedAtEpochEnd[epochEnd] == 0) { ...; pop(); }`. The report marks the finding Resolved and cites fixes-review commit `1da61a2` in `RegnumAurumAcquisitionCorp/contracts`. That repository is not public, so the shipped code could not be compared. The patch applies the report's condition to this PoC's `EpochLocker`.
+
+**Verified with Foundry.** Patched contract: [patch/src/test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol](patch/src/test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol). Tests: [test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend_patch.sol](test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend_patch.sol).
+
+```bash
+cd 66591-h-03-global-epoch-index-corruption-from-subtractfromepochend_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_alice_takes_200_and_bob_gets_0` (control, original code) | PASS: index length 1, `totalSupply()` 100, Alice receives 200, Bob receives 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shared epoch removed`; the locker keeps 200, Alice and Bob hold 0, `totalSupply()` is 200 |
+| `test_patched_extendLockKeepsSharedEpoch_proRataClaims` (functionality) | PASS: after the extend the index is `[1000, 2000]`, `totalSupply()` is 200, Alice is paid 100 and Bob 100 |
+| `test_patched_lastExitStillPopsEmptyEpoch` (functionality) | PASS: a sole locker extending out of epoch 1000 leaves it at 0 and it is removed; the index is `[2000]` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the guard in `_subtractFromEpochEndLocked`, where the pop is skipped because epoch 1000 still holds Bob's 100.
+
 ## How to reproduce
 
 ```bash

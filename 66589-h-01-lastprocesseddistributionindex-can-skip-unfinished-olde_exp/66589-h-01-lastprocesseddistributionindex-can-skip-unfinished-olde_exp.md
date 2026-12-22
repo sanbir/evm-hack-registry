@@ -81,6 +81,70 @@ The user is paid the 200 RWD that is vested now and permanently loses the remain
 
 Advance `lastProcessedDistributionIndex` only by the length of the contiguous completed prefix. Stop at the first distribution that is not fully claimed.
 
+## Fix
+
+**Advance the reward cursor only over the contiguous completed prefix.** `_scan` now counts a
+finished distribution only when it sits right at the end of the finished prefix that starts at
+the cursor (`i == startIndex + processed`), so `processed` is the length of that prefix and
+`updateReward` stops the cursor at the first unfinished distribution. Payouts, storage layout and
+the external interface are unchanged.
+
+```diff
+             if (claimed >= totalEpochs) {
+-                processed += 1;
++                if (i == startIndex + processed) processed += 1; // FIX: count it only while the completed prefix is unbroken
+                 continue;
+             }
+@@
+             if (newClaimed >= totalEpochs) {
+-                processed += 1;
++                if (i == startIndex + processed) processed += 1; // FIX: a row finished after an unfinished one does not move the cursor
+             }
+         }
+     }
+@@
+         (paid, processed) = _scan(user, startIndex);
+-        // @> VULN: processed counts every finished distribution in the window, so a later 1-epoch stream advances the cursor past an older unfinished stream
++        // FIX: processed is the length of the contiguous completed prefix, so the cursor stops at the first unfinished distribution
+         lastProcessedDistributionIndex[user] = uint32(startIndex + processed);
+```
+
+**Why it stops the exploit.** The first `updateReward` still pays 200 RWD (epoch 1 of D0 and all
+of D1), but D1 finishing at index 1 no longer counts because D0 at index 0 is only at 1 of 4
+epochs. `processed` stays 0 and the cursor stays on D0, so `run()`'s own check that the cursor
+jumped to 1 fails and the attack reverts with `cursor skipped`. Replaying the same steps by hand,
+the second update pays 0 with the cursor still at 0 and `stranded` at 0; three weeks later
+`claimable` shows 300 RWD and the next update pays it, so the user receives all 500 RWD and the
+stream ends empty.
+
+**Provenance.** Pashov's recommendation for H-01: advance `lastProcessedDistributionIndex` only by
+the length of the contiguous completed prefix and stop at the first unfinished distribution. The
+[report](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md)
+marks the finding Resolved at fixes-review commit `1da61a2` of
+`RegnumAurumAcquisitionCorp/contracts`, which is not public, so the shipped code could not be
+compared; this patch is our implementation of the recommendation in the PoC's model of the
+stream. The PoC's `RewardStreamFixed` control reaches the same result with a separate loop; the
+patch instead changes the two counting lines in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol](patch/src/test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol);
+[test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde_patch.sol](test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cursor_skips_unfinished_distribution` (control, original code) | PASS: 200 RWD paid, cursor 2, `stranded` 300 RWD, `claimable` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cursor skipped`; by hand the cursor stays 0, `stranded` 0, later update pays the remaining 300 RWD, user gets all 500 |
+| `test_patched_cursorAdvancesOverCompletedPrefix` (functionality) | PASS: cursor passes a finished short stream queued first, waits on a 4-epoch stream, then passes it and the finished stream behind it together; all 700 RWD paid once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed stream. "Go to the fix" stops on the line where the finished
+1-epoch stream is no longer counted because the 4-epoch stream in front of it is unfinished.
+
 ## How to reproduce
 
 ```bash

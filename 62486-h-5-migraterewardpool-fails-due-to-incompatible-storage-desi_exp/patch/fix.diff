@@ -1,0 +1,52 @@
+--- a/test/62486-h-5-migraterewardpool-fails-due-to-incompatible-storage-desi.sol
++++ b/test/62486-h-5-migraterewardpool-fails-due-to-incompatible-storage-desi.sol
+@@ -46,13 +46,24 @@
+     function mint(address to, uint256 a) external { balanceOf[to] += a; }
+ }
+ 
+-/// @dev The token/strategy that actually routes deposits. Its reward pool is
+-///      IMMUTABLE (as in CurveConvexLib) — this is the incompatible design.
++/// @dev The token/strategy that actually routes deposits. FIX: its reward pool is
++///      no longer immutable; the reward manager's migrateRewardPool moves it.
+ contract CurveConvex2Token {
+-    IRewardPool public immutable rewardPool; // @> VULN: immutable — never follows a migrateRewardPool storage change
++    IRewardPool public rewardPool; // FIX: mutable, so a migration also moves future deposits
+     constructor(IRewardPool _rewardPool) { rewardPool = _rewardPool; }
+-    /// @notice Every LP deposit is staked into the IMMUTABLE pool.
++    /// @notice Every LP deposit is staked into the CURRENT pool.
+     function depositLp(uint256 amount) external { rewardPool.stake(amount); }
++
++    // FIX: migration logic for the strategy, driven by its reward manager.
++    address public rewardManager;
++    function bindRewardManager() external {
++        require(rewardManager == address(0), "reward manager already bound");
++        rewardManager = msg.sender;
++    }
++    function migrateRewardPool(IRewardPool newRewardPool) external {
++        require(msg.sender == rewardManager, "only reward manager");
++        rewardPool = newRewardPool;
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -64,7 +75,7 @@
+ 
+     function _getRewardPoolSlot() internal view returns (RewardPoolStorage storage s) { return _rewardPoolSlot; }
+     function rewardPoolInStorage() external view returns (address) { return _rewardPoolSlot.rewardPool; }
+-    function setStrategy(CurveConvex2Token s) external { strategy = s; }
++    function setStrategy(CurveConvex2Token s) external { strategy = s; s.bindRewardManager(); } // FIX: the strategy follows this manager's migrations
+     function initRewardPool(address pool) external { _rewardPoolSlot.rewardPool = pool; }
+ 
+     function _claimVaultRewards(uint256, bytes32) internal {}
+@@ -93,8 +104,10 @@
+         _depositIntoNewRewardPool(poolToken, poolTokens, newRewardPool);
+ 
+         _getRewardPoolSlot().lastClaimTimestamp = uint32(block.timestamp);
+-        _getRewardPoolSlot().rewardPool = newRewardPool.rewardPool; // @> VULN: updates the reward pool in STORAGE only; new deposits route through the strategy's IMMUTABLE pool, so this migration has no effect on future deposits
++        _getRewardPoolSlot().rewardPool = newRewardPool.rewardPool; // storage write; the strategy's deposit pool is moved below
+         _getRewardPoolSlot().forceClaimAfter = newRewardPool.forceClaimAfter;
++        // FIX: move the strategy's deposit pool in the same call, so new LP deposits follow the migration
++        if (address(strategy) != address(0)) strategy.migrateRewardPool(IRewardPool(newRewardPool.rewardPool));
+     }
+ }
+ 

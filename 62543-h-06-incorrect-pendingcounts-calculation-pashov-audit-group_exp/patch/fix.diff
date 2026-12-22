@@ -1,0 +1,29 @@
+--- a/test/62543-h-06-incorrect-pendingcounts-calculation-pashov-audit-group.sol
++++ b/test/62543-h-06-incorrect-pendingcounts-calculation-pashov-audit-group.sol
+@@ -148,22 +148,10 @@
+         }
+     }
+ 
+-    function calculatePendingPrizesForRarity(uint256 _prizeCount, uint8 rarity) internal view returns (uint256) {
+-        if (_prizeCount == 1) {
+-            // For single prizes, prioritize first active rarity
+-            return rarity == 1 && rarityConfigs[1].active ? 1 : 0;
+-        }
+-
+-        if (!rarityConfigs[rarity].active) return 0;
+-
+-        uint256 weight = rarityConfigs[rarity].weight;
+-        uint256 pendingCount = (_prizeCount * weight) / totalRarityWeight; // @> user-controlled _prizeCount scales the reservation; a spin only ever distributes 1 prize
+-
+-        if (_prizeCount > 1 && pendingCount == 0 && weight > 0) {
+-            pendingCount = 1;
+-        }
+-
+-        return pendingCount;
++    function calculatePendingPrizesForRarity(uint256, uint8 rarity) internal view returns (uint256) {
++        // FIX: a spin hands out at most one prize, so it reserves exactly one (first
++        // active rarity, as the single-prize path did), whatever `_prizeCount` says.
++        return rarity == 1 && rarityConfigs[1].active ? 1 : 0;
+     }
+     // ─────────────────────────────────────────────────────────────────────────
+ }

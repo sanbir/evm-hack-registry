@@ -96,6 +96,74 @@ flowchart TD
 - Removing X can drop Y from the array.
 - Valuation/health that iterates the array under- or over-counts positions.
 
+## Fix
+
+**Rewrite the moved fungible's index when swap-and-pop removes an asset.** When a full
+withdrawal moves the last fungible into the removed slot, `withdraw()` now also writes that
+slot's 1-based index into the moved asset's `fungibleStates` word and keeps its balance. Only
+that assembly block (and two comments) change; the storage layout and the external interface
+are unchanged. This
+is the fix Licredity shipped ([PR#64](https://github.com/Licredity/licredity-v1-core/pull/64),
+commit [`ad095fc`](https://github.com/Licredity/licredity-v1-core/commit/ad095fc6d2de3f61f6c48ddfe60b98eff410f50d)).
+
+```diff
+                 if iszero(eq(index, len)) {
+-                    // overwrite removed slot with the last element (swap)
+-                    sstore(add(dataSlot, sub(index, 1)), sload(add(dataSlot, sub(len, 1))))
+-                }
++                    // overwrite removed fungible's slot with the last fungible
++                    let lastFungible := sload(add(dataSlot, sub(len, 1)))
++                    sstore(add(dataSlot, sub(index, 1)), lastFungible)
+ 
+-                // pop — shrinks length but never rewrites fungibleStates[moved].index
++                    // update moved fungible's state (index in the high 128 bits, balance kept)
++                    mstore(0x00, lastFungible)
++                    mstore(0x20, add(self.slot, FUNGIBLE_STATES_OFFSET))
++                    let stateSlot := keccak256(0x00, 0x40)
++                    sstore(
++                        stateSlot, or(shl(128, index), and(sload(stateSlot), 0xffffffffffffffffffffffffffffffff))
++                    )
++                }
++
++                // pop
+                 sstore(add(dataSlot, sub(len, 1)), 0)
+-                sstore(slot, sub(len, 1)) // @> VULN: swap-and-pop without updating the moved element's cached index
+-                // FIX: after the swap, set fungibleStates[moved].index = index (1-based)
++                sstore(slot, sub(len, 1))
+```
+
+**Why it stops the exploit.** The attack depends on `index(C)` still being 3 after A is
+removed and C has moved to slot 0. With the fix, removing A sets `index(C)` to 1, so the
+exploit's own check `require(index(C) == 3, "after A: C index stale")` reverts and the whole
+`run()` is rolled back. Done by hand on the patched code, the same two removals (A, then C)
+leave `fungibles = [B]` with `index(B) = 1`, B's 1-ether balance intact, and `appraise()`
+returning 1 ether, so B is never ghosted.
+
+**Provenance.** Cyfrin recommended setting `fungibleStates[moved].index = index` after the
+swap; Licredity shipped exactly that in assembly. The patch copies the shipped assembly. The
+one adjustment is the bit position: this reduction packs the state as `(index << 128) | balance`,
+so the index is shifted by 128 (not the real `FungibleState`'s 192) and the low 128 balance bits
+are kept. The other changed lines are comments that described the missing fix-up.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol](patch/src/test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.sol);
+[test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl_patch.sol](test/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_removeFungible_missingIndexFixup_corruptsArray` (control, original code) | PASS: B keeps a 1-ether mapping balance but is missing from `fungibles[]`; `appraise()` is below 1 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `after A: C index stale`; the same removals by hand leave B enumerated at index 1 and `appraise()` = 1 ether |
+| `test_patched_depositWithdrawKeepsArrayAndIndexesInSync` (functionality) | PASS: partial and full withdrawals of head and tail, re-deposits; every `fungibles[k]` has index `k + 1`, appraisal matches, all tokens returned |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PositionManager`. "Go to the fix" stops on the write that gives C
+its new index while A is being removed.
+
 ## Sources
 
 - [AuditVault finding #62348](https://github.com/Auditware/AuditVault/blob/main/findings/62348-swap-and-pop-without-index-fix-up-corrupts-positions-fungibl.md)

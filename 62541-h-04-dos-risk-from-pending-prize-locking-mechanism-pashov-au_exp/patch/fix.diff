@@ -1,0 +1,16 @@
+--- a/test/62541-h-04-dos-risk-from-pending-prize-locking-mechanism-pashov-au.sol
++++ b/test/62541-h-04-dos-risk-from-pending-prize-locking-mechanism-pashov-au.sol
+@@ -111,11 +111,8 @@
+         uint256 totalWeight = _totalActiveWeight();
+         uint256 pendingCount = (_prizeCount * weight) / totalWeight;
+ 
+-        // Ensure at least some prizes are allocated if weights allow it
+-        if (_prizeCount > 1 && pendingCount == 0 && weight > 0) { // @> min-guarantee reserves a scarce prize even when the weighted allocation is 0 -> locks the whole scarce supply
+-            pendingCount = 1;
+-        }
+-
++        // FIX: no forced minimum. A rarity whose weighted allocation rounds down to 0
++        // reserves nothing, so one spin cannot lock a scarce rarity's whole supply.
+         return pendingCount;
+     }
+ 

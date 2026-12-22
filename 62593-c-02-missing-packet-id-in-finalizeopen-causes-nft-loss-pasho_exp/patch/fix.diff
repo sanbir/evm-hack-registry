@@ -1,0 +1,15 @@
+--- a/test/62593-c-02-missing-packet-id-in-finalizeopen-causes-nft-loss-pasho.sol
++++ b/test/62593-c-02-missing-packet-id-in-finalizeopen-causes-nft-loss-pasho.sol
+@@ -107,9 +107,9 @@
+             this.approve(address(packetStore), packetId);
+ 
+             uint256[] memory packetIds = new uint256[](1);
+-            // Missing: packetIds[0] = packetId; FIX: packetIds[0] = packetId;
+-            // packetIds[0] remains 0 -> addPacketsToInventory reverts InvalidPacketType(0)
+-            packetStore.addPacketsToInventory(packetIds); // @> VULN: array never assigned packetId
++            packetIds[0] = packetId; // FIX: pass the packet being opened, not a zero-filled array
++            // packetIds[0] is now packetId -> addPacketsToInventory validates the real packet
++            packetStore.addPacketsToInventory(packetIds);
+         } else {
+             // slow path omitted
+         }

@@ -52,3 +52,64 @@ return supplyInterestSnapshot.interestAccrued + newInterestAccrued;
 ## Impact
 
 Every fresh account that receives the cTokens can claim the full accrued interest for a period it did not hold them. With a 2x index and a 200 ether reward balance, the attacker takes the entire balance instead of the 100 ether the position earned.
+
+## Fix
+
+**Force an interest claim for sender and receiver before cTokens move.** `transfer` now calls
+`claim` for `msg.sender` and for `to` before it changes `accountTokens`, so both accounts'
+`interestIndex` is the current `supplyIndex` when the balance moves. `claim` goes from
+`external` to `public` so `transfer` can call it; storage layout and the rest of the interface
+are unchanged.
+
+```diff
+-    function claim(address account) external returns (uint256 owed) {
++    function claim(address account) public returns (uint256 owed) {
+         owed = supplyInterestStoredInternal(account);
+         supplyInterest[account].interestIndex = supplyIndex;
+         supplyInterest[account].interestAccrued = 0;
+@@
+     function transfer(address to, uint256 amount) external {
++        claim(msg.sender); // FIX: force a claim for sender and receiver before the balance moves,
++        claim(to); // so both interestIndex values are set to the current supplyIndex
+         accountTokens[msg.sender] -= amount;
+         accountTokens[to] += amount;
+-        // Index is intentionally not written. The receiver keeps the old snapshot.
+         receiverIndexAfter = supplyInterest[to].interestIndex;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the receiver to hold 100 ether of cTokens while
+its `interestIndex` is still `1e18` and `supplyIndex` is `2e18`. The forced `claim(to)` pays
+the empty receiver 0 and sets its index to `2e18` before the tokens arrive, so its own claim
+afterwards is `100 * 2e18 / 2e18 - 100 = 0`. Only the holder's legitimate 100 ether is paid
+and 100 ether stays in the market. `Exploit.run()` then fails its own check that the receiver
+kept the stale index and reverts with `stale index`.
+
+**Provenance.** Hexens' FNG-11 recommends overriding the transfer hook to force a claim of
+interest rewards for both sender and receiver, and marks the finding Fixed
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2023-11-06-Fungify.md)).
+Fungify's fix commit is not public. Hexens' follow-up review (FNG-20 in the
+[November 2023 report](https://github.com/Hexens/Smart-Contract-Review-Public-Reports/blob/84e78849628ca0d9114b66bf886ae11d9e0f8a50/Fungify_Nov23_%28Public%29.pdf))
+says normal transfers now update both users' `supplyInterest` snapshot before balances move.
+The patch follows the FNG-11 recommendation and pays out through the existing `claim`. Storing
+`interestAccrued` without paying would lose interest in this model, because
+`supplyInterestStoredInternal` returns 0 once an account's balance is 0.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol](patch/src/test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol);
+[test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m_patch.sol](test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_transfer_double_claims_the_interest_market` (control, original code) | PASS: receiver index stays `1e18`, 200 ether paid, market emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale index`; the same calls replayed pay 100 ether, receiver index `2e18`, market keeps 100 ether |
+| `test_patched_transferSettlesInterestForBothSides` (functionality) | PASS: a transfer without a prior claim pays the sender its 100 ether; the receiver starts at `2e18` and earns 50 ether when the index reaches `3e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the `claim(to)` call that
+refreshes the receiver's index before the cTokens are credited.

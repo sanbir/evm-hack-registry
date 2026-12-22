@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make updatePool check the pool size the manager priced against",
+  "summary": "`updatePool` now takes a `currentPoolSize` argument and reverts unless it equals the stored `poolSize`, as Yuzu shipped for H-02. A redeem or deposit that lands between the manager reading the pool and the update changes `poolSize`, so a stale size can no longer be written back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Telos-Consilium/ouroboros-contracts/commit/85076ff47855346d23945e446cf4edac9bad41f9",
+    "note": "Pashov recommended making updatePool callable only while the protocol is paused and/or a cooldown after updates. Yuzu's fix commit 85076ff (\"fix: [H-02]\") does two things: it adds the currentPoolSize argument with an InvalidCurrentPoolSize revert, and it adds whenPaused. The patch adopts the compare check, which alone stops a stale size from being written. The PoC's model has no pause mechanism, so whenPaused is not modeled. The custom error is a require string, as in the rest of the model. Because the signature changes, the model's honest Manager now passes the 180 it read before the front-run as currentPoolSize; the Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol",
+      "patched": "patch/src/test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr.sol"
+    }
+  ],
+  "test": "test/62757-h-02-non-atomic-updatepool-enables-sandwich-attacks-and-extr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidCurrentPoolSize",
+    "label": "Reverts with InvalidCurrentPoolSize: user1 keeps exactly its 90, user2's 90 is untouched"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 71,
+    "title": "Fix: the stale pool size is rejected",
+    "text": "The manager passes 180 as the size it priced against, but user1's front-run redeem has already brought poolSize to 150. require(currentPoolSize == poolSize) fails, so the update reverts before poolSize is written and the share price never jumps."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same attack: user1 redeems 30 shares first",
+      "text": "Both users deposited 90. At the real pool of 180, 30 shares pay 30. poolSize falls to 150."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 79,
+      "title": "The front-run redeem is priced on the live pool",
+      "text": "shareAmt * poolSize / totalShares is 30, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The manager's updatePool transaction lands",
+      "text": "The manager still sends the update it prepared at 180: current size 180, new size 180, 10% yield rate."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 71,
+      "title": "Fix: 180 does not match the 150 in the pool",
+      "text": "currentPoolSize is 180, poolSize is 150, so updatePool reverts with InvalidCurrentPoolSize. The revert unwinds run(), so user1's back-run redeem at 72 never happens and user2's 90 stays fully backed."
+    }
+  ]
+}

@@ -79,6 +79,60 @@ The borrower receives 160 ether of raUSD that was reserved as interest for lende
 
 Set `reserve.totalUsage` from the normalized debt before `calculateUtilizationRate`. Deposit, withdraw, borrow, repay, and liquidation should all read the same accrued usage.
 
+## Fix
+
+**Refresh totalUsage to the accrued debt before computing utilization.** `updateInterestRatesAndLiquidity`
+now assigns `reserve.totalUsage = reserve.normalizedDebt` before it reads usage and divides by
+`totalLiquidity`. That is the only change: the storage layout, the interface, `deposit` and `settle`
+are as before.
+
+```diff
+         if (liquidityTaken > 0) {
+             reserve.totalLiquidity -= liquidityTaken;
+         }
++        reserve.totalUsage = reserve.normalizedDebt; // FIX: refresh usage to the accrued debt first
+         uint256 totalDebt = reserve.totalUsage;
+-        // @> VULN: utilization is calculated from stale totalUsage, not the interest-accrued debt
+         uint256 utilizationRate = calculateUtilizationRate(reserve.totalLiquidity, totalDebt);
+         currentUsageRate = utilizationRate;
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the 0.2 rate: stale usage 400 over the
+post-deposit liquidity 2000. With the fix, usage is set to the 800 of accrued debt first, so the
+rate is 0.4, `settle` charges `800 * 0.4 = 320` and the refund from the 320 escrow is 0. The run's
+check that it got the stale rate (`require(rate == 0.2 ether)`) reverts with `rate`, the whole run
+is rolled back, and the borrower holds 0 raUSD while the escrow keeps its 320. Running the same
+deposit and `settle` outside the exploit stores 0.4 and refunds 0.
+
+**Provenance.** Pashov's review marks H-03 as Resolved and recommends updating `reserve.totalUsage`
+before the utilization rate is computed. The fix commit is not public. Pashov's later
+[2025-11-27 review of Regnum Aurum](https://github.com/pashov/audits/blob/master/team/md/Regnum%20Aurum-security-review_2025-11-27.md)
+quotes the shipped `ReserveLibrary.updateInterestRatesAndLiquidity`, which now runs
+`reserve.totalUsage = IDebtToken(reserve.reserveDebtTokenAddress).totalSupply();` right before
+`calculateUtilizationRate(reserve.totalLiquidity, reserve.totalUsage)`. The debt token's total
+supply is the interest-accrued debt; in this model that value is `reserve.normalizedDebt`, so the
+patch assigns it at the same point.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol](patch/src/test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol);
+[test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper_patch.sol](test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_usage_refunds_160_ether` (control, original code) | PASS: rate 0.2, 160 charged, 160 refunded to the borrower |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `rate`; borrower holds 0, escrow 320; the same deposit then stores 0.4 and `settle` charges 320, refunds 0 |
+| `test_patched_depositRatesOnAccruedDebt` (functionality) | PASS: with usage equal to debt the rate is unchanged (0.2); with debt accrued to 800 the rate is 0.4 and a 400 prepayment refunds only the 80 excess |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the line that sets `totalUsage` to the
+accrued debt.
+
 ## How to reproduce
 
 ```bash

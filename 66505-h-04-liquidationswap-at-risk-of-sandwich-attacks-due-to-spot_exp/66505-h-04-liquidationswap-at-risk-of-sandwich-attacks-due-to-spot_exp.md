@@ -64,6 +64,114 @@ flowchart TD
 
 The stability pool is the loser on the liquidation swap. In this constant-product example it receives half of the pre-trade output, and the searcher extracts 600 index tokens. The report's concern is the same shape on a large RAAC-NFT liquidation, where `swapPercentage` is typically most of the seized index balance.
 
+## Fix
+
+**Take the liquidation's slippage floor from a pre-transaction price, not from get_dy.** `_swap`
+now values the clip at the pool's `price_oracle()`, the spot as it stood when the block began,
+and applies `slippageProtectionBps` to that value. The PoC's constant-product pool gains that
+Curve-style `price_oracle()` (three state variables appended after `reserve1`); `LiquidationSwap`'s
+storage, its external functions and the `Exploit` are unchanged. This follows the shape of the fix
+RAAC shipped ([`LiquidationSwap.sol`](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/main/contracts/core/pools/StabilityPool/LiquidationSwap.sol)):
+`expectedDy` no longer comes from `get_dy`.
+
+```diff
+     SwapToken public token1; // index
+     uint256 public reserve0;
+     uint256 public reserve1;
++    uint256 public lastPrice; // FIX: token0 per token1 (1e18) after the latest trade
++    uint256 public oraclePrice; // FIX: lastPrice as it stood when the current block began
++    uint256 public oracleBlock; // FIX: block in which oraclePrice was last rolled forward
+ 
+     constructor(SwapToken _token0, SwapToken _token1) {
+         token0 = _token0;
+     function sync() external {
+         reserve0 = token0.balanceOf(address(this));
+         reserve1 = token1.balanceOf(address(this));
++        _rollOracle();
++        lastPrice = reserve0 * 1e18 / reserve1;
++        if (oraclePrice == 0) oraclePrice = lastPrice; // FIX: the first sync seeds the oracle
+     }
+ 
++    /// @notice Like Curve's price_oracle(): token0 per token1 as of the start of this block.
++    /// Trades inside the current block (and so inside the current transaction) do not move it.
++    function price_oracle() public view returns (uint256) {
++        return block.number > oracleBlock ? lastPrice : oraclePrice;
++    }
++
++    function _rollOracle() internal {
++        if (block.number > oracleBlock) {
++            oraclePrice = lastPrice;
++            oracleBlock = block.number;
++        }
++    }
++
+     function get_dy(uint256 i, uint256 j, uint256 dx) public view returns (uint256) {
+         uint256 x = i == 0 ? reserve0 : reserve1;
+         uint256 y = j == 0 ? reserve0 : reserve1;
+     }
+ 
+     function exchange(uint256 i, uint256 j, uint256 dx, uint256 minDy) external returns (uint256 dy) {
++        _rollOracle();
+         dy = get_dy(i, j, dx);
+         require(dy >= minDy, "slippage");
+         SwapToken tin = i == 0 ? token0 : token1;
+         if (j == 0) reserve0 -= dy;
+         else reserve1 -= dy;
+         require(tout.transfer(msg.sender, dy), "push");
++        lastPrice = reserve0 * 1e18 / reserve1;
+     }
+ }
+ 
+     }
+ 
+     function _swap(address sender, uint256 amount) internal {
+-        uint256 expectedDy = liquidityPool.get_dy(1, 0, amount);
++        uint256 expectedDy = liquidityPool.price_oracle() * amount / 1e18; // FIX: value the clip at the pre-transaction price, not the in-transaction get_dy
+         if (expectedDy == 0) revert InvalidExchange();
+-        uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0; // @> VULN: haircut of the spot quote, which the sandwich already moved
++        uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0; // haircut of a quote the sandwich cannot move
+```
+
+**Why it stops the exploit.** The sandwich works because the floor is read from the same reserves
+the front-run just moved. With the fix the front-run still drops the live quote for 1000 index from
+500 to 250 crvUSD, but `price_oracle()` stays at 0.75 crvUSD per index for the rest of the block, so
+`expectedDy` is 750 and `minDy` is 742.5. The pool's real output of 250 fails `require(dy >= minDy,
+"slippage")`, and the revert unwinds the liquidation and the attacker's own front-run: the stability
+pool keeps its 1000 index and the attacker ends with the 1000 index it started with, not 1600.
+
+**Provenance.** Pashov's review marked H-04 Resolved and recommended applying the slippage
+percentage to a weighted-average price instead of the spot. RAAC's later `LiquidationSwap` computes
+`expectedDy = pricePerShare() * amount / crvUSD-USD price` from the RWA vault and a crvUSD oracle and
+no longer calls `get_dy`; Pashov's 2025-08-12 review of the same repository (L-01) also notes that
+`minDy` is now derived from `pricePerShare()`. The synthetic PoC has no vault or crvUSD oracle, and
+`LiquidationSwap` cannot be given one without changing the `Exploit` that deploys it, so the patch
+keeps the shipped shape (a linear valuation from a price the swap cannot move) and takes the price
+from a block-start `price_oracle()` on the PoC's pool, in the spirit of the audit's weighted-price
+recommendation. Like the shipped fix, the floor ignores price impact: an honest sale that is large
+against the pool (here the whole 1000 index, 500 crvUSD at a 0.75 oracle price) also falls below a
+1% floor, so such clips need a wider `slippageProtectionBps` or smaller swaps.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol](patch/src/test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol);
+[test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot_patch.sol](test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sandwich_extracts_600_index` (control, original code) | PASS: stability pool receives 250 crvUSD, attacker holds 1600 index (+600) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage`; `LiquidationSwap` keeps 1000 index, attacker keeps 1000 index and 0 crvUSD, pool reserves 1500 / 2000 |
+| `test_patched_honestLiquidationStillSells` (functionality) | PASS: a 10 index liquidation sells at the live quote, above the 7.425 crvUSD floor |
+| `test_patched_oracleFollowsPriceAcrossBlocks` (functionality) | PASS: a same-block trade leaves the oracle at 0.75; from the next block it reads the new spot and a liquidation clears there |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `expectedDy` line, which now reads
+0.75 from `price_oracle()` instead of the moved `get_dy`.
+
 ## How to reproduce
 
 ```bash

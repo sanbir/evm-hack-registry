@@ -87,6 +87,56 @@ The winner cannot take the **1** beetle the battle awarded. It stays locked in t
 
 Allow `markBeetleSafe` only while staking, or reject it when a battle for that token is already recorded. The fixed function reverts with `TooLate` in that case, and the claim transfers the beetle to the winner.
 
+## Fix
+
+**Refuse to mark a beetle safe once it is recorded in a battle.** `markBeetleSafe` gains one
+check: it reverts with `battle already recorded` when `battleOf[_tokenId]` is set, before it
+stores the shield. The check replaces the `VULN` comment line, so no other line moves; the
+ownership check, the claim, the storage layout and the interface are unchanged.
+
+```diff
+     function markBeetleSafe(uint256 _tokenId) public virtual {
+         if (isStaked[_tokenId] != msg.sender) revert InvalidTokenOwner();
+-        // @> VULN: no timing check, so the loser can shield this NFT after the battle
++        if (battleOf[_tokenId] != 0) revert("battle already recorded"); // FIX: no shield once the beetle is in a battle
+         safeBeetle[msg.sender] = _tokenId;
+ 
+         emit SafeBeetleUpdated(msg.sender, _tokenId);
+```
+
+**Why it stops the exploit.** The attack needs `markBeetleSafe(1)` to store the shield after
+battle 1 has named the opponent as the winner. With the fix that call reverts with
+`battle already recorded`, and `run()` reverts with it, so no shield is stored and the claim it
+used to block never runs. Taken step by step against the patched game, the post-battle mark
+reverts and `claimBeetleFromVictory(1)` transfers beetle 1 to the opponent (opponent balance
+**1**, game balance **0**). A beetle marked safe before any battle keeps its protection.
+
+**Provenance.** Shieldify recommended restricting `markBeetleSafe()` to the staking process, or
+requiring a signer authorization, so it cannot be used after a battle. Beetle marked C-01 Fixed at
+fix-review commit `b8ed61a`, but neither the fix-review repository nor the reviewed one is public,
+so the shipped code could not be checked. In this model a battle is recorded in `battleOf`, so the
+check rejects a token that already has a battle: the same rule as the PoC's `GameFixed` control,
+applied to the vulnerable `Game`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol](patch/src/test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol);
+[test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post_patch.sol](test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_opponent_receives_no_beetle` (control, original code) | PASS: opponent balance 0, 1 beetle locked in the game, still staked to the loser |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `battle already recorded`; no shield stored, no claim blocked, nothing locked |
+| `test_patched_winnerClaimsLostBeetle` | PASS: the post-battle mark reverts; the claim pays the opponent 1 beetle and clears the stake |
+| `test_patched_markSafeBeforeBattleStillWorks` | PASS: a staker marks and moves the shield before any battle; a stranger cannot; a pre-battle safe beetle is still protected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed game. "Go to the fix" stops on the battle check that now reverts.
+
 ## Sources
 
 - [AuditVault finding 62314](https://github.com/Auditware/AuditVault/blob/main/findings/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.md)

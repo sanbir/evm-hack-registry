@@ -84,6 +84,48 @@ The depositor's 10 WETH position is replaced by 10 native ETH sitting in the vau
 
 Set `useEth` on both exit calls from `TOKEN_1 == ETH_ADDRESS` or `TOKEN_2 == ETH_ADDRESS`, matching the mitigation in the Sherlock report.
 
+## Fix
+
+**Ask the Curve V2 pool for native ETH only when one of the vault's coins is native ETH.** Both Curve V2 exits in `_exitPool` (`remove_liquidity_one_coin` and `remove_liquidity`) pass `useEth = TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS` instead of `true`. The wrap step in `unstakeAndExitPool`, the storage layout and the interface are unchanged. This is the fix Notional shipped in notional-v4 ([commit 961d50b](https://github.com/notional-finance/notional-v4/commit/961d50b1db741455ffc0f3088ec20a00172f7cc7), then [commit 892c387](https://github.com/notional-finance/notional-v4/commit/892c387086245c97fc9a95272e35b6ab8d2933d6)).
+
+```diff
+         if (isSingleSided) {
+             exitBalances = new uint256[](_NUM_TOKENS);
+-            // Last two parameters are useEth = true and receiver = this contract
+-            exitBalances[_PRIMARY_INDEX] = CURVE_POOL.remove_liquidity_one_coin(poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], true, address(this)); // @> VULN: useEth hardcoded true
+-            // FIX: pass (TOKEN_1 == ETH_ADDRESS) instead of true
++            // Last two parameters are useEth and receiver = this contract. Check if one of the tokens
++            exitBalances[_PRIMARY_INDEX] = CURVE_POOL.remove_liquidity_one_coin(poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS, address(this));
++            // is ETH and have it return ETH in this case so that we can wrap it back into WETH if required.
+         } else {
+             exitBalances = new uint256[](_NUM_TOKENS);
+             ICurve2TokenPoolV2(CURVE_POOL).remove_liquidity(
+-                poolClaim, _minAmounts, true, address(this)
++                poolClaim, _minAmounts, TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS, address(this)
+             );
+         }
+```
+
+**Why it stops the exploit.** The vault's `TOKEN_1` is WETH and `TOKEN_2` is the other coin, so neither is the zero address and the exit now passes `useEth = false`. The pool pays coin 0 back as 10 WETH instead of 10 native ETH. `_burnShares` then measures a WETH delta of 10 WETH, the vault's ETH balance stays 0, and the PoC's `require(got == 0, "user was paid WETH")` reverts. A vault whose coin really is native ETH still gets ETH and wraps it in `unstakeAndExitPool`, as before.
+
+**Provenance.** The Sherlock issue lists [notional-v4 PR #26](https://github.com/notional-finance/notional-v4/pull/26/files) as the fix, but that PR only added comments around the exits and kept `useEth = true`. Notional changed the flag later on main: commit 961d50b set it to `TOKEN_1 == ETH_ADDRESS` on both calls, and commit 892c387 widened it to `TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS`. The patch uses that final expression and its comment, which is also the Sherlock report's mitigation.
+
+**Verified with Foundry.** Patched source: [patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol](patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re.sol). Test: [test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re_patch.sol](test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re_patch.sol).
+
+```bash
+cd 62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-re_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_weth_vault_receives_native_eth_and_pays_zero` (control, original code) | PASS: WETH delta 0, 10 ETH stuck in the vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `user was paid WETH`; the same deposit and redeem call the pool with `useEth = false` and withdraw 10 WETH, vault ETH balance 0 |
+| `test_patched_singleSidedRoundTripsReturnWeth` (functionality) | PASS: two depositors (4 and 6 WETH) each redeem exactly their deposit as WETH, all LP burned, no ETH left in the vault |
+| `test_patched_proportionalExitUsesWeth` (functionality) | PASS: the proportional `remove_liquidity` exit also passes `useEth = false` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the exit call, which now asks the pool for WETH instead of native ETH.
+
 ## How to reproduce
 
 ```bash

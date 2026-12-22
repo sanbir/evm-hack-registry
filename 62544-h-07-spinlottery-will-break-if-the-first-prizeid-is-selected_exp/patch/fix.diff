@@ -1,0 +1,15 @@
+--- a/test/62544-h-07-spinlottery-will-break-if-the-first-prizeid-is-selected.sol
++++ b/test/62544-h-07-spinlottery-will-break-if-the-first-prizeid-is-selected.sol
+@@ -141,10 +141,8 @@
+             delete pool.prizeData[prizeId];
+         }
+ 
+-        // If we've removed the first prize, increment firstPrizeId
+-        if (prizeId == pool.firstPrizeId) {
+-            pool.firstPrizeId++; // @> BUG: with nextPrizeId-- below, the window shrinks by 2 not 1; the moved survivor at the freed slot falls below firstPrizeId and is stranded forever
+-        }
++        // FIX: no firstPrizeId++ here. The freed slot now holds the last prize (or was the
++        // last slot), so the window only shrinks from the top: firstPrizeId stays where it is.
+ 
+         // Decrement nextPrizeId
+         pool.nextPrizeId--;

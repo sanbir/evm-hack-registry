@@ -1,0 +1,22 @@
+--- a/test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol
++++ b/test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol
+@@ -72,8 +72,8 @@
+                 (int24 nextTick, bool isInit) =
+                     this.nextInitializedTickWithinOneWord(currentTick, tickSpacing, true);
+ 
+-                // @> VULN: nextTick == tick_ breaks, so tick 60 is not crossed
+-                if (nextTick <= tick_) {
++                // FIX: nextTick == tick_ is crossed, so the price on tick 60 leaves [60, 120)
++                if (nextTick < tick_) {
+                     break;
+                 }
+ 
+@@ -87,7 +87,7 @@
+             }
+         }
+ 
+-        tick = tick_;
++        tick = lte && currentTick < tick_ ? currentTick : tick_;
+         liquidity = uint128(int128(uint128(liquidity)) + liquidityChange);
+     }
+ 

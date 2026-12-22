@@ -1,0 +1,13 @@
+--- a/test/62662-buffer-drainage-through-repeated-rebase-calls-due-to-stale-s.sol
++++ b/test/62662-buffer-drainage-through-repeated-rebase-calls-due-to-stale-s.sol
+@@ -192,7 +192,9 @@
+         if (oldD == newD) {
+             return 0;
+         } else if (oldD > newD) {
+-            poolToken.removeTotalSupply(oldD - newD, true, true); // @> drains buffer but never updates `balances`/`totalSupply`, so the SAME gap re-triggers every call
++            balances = _balances;
++            totalSupply = newD;
++            poolToken.removeTotalSupply(oldD - newD, true, true);
+             return 0;
+         } else {
+             balances = _balances;

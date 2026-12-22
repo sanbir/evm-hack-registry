@@ -1,0 +1,11 @@
+--- a/test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol
++++ b/test/66502-h-01-stabilitypool-functions-skip-the-latest-lendingpool-ind.sol
+@@ -150,7 +150,7 @@
+         validAmount(scaledAmount)
+         notBlacklisted(msg.sender)
+     {
+-        // @> VULN: poolIndex is read without lendingPool.updateState(), so accrued interest is not in the price
++        lendingPool.updateState(); // FIX: accrue pending interest into the index before pricing the deposit
+         uint256 poolIndex = ILendingPool(lendingPool).getNormalizedIncome();
+         uint256 userIndex = uint256(IRToken(rToken).getUserIndex(msg.sender));
+ 

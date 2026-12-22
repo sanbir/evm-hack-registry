@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to seize a position already touched in the current unlock",
+  "summary": "seize() no longer checks only whether `msg.sender` is the owner; it reverts with `CannotSeizeRegisteredPosition()` when the position was already registered earlier in the same unlock (by a borrow, a seize, or anything else that registers it). An owner can no longer borrow a position underwater and seize it in the same unlock, whoever makes the seize call.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Licredity/licredity-v1-core/commit/e9490bb3f82fdd829288a76af5d421c10570e6ba",
+    "note": "Licredity's fix for Cyfrin finding #62347 (PR #57, commit e9490bb, verified by Cyfrin): the `position.owner == msg.sender` check is replaced by `Locker.isRegistered(bytes32(positionId))` and the error becomes CannotSeizeRegisteredPosition() (selector 0x4c2e8700). Cyfrin's recommendation was to keep the owner check and add the registration check; we follow the shipped fix, which drops the owner check. The reduced model keeps registrations in the `registered` storage array instead of transient storage, so the patch adds `_isRegistered`, a loop over that array, in place of Locker.isRegistered. Nothing else changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol",
+      "patched": "patch/src/test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy.sol"
+    }
+  ],
+  "test": "test/62347-proxy-based-self-liquidation-creates-bad-debt-for-lenders-cy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CannotSeizeRegisteredPosition()",
+    "label": "Reverts with CannotSeizeRegisteredPosition(): no top-up minted, the pool keeps its 10 token, the attacker keeps only its 0.5"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 246,
+    "occurrence": 2,
+    "title": "Fix: seize refuses a position already registered in this unlock",
+    "text": "The attacker's borrow earlier in this unlock registered the position for the end-of-unlock health check. seize() now looks for that registration and reverts with CannotSeizeRegisteredPosition(). It no longer matters that the caller is the AttackerSeizer helper rather than the owner. The revert unwinds the seize, the borrow and the whole unlock, so no top-up is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 431,
+      "title": "Same attack: open a thinly-collateralized position",
+      "text": "run() starts as before. The attacker deposits 0.5 token of collateral into a new position and calls unlock() to borrow and seize in one transaction. A lender has already funded the pool with 10 token."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 372,
+      "title": "Borrow the position underwater inside unlock",
+      "text": "The attacker borrows 1.0 debt fungible against 0.5 collateral, as in the vulnerable run (value 0.5 < debt 1.0)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 168,
+      "title": "The borrow registers the position",
+      "text": "increaseDebtShare() records the position for the end-of-unlock health check, unchanged from the original code. The fix uses this record: the position has now been touched in this unlock."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 336,
+      "title": "Route the seize through the proxy",
+      "text": "The attacker calls seize() through the AttackerSeizer helper so that msg.sender is not the owner. The old owner check would have let this through."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 313,
+      "title": "seize finds the registration",
+      "text": "_isRegistered() scans the positions registered in this unlock and finds the one the borrow just added."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 246,
+      "title": "Fix: the self-liquidation reverts",
+      "occurrence": 2,
+      "text": "seize() reverts with CannotSeizeRegisteredPosition(). The whole unlock is rolled back: no 1.0 top-up is minted, the pool keeps all 10 token, and the attacker is left with its 0.5."
+    }
+  ]
+}

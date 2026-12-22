@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require msg.value to equal the amount bridgeOut queues",
+  "summary": "`bridgeOut` now starts with `require(msg.value == originalAmount, \"value\")`. A deposit can only be queued for the native value it actually carries, so a zero-value call can no longer record 10 ETH of debt ahead of Bob and be paid from his deposit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/camp/ae830654-5f2b-4d21-aba2-1de572092da6/index.html",
+    "note": "Quantstamp's Camp report (CAMP-1) recommends checking the deposit against msg.value, including the fees from CAMP-2. The client marked it fixed in 95fad25a5770015dba8595595249a9fe8257b35e, but Camp's repository is not public and the commit could not be read, so the patch follows the recommendation. The model has no bridging fee, so the check is msg.value == originalAmount (the same check the PoC's control contract uses). The patch replaces the VULN comment line with the require; line numbers, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol",
+      "patched": "patch/src/test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o.sol"
+    }
+  ],
+  "test": "test/62775-missing-check-of-msgvalue-in-bridgeout-function-allows-dos-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "value",
+    "label": "Reverts with value: the 0-value bridgeOut for 10 ETH is rejected, nothing is queued and the attacker receives 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 20,
+    "title": "Fix: bridgeOut requires msg.value == originalAmount",
+    "text": "The call asks to queue 10 ETH but carries msg.value 0. The require fails with value, so no debt is recorded ahead of Bob's deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same run: Bob's 10 ETH arrives as the call value",
+      "text": "The attacker does not deposit it yet. The bridge balance is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "bridgeOut is called for 10 ETH with msg.value 0",
+      "text": "As before, the attacker tries to be queued first without paying."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 20,
+      "title": "Fix: msg.value must equal originalAmount",
+      "text": "0 is not 10 ETH, so bridgeOut reverts with value. The whole run is rolled back: no queue entry, the bridge holds 0 and the attacker receives 0."
+    }
+  ]
+}

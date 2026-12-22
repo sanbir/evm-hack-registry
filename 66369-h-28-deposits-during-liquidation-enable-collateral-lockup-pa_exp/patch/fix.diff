@@ -1,0 +1,10 @@
+--- a/test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol
++++ b/test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol
+@@ -129,6 +129,7 @@
+ 
+     function depositAsset(address adapter_, bytes calldata data) external {
+         if (!vaultOpened[msg.sender]) revert VaultPositionNotOpened();
++        if (ERC20AssetAdapter(adapter_).liquidating(msg.sender)) revert DepositsDisabledDuringLiquidation(); // FIX: no deposits once liquidation has begun
+         ERC20AssetAdapter(adapter_).deposit(msg.sender, data);
+     }
+ }

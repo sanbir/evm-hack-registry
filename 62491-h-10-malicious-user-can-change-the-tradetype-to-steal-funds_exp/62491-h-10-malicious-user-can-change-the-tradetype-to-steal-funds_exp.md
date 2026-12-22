@@ -118,6 +118,57 @@ Trade memory trade = Trade({
 Notional fixed this in
 [notional-v4 PR #18](https://github.com/notional-finance/notional-v4/pull/18).
 
+## Fix
+
+**Hardcode the redemption trade type to EXACT_IN_SINGLE.** `executeRedemption` (the PoC's
+copy of `_executeRedemptionTrades`) builds the `Trade` with `TradeType.EXACT_IN_SINGLE`
+instead of the caller's `t.tradeType`. One line changes; the function signature, the
+`TradeParams` struct and the vault's storage stay as they were. This is the fix Notional
+shipped ([notional-v4 PR #18](https://github.com/notional-finance/notional-v4/pull/18)).
+
+```diff
+             // Always sell the entire exit balance to the primary token
+             if (exitBalances[i] > 0) {
+                 Trade memory trade = Trade({
+-                    tradeType: t.tradeType, // @> caller-controlled: EXACT_OUT flips amount to a buy amount
++                    tradeType: TradeType.EXACT_IN_SINGLE, // FIX: always sell exactly the exit balance
+                     sellToken: address(tokens[i]),
+                     buyToken: address(asset),
+                     amount: exitBalances[i],
+```
+
+**Why it stops the exploit.** The attack only works if the redeemer can make `amount`
+(the 1,000 DAI exit balance) mean "buy 1,000 asset". With the type fixed to
+`EXACT_IN_SINGLE`, the attacker's `EXACT_OUT_SINGLE` is ignored: the DEX pulls exactly the
+1,000 DAI exit balance and returns 1,000 / 100 = 10 asset. The same `run()` now completes
+with the attacker holding 10 asset (the fair amount) instead of 1,000, and the vault keeps
+99,000 of its 100,000 DAI instead of losing all of it.
+
+**Provenance.** PR #18 makes this exact one-line change in `_executeRedemptionTrades`, as
+the finding recommended. The same PR also hardcodes `EXACT_IN_SINGLE` in
+`AbstractWithdrawRequestManager._preStakingTrade` (the finding's second instance) and
+limits deposit trades to `EXACT_IN_SINGLE` or `STAKE_TOKEN`; the PoC models only the
+redemption path, so only that change is applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol](patch/src/test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds.sol);
+[test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds_patch.sol](test/62491-h-10-malicious-user-can-change-the-tradetype-to-steal-funds_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_exactOutFlip_drainsVault` (control, original code) | PASS: the flip yields 1,000 asset (fair 10) and drains 100,000 DAI from the vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the redemption yields 10 asset; only the 1,000 DAI exit balance leaves the vault, which keeps 99,000 DAI |
+| `test_patched_honestRedemptionStillWorks` (functionality) | PASS: 3 asset passed through plus 2,500 DAI sold for 25 asset; the redeemer receives 28 asset |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay
+the same attack against the fixed vault. "Go to the fix" stops on the `tradeType` line, which
+now ignores the redeemer's `EXACT_OUT_SINGLE`.
+
 ## References
 
 - Sherlock 2025-06-notional-exponent, issue #715: https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/715

@@ -1,0 +1,22 @@
+--- a/test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol
++++ b/test/62380-fng-17-cerc20interestmarket-collateral-can-be-directly-used.sol
+@@ -90,7 +90,7 @@
+         payInterestInternal(borrowMarket, payer, interestAmount);
+     }
+ 
+-    // Quoted from CErc20InterestMarket.payInterestInternal. No redeem check.
++    // Quoted from CErc20InterestMarket.payInterestInternal, with the redeem health check added.
+     function payInterestInternal(address borrowMarket, address payer, uint256 interestAmount) internal {
+         if (interestAmount == 0) {
+             return;
+@@ -104,8 +104,8 @@
+ 
+         uint256 balancePayer = accountTokens[payer];
+         require(balancePayer >= interestTokens, "insufficient payer reserve");
+-        // Collateral is spent here. redeem's health check is not called.
+-        accountTokens[payer] = balancePayer - interestTokens; // @> VULN: collateral is reduced with no isRedeemAllowed health check
++        require(comptroller.isRedeemAllowed(address(this), payer, interestTokens) == 0, "redeem not allowed"); // FIX: same health check as redeem
++        accountTokens[payer] = balancePayer - interestTokens;
+ 
+         uint256 totalVirtual_ = totalVirtual;
+         uint256 heldBalance;

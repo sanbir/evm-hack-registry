@@ -67,6 +67,46 @@ The attacker is paid 100e18 of fees. The honest in-range position is paid 0. The
 
 Break only when `nextTick < tick`, and store the post-cross tick `nextTick - 1` when moving down.
 
+## Fix
+
+**Cross an initialized tick the price lands on, and store the post-cross tick.** `adjustToTick` breaks only when `nextTick < tick`, so a swap that ends exactly on initialized tick 60 crosses it, and a downward move that crossed its target stores `nextTick - 1`. Nothing else in `RangePool` changes (same storage, same functions). The `<` comparison is the fix BMX shipped for this finding ([deli-swap-contracts PR #19](https://github.com/morphex-labs/deli-swap-contracts/pull/19)).
+
+```diff
+-                // @> VULN: nextTick == tick_ breaks, so tick 60 is not crossed
+-                if (nextTick <= tick_) {
++                // FIX: nextTick == tick_ is crossed, so the price on tick 60 leaves [60, 120)
++                if (nextTick < tick_) {
+                     break;
+                 }
+```
+
+```diff
+-        tick = tick_;
++        tick = lte && currentTick < tick_ ? currentTick : tick_;
+         liquidity = uint128(int128(uint128(liquidity)) + liquidityChange);
+```
+
+**Why it stops the exploit.** The swap targets tick 60 and the bitmap returns nextTick 60. `60 < 60` is false, so the loop crosses tick 60: its liquidityNet is removed, `crossed` becomes true and `currentTick` becomes 59. The gauge stores 59, so `[60, 120)` is out of range. The exploit's own check `landed == 60` reverts with `not desynced` before `pay`, and the attacker is paid nothing. Replaying the same steps without that check pays the 100e18 to the honest `[0, 60)` position and 0 to `[60, 120)`.
+
+**Provenance.** BMX changed the break from `nextTick <= tick` to `nextTick < tick` in PR #19 (merge commit `577f901`); the finding's Mitigation section is empty. In BMX's library the target tick is the PoolManager's slot0 tick. This PoC's model passes the target tick 60 itself, so the patch also stores the post-cross tick when a downward move crossed its target. BMX wrote out that rule in commit [`a4c39a7`](https://github.com/morphex-labs/deli-swap-contracts/commit/a4c39a703efa90b80e086ea7bc3daaad0b2bee17) ("align setting final tick as in v4 pool.sol") and later went back to storing the slot0 tick. The `lte &&` guard keeps upward moves storing their target; the file's `RangePoolFixed` control does not have it.
+
+**Verified with Foundry.** Patched source: [patch/src/test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol](patch/src/test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading.sol). Test: [test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading_patch.sol](test/62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading_patch.sol).
+
+```bash
+cd 62812-h-5-rangepooladjusttotick-desyncs-when-nexttick-tick-leading_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_the_out_of_range_position` (control, original code) | PASS: the gauge stores tick 60, the attacker is paid 100e18, the honest LP 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `not desynced`, attacker paid 0; the same steps without the check store tick 59 and pay the honest LP 100e18 |
+| `test_patched_swapInsideRangeKeepsTarget` (functionality) | PASS: a swap to 70 crosses nothing, stores 70, and pays `[60, 120)` |
+| `test_patched_swapPastTickCrosses` (functionality) | PASS: a swap to 30 crosses 60, stores 30, and pays `[0, 60)` |
+| `test_patched_upwardMoveStoresTarget` (functionality) | PASS: a move up from 90 to 100 stores 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" shows the `nextTick < tick_` comparison that lets the loop cross tick 60.
+
 ## How to reproduce
 
 ```bash

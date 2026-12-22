@@ -1,0 +1,54 @@
+--- a/test/62756-h-01-pending-withdrawals-in-yuzuilp-contract-are-not-conside.sol
++++ b/test/62756-h-01-pending-withdrawals-in-yuzuilp-contract-are-not-conside.sol
+@@ -90,8 +90,8 @@
+     struct RedeemOrder {
+         address receiver;
+         address owner;
+-        uint256 tokens; // escrowed shares (still counted in totalSupply -- the bug)
+-        uint256 assets; // asset amount FIXED at creation (pre-yield price)
++        uint256 tokens; // escrowed shares (still counted in totalSupply until filled)
++        uint256 assets; // asset amount paid, set when the order is filled (FIX)
+         bool finalized;
+     }
+ 
+@@ -155,9 +155,9 @@
+             revert ExceededMaxRedeemOrder(owner, tokens, maxTokens);
+         }
+ 
+-        uint256 assets = previewRedeemOrder(tokens); // @> asset value FIXED at current pre-yield price; the redeemed shares are NOT excluded from totalAssets()/totalSupply(), so they keep accruing yield the withdrawer never receives
++        uint256 assets = previewRedeemOrder(tokens); // FIX: only a quote at the current price; the order no longer locks this amount in
+         address caller = _msgSender();
+-        uint256 orderId = _createRedeemOrder(caller, receiver, owner, tokens, assets);
++        uint256 orderId = _createRedeemOrder(caller, receiver, owner, tokens, 0); // FIX: record no asset amount at creation
+ 
+         emit CreatedRedeemOrder(caller, receiver, owner, orderId, assets, tokens);
+ 
+@@ -167,14 +167,14 @@
+ 
+     /// @notice Escrows the redeemed shares into the vault. They remain part of
+     ///         totalSupply (and their assets part of totalAssets) while pending
+-    ///         -- this is precisely the accounting the finding says must be
+-    ///         excluded. Records the pre-yield `assets_` for payout at finalize.
++    ///         and keep earning yield, so the payout is priced from `tokens`
++    ///         when the order is filled, not from the creation-time price.
+     function _createRedeemOrder(address, /*caller*/ address receiver, address owner, uint256 tokens, uint256 assets_)
+         internal
+         returns (uint256)
+     {
+         balanceOf[owner] -= tokens;
+-        balanceOf[address(this)] += tokens; // escrow; totalSupply unchanged (bug)
++        balanceOf[address(this)] += tokens; // escrow; still in totalSupply until filled
+         orders.push(RedeemOrder({receiver: receiver, owner: owner, tokens: tokens, assets: assets_, finalized: false}));
+         return orders.length - 1;
+     }
+@@ -185,8 +185,8 @@
+         require(!o.finalized, "finalized");
+         o.finalized = true;
+ 
+-        uint256 payout = o.assets; // consequence: pays the stale, fixed pre-yield amount, ignoring the yield the escrowed shares accrued while pending
+-
++        uint256 payout = previewRedeemOrder(o.tokens); // FIX: price the escrowed shares at fill time, so the yield they earned while pending is paid out
++        o.assets = payout; // FIX: record the amount actually paid
+         balanceOf[address(this)] -= o.tokens;
+         totalSupply -= o.tokens; // burn escrowed shares only now
+         asset.transfer(o.receiver, payout);

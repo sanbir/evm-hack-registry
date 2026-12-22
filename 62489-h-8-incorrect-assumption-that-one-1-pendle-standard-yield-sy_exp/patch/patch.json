@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price PT with the asset-per-PT rate, never the SY-per-PT rate",
+  "summary": "`_getPTRate()` now always returns `getPtToAssetRate`, the rate in the asset that the Chainlink feed prices, instead of `getPtToSyRate` when `useSyOracleRate` is set. The oracle no longer treats 1 SY as 1 Yield Token, so PT collateral is valued at its true price and cannot back more debt than it is worth.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/689",
+    "note": "The finding (Sherlock 2025-06 Notional Exponent, issue #689) gives no mitigation, and Notional disputed it as Won't Fix: the team said it would manage the risk through parameter choice (always redeem SY to its matching token and review each SY's redemption before listing), not code. No code change was shipped. The patch is ours: it removes the named cause by pricing PT only in the SY's asset (getPtToAssetRate), the remedy the registry write-up's Remediation section and the PoC's own PendlePTOracleFixed control use. `useSyOracleRate` and the constructor are kept so the interface and the exploit stay unchanged; the flag is simply no longer read."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol",
+      "patched": "patch/src/test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy.sol"
+    }
+  ],
+  "test": "test/62489-h-8-incorrect-assumption-that-one-1-pendle-standard-yield-sy_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No bad debt: 1000 PT is valued at 1000, the borrower can draw only 1000 and the sink receives 0 BAD-DEBT"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 98,
+    "title": "Fix: the PT rate is asset per PT, not SY per PT",
+    "text": "The oracle was deployed with useSyOracleRate = true, exactly as in the vulnerable run, but _getPTRate() no longer reads getPtToSyRate (1.25 SY per PT). It takes getPtToAssetRate, 1.00 asset per PT, which is the unit the Chainlink feed prices. Nothing assumes 1 SY == 1 Yield Token any more."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same setup: oracle configured with useSyOracleRate = true",
+      "text": "run() deploys the same tokens, rate doubles (1 SY = 0.8 asset, so 1.25 SY per PT and 1.00 asset per PT) and the PendlePTOracle with the SY-rate flag set."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Borrower posts 1000 PT as collateral",
+      "text": "1000 PT, truly worth 1000 asset, is deposited into the collateral market, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 104,
+      "occurrence": 3,
+      "title": "Read the Yield Token's USD price (Chainlink)",
+      "text": "The market asks the oracle to value the PT. The feed returns $1.00 for the asset."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 98,
+      "title": "Fix: take the asset-per-PT rate",
+      "text": "_getPTRate() returns getPtToAssetRate = 1.00 asset per PT instead of 1.25 SY per PT."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 107,
+      "title": "PT priced at its true $1.00",
+      "text": "answer = 1.00 asset per PT x $1.00 = $1.00 per PT, so 1000 PT is valued at 1000, not 1250."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "Borrow is capped at the true collateral value",
+      "text": "The borrower draws the full limit, which is now 1000 asset: exactly what the collateral is worth."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "No bad debt",
+      "text": "The shortfall is 1000 - 1000 = 0, so the sink receives 0 BAD-DEBT and the suppliers lose nothing."
+    }
+  ]
+}

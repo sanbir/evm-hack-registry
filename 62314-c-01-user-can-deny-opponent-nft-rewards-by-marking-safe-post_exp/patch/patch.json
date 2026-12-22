@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to mark a beetle safe once it is recorded in a battle",
+  "summary": "`markBeetleSafe` now reverts with `battle already recorded` when `battleOf[_tokenId]` is set, before it stores the shield. A loser can no longer protect a beetle after the battle names a winner, so `claimBeetleFromVictory` transfers it as intended.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beetle-Security-Review.md",
+    "note": "Shieldify recommended restricting markBeetleSafe() to the staking process (or a signer authorization) so it cannot be used after a battle. Beetle marked C-01 Fixed at fix-review commit b8ed61a in transmental/beetlegame-contracts, but neither that repository nor the reviewed rshtirmer/BeetleGame-Contracts is public, so the shipped code could not be checked. In this model a battle is recorded in battleOf, so the check rejects a token that already has a battle, the same rule as the PoC's GameFixed control. One comment line in Game.markBeetleSafe becomes the check; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol",
+      "patched": "patch/src/test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post.sol"
+    }
+  ],
+  "test": "test/62314-c-01-user-can-deny-opponent-nft-rewards-by-marking-safe-post_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "battle already recorded",
+    "label": "Reverts with battle already recorded: no shield is stored, and no beetle is staked or locked after the rollback"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 87,
+    "title": "Fix: a beetle in a recorded battle cannot be marked safe",
+    "text": "markBeetleSafe now checks battleOf before it stores the shield. Battle 1 already holds token 1, so the new check reverts with battle already recorded. safeBeetle is never written, and the revert unwinds run(), so the claim that the shield used to block never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same run: mint the attacker's beetle",
+      "text": "run() starts as before. Beetle 1 is minted to the loser; it is the NFT the winner should be able to take."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Stake it in the game",
+      "text": "The beetle moves into the game and is recorded as staked by the attacker, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The attacker has already lost",
+      "text": "Battle 1 names the opponent as the winner and this beetle as the stake. battleOf[1] is now 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Try to mark the lost beetle safe",
+      "text": "The loser calls markBeetleSafe on token 1 after the battle, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "The stake-owner check still passes",
+      "text": "The caller did stake token 1, so the ownership check is satisfied. In the vulnerable code this was the only check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 87,
+      "title": "Fix: the shield is refused",
+      "text": "battleOf[1] is set, so the new check reverts with battle already recorded. No shield is stored, and the revert rolls back the whole run, so the shield that blocked the opponent's claim never exists."
+    }
+  ]
+}

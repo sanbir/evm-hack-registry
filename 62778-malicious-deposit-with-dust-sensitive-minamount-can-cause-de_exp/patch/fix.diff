@@ -1,0 +1,10 @@
+--- a/test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol
++++ b/test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol
+@@ -24,6 +24,7 @@
+ 
+     function bridgeOut(address to, uint256 originalAmount, uint256 minAmount) external payable {
+         require(msg.value == originalAmount, "value");
++        require(minAmount <= _removeDust(originalAmount), "minAmount exceeds dust-adjusted amount"); // FIX: reject a minAmount the release can never pay
+         queue.push(Deposit({user: to, amount: originalAmount, minAmount: minAmount}));
+     }
+ 

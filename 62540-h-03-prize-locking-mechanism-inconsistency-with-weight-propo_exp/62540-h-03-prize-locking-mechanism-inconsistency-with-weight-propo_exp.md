@@ -61,3 +61,73 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Reserve a prize in every active rarity when a spin is locked.** `lockPrizesForSpin()` now locks
+one prize in every active rarity instead of one in each of the first `prizeCount` rarities, and
+`fulfillRandomness()` awards the drawn prize and releases the spin's other reservations.
+`calculateSpinCost()`, `determineRarity()`, the storage layout and the interface are unchanged
+(the `prizeCount` parameter stays, unused). This is the lock RipIt shipped, as described by
+Pashov's follow-up review of the fixed code
+([RipIt review 2025-05-10](https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md)).
+
+```diff
+-    // ── faithful double of the buggy lock: ignores weight proportions. With
+-    //    prizeCount = 1 it reserves a prize only for rarity 1 (the `1:0:0` case
+-    //    described in the finding); higher rarities are left with zero. ──
+-    function lockPrizesForSpin(uint256 prizeCount) external {
++    // ── PATCHED lock: determineRarity can draw ANY active rarity, so a spin
++    //    reserves one prize in EVERY active rarity, whatever prizeCount is
++    //    (`1:1:1` for the finding's 80/10/10 split instead of `1:0:0`). ──
++    function lockPrizesForSpin(uint256 /* prizeCount */) external {
+         for (uint8 i = 1; i <= maxRarityId; i++) {
+-            if (i <= prizeCount) {
++            if (rarityConfigs[i].active) { // FIX: back every rarity the weighted draw can land on
+                 lockedPrizes[i] += 1;
+             }
+         }
+@@
+     function fulfillRandomness(uint256 randomValue) external returns (uint8) {
+         uint8 rarity = determineRarity(randomValue);
+         require(lockedPrizes[rarity] > 0, "PrizeNotLocked");
+-        lockedPrizes[rarity] -= 1;
++        for (uint8 i = 1; i <= maxRarityId; i++) if (lockedPrizes[i] > 0) lockedPrizes[i] -= 1; // FIX: award the drawn prize, release the spin's other reservations
+         return rarity;
+     }
+```
+
+**Why it stops the exploit.** The attack needs a spin whose lock is `1:0:0` while the weighted
+draw can still return rarity 2 or 3. With the fix, `lockPrizesForSpin(1)` on the 80/10/10 split
+locks `1:1:1`, so whichever rarity the VRF value lands on has a reserved prize. The exploit's own
+check for the unbacked lock fails and `run()` reverts with `lock not 1:0:0`; no stuck spin cost
+is recorded. Run without that check, the same spin (cost 0.023e18) with VRF value 85 settles on
+rarity 2 instead of reverting with `PrizeNotLocked`, and all three reservations are released.
+
+**Provenance.** The H-03 recommendation is only "Revise the logic of lock mechanism", and the
+finding is marked Resolved. The fix-review commit (`2c22ac3f` in `ripdotfun/rip-it-core`) is not
+public. Pashov's follow-up review of that commit describes the shipped lock: one `spin()` sets
+`pendingCount` to 1 in every rarity pool (L-21), and `fulfillRandomness()` decreases
+`pendingCount` for every active rarity (L-18). The patch applies that shape to this PoC's lock
+double. Releasing only rarities that hold a reservation, instead of every currently active
+rarity, is our change: it avoids the underflow L-18 describes when a rarity is activated between
+the lock and the settlement.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol](patch/src/test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol);
+[test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo_patch.sol](test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_prizeLockWeightMismatch_dos` (control, original code) | PASS: lock is `1:0:0`, the rarity-2 spin cannot settle; stuck spin cost 0.023e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `lock not 1:0:0`; no stuck spin cost recorded |
+| `test_patched_higherRaritySpinSettles` (the exploit's step without its check) | PASS: lock is `1:1:1`, VRF value 85 settles on rarity 2, all reservations released |
+| `test_patched_spinsSettleForEveryRarity` (lottery still works) | PASS: rarities 1, 2 and 3 each settle, no reservation leaks, two spins in flight settle, an inactive rarity is neither locked nor drawn, an unlocked spin still reverts with `PrizeNotLocked` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed lock. "Go to the fix" stops where rarity 2 gets its reserved prize.

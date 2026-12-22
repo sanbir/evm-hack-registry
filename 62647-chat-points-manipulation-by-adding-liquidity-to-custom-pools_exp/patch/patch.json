@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only accept the official WETH/SVF pool key attached to this hook in addLiquidity",
+  "summary": "`addLiquidity` now requires `key.hooks == address(this)` and the official WETH/SVF currency pair before it sizes the deposit or awards chat points. A custom pool key with an attacker's hook reverts with `invalid hook`, so the discounted-cost path can no longer mint points.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools.md",
+    "note": "Spearbit (Semantic Layer review, May 2025, https://github.com/spearbit/portfolio/blob/master/pdfs/Semantic-Layer-Spearbit-Security-Review-May-2025.pdf) recommended validating the user-supplied pool keys so they correspond to the expected Uniswap V4 pool that uses SVFHook. Semantic Layer answered 'Fixed in PR 5' and Spearbit verified it, but the PR is in a non-public repository, so its code is not available. The patch implements the recommendation in the reduced contract: it checks the key's hook and currency pair at the top of addLiquidity (the two checks the PoC's own comment names). The now-unreachable discounted branch is left in place to keep the diff and line numbers minimal."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools.sol",
+      "patched": "patch/src/test/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools.sol"
+    }
+  ],
+  "test": "test/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid hook",
+    "label": "Reverts with invalid hook: no chat points minted, the attacker keeps its 1% WETH/SVF"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 93,
+    "title": "Fix: addLiquidity rejects a pool key with another hook",
+    "text": "The first thing addLiquidity now does is require key.hooks == address(this). The attacker's key points at 0xBAD, not SVFHook, so the call reverts with invalid hook before any cost is computed, any token moves or any chat point is credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same attack: attacker holds only ~1% of the capital",
+      "text": "run() starts as before: the Exploit holds 10 WETH and 10 SVF (plus 1 wei), far below the 1000 of each that honest liquidity of this size costs."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Build the custom pool key",
+      "text": "The key uses the real WETH/SVF pair but sets hooks to the attacker's address 0xBAD instead of SVFHook."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "addLiquidity with the custom key",
+      "text": "The Exploit asks for 1000e18 liquidity through the custom key, expecting the discounted 1% cost and full points."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 93,
+      "title": "Fix: the key's hook is checked first",
+      "text": "require(key.hooks == address(this)) fails. The whole run reverts with invalid hook: chatPoints and totalPoints stay 0 and no WETH or SVF leaves the attacker."
+    }
+  ]
+}

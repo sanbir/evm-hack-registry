@@ -1,0 +1,14 @@
+--- a/test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol
++++ b/test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol
+@@ -72,9 +72,9 @@
+     }
+ 
+     function requestWithdraw(uint256 amount) external {
++        require(rToken.balanceOf(msg.sender) >= amount, "Insufficient balance for withdrawal request"); // FIX: only queue tokens you hold
+         Timelock storage t = timelock[msg.sender];
+-        t.amount = amount; // @> VULN: [S2] no RToken balance check. Bob can queue 1000 while holding 0.
+-        // FIX: require(rToken.balanceOf(msg.sender) >= amount).
++        t.amount = amount;
+         t.readyAt = uint64(block.timestamp + parameters.withdrawTimelockDuration); // [S3]
+         t.expireAt = uint64(block.timestamp + parameters.withdrawTimelockDuration + parameters.withdrawTimelockDelay);
+     }

@@ -1,0 +1,125 @@
+--- a/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol
++++ b/test/62484-h-3-dinerowithdrawrequestmanager-vulnerable-to-token-overwit.sol
+@@ -129,8 +129,7 @@
+ }
+ 
+ contract DineroWithdrawRequestManager {
+-    uint16 internal s_batchNonce;
+-    uint256 internal constant MAX_BATCH_ID = type(uint120).max;
++    uint16 internal s_batchNonce; // unused since the fix, kept for the storage layout
+     IPirexETH public immutable PirexETH;
+     UpxETH public immutable upxETH;
+     PxETH public immutable pxETH;
+@@ -151,22 +150,13 @@
+     }
+ 
+     function _initiateWithdrawImpl(address, uint256 amountToWithdraw, bytes calldata) internal returns (uint256) {
+-        uint256 initialBatchId = PirexETH.batchId();
+-        pxETH.approve(address(PirexETH), amountToWithdraw);
+-        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
+-        uint256 finalBatchId = PirexETH.batchId();
+-        uint256 nonce = ++s_batchNonce;
+-        require(initialBatchId < MAX_BATCH_ID);
+-        require(finalBatchId < MAX_BATCH_ID);
+-        // Initial and final batch ids may overlap between requests so the nonce is used to ensure uniqueness
+-        return nonce << 240 | initialBatchId << 120 | finalBatchId;
++        // FIX: every request gets its own holder, so its upxETH never shares a balance with another request
++        DineroCooldownHolder holder = new DineroCooldownHolder(PirexETH, upxETH, pxETH, WETH);
++        pxETH.approve(address(holder), amountToWithdraw);
++        holder.startCooldown(amountToWithdraw);
++        return uint256(uint160(address(holder)));
+     }
+ 
+-    function _decodeBatchIds(uint256 requestId) internal pure returns (uint256 initialBatchId, uint256 finalBatchId) {
+-        initialBatchId = requestId >> 120 & MAX_BATCH_ID;
+-        finalBatchId = requestId & MAX_BATCH_ID;
+-    }
+-
+     function finalizeWithdraw(uint256 requestId) external returns (uint256 claimed) {
+         (uint256 tokensClaimed, bool finalized) = _finalizeWithdrawImpl(requestAccount[requestId], requestId);
+         require(finalized, "not finalized");
+@@ -177,26 +167,23 @@
+     function _finalizeWithdrawImpl(address, uint256 requestId) internal returns (uint256 tokensClaimed, bool finalized) {
+         finalized = canFinalizeWithdrawRequest(requestId);
+         if (finalized) {
+-            (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
+-            for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+-                uint256 assets = upxETH.balanceOf(address(this), i); // @> VULN: whole batch balance, not this request's share. FIX: use upxETHBalanceOfRequest[requestId][i].
+-                if (assets == 0) continue;
+-                PirexETH.redeemWithUpxEth(i, assets, address(this));
+-                tokensClaimed += assets;
+-            }
++            DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++            // FIX: the holder redeems its own upxETH, which is only this request's share of each batch
++            (tokensClaimed, finalized) = holder.finalizeCooldown();
+         }
+-        WETH.deposit{value: tokensClaimed}();
+     }
+ 
+     function canFinalizeWithdrawRequest(uint256 requestId) public view returns (bool) {
+-        (uint256 initialBatchId, uint256 finalBatchId) = _decodeBatchIds(requestId);
++        DineroCooldownHolder holder = DineroCooldownHolder(payable(address(uint160(requestId))));
++        uint256 initialBatchId = holder.initialBatchId();
++        uint256 finalBatchId = holder.finalBatchId();
+         uint256 totalAssets;
+         for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
+             IPirexETH.ValidatorStatus st = PirexETH.status(PirexETH.batchIdToValidator(i));
+             if (st != IPirexETH.ValidatorStatus.Dissolved && st != IPirexETH.ValidatorStatus.Slashed) {
+                 return false;
+             }
+-            totalAssets += upxETH.balanceOf(address(this), i);
++            totalAssets += upxETH.balanceOf(address(holder), i);
+         }
+         return PirexETH.outstandingRedemptions() > totalAssets;
+     }
+@@ -255,5 +242,50 @@
+         weth.transfer(SINK, stolen);
+         require(weth.balanceOf(SINK) == 24 ether, "sink");
+         require(weth.balanceOf(address(victim)) == 16 ether, "victim weth");
++    }
++}
++
++// FIX: one holder per withdrawal request (Notional's DineroCooldownHolder). PirexETH mints this
++// request's upxETH to the holder, so the holder's balance of a shared batch is only its own part.
++contract DineroCooldownHolder {
++    address public immutable manager;
++    IPirexETH public immutable PirexETH;
++    UpxETH public immutable upxETH;
++    PxETH public immutable pxETH;
++    WETH9 public immutable WETH;
++    uint256 public initialBatchId;
++    uint256 public finalBatchId;
++
++    constructor(IPirexETH _pirex, UpxETH _up, PxETH _px, WETH9 _weth) {
++        manager = msg.sender;
++        PirexETH = _pirex;
++        upxETH = _up;
++        pxETH = _px;
++        WETH = _weth;
+     }
++
++    function startCooldown(uint256 amountToWithdraw) external {
++        require(msg.sender == manager, "manager");
++        require(initialBatchId == 0 && finalBatchId == 0);
++        pxETH.transferFrom(manager, address(this), amountToWithdraw);
++        initialBatchId = PirexETH.batchId();
++        pxETH.approve(address(PirexETH), amountToWithdraw);
++        PirexETH.initiateRedemption(amountToWithdraw, address(this), false);
++        finalBatchId = PirexETH.batchId();
++    }
++
++    function finalizeCooldown() external returns (uint256 tokensClaimed, bool finalized) {
++        require(msg.sender == manager, "manager");
++        for (uint256 i = initialBatchId; i <= finalBatchId; i++) {
++            uint256 assets = upxETH.balanceOf(address(this), i);
++            if (assets == 0) continue;
++            PirexETH.redeemWithUpxEth(i, assets, address(this));
++            tokensClaimed += assets;
++        }
++        WETH.deposit{value: tokensClaimed}();
++        WETH.transfer(manager, tokensClaimed);
++        finalized = true;
++    }
++
++    receive() external payable {}
+ }

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a FULL_RESTRICTED caller in the vault's deposit check",
+  "summary": "Vault._deposit() now also reverts with OperationNotAllowed when the caller (msg.sender) holds FULL_RESTRICTED_STAKER_ROLE. The mint path calls _update(address(0), receiver, …), so the existing _update gate never sees the caller; checking the caller in _deposit closes that gap, and a blacklisted user can no longer mint shares to a clean receiver.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Kann-Audits/Kann-Audits/blob/main/reports/md-format/ManifestFinance-security-review_2025-08-26.md",
+    "note": "The Kann report's H-01 has no Recommendation section; it states that the deposit path 'fails to check if the msg.sender is restricted role', and the team response is only 'Fixed.' with no commit (the ManifestFinance code is not public; a web search found no repository). The patch adds exactly that missing check: the caller's FULL_RESTRICTED_STAKER_ROLE is tested in the vault's existing _deposit override, next to its SOFT_RESTRICTED checks, which is also the caller-side check the PoC's own VaultFixed control uses. The receiver needs no new check: _update already rejects a FULL_RESTRICTED `to`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62716-h-01-full-restricted-users-can-still-deposit-kann-none-manif.sol",
+      "patched": "patch/src/test/62716-h-01-full-restricted-users-can-still-deposit-kann-none-manif.sol"
+    }
+  ],
+  "test": "test/62716-h-01-full-restricted-users-can-still-deposit-kann-none-manif_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OperationNotAllowed()",
+    "label": "Reverts with OperationNotAllowed(): the blacklisted caller's deposit is rejected and no vault shares are minted to the clean receiver"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 220,
+    "title": "Fix: the deposit check now covers a FULL_RESTRICTED caller",
+    "text": "_deposit() tests hasRole(FULL_RESTRICTED_STAKER_ROLE, caller) next to the SOFT_RESTRICTED checks. The Exploit contract is the caller and holds that role, so the condition is true and the call reverts with OperationNotAllowed before any asset is pulled or any share is minted. The revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 317,
+      "title": "Same attack: the caller is blacklisted",
+      "text": "run() starts as before: it deploys the asset, the Vault and the control vault, then grants itself FULL_RESTRICTED_STAKER_ROLE in the Vault, so it is a fully restricted account."
+    },
+    {
+      "contract": "exploit",
+      "line": 326,
+      "title": "Deposit to a clean receiver",
+      "text": "The restricted caller asks the Vault to deposit 1000e18 of the asset and mint the shares to 0x…2222, an address with no restriction role."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 189,
+      "title": "deposit() passes msg.sender as the caller",
+      "text": "deposit() prices the shares (1:1 on the empty vault) and calls _deposit with _msgSender(), the restricted Exploit, as `caller`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 220,
+      "title": "Fix: the caller's FULL restriction is checked",
+      "text": "hasRole(FULL_RESTRICTED_STAKER_ROLE, caller) is true, so _deposit reverts with OperationNotAllowed. No asset is transferred, _mint never runs, and the clean receiver gets no shares; the revert rolls back the whole run()."
+    }
+  ]
+}

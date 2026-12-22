@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let an account (or a lending router) claim that account's rewards",
+  "summary": "When the caller is not a lending router, `claimAccountRewards` now requires `msg.sender == account`, as Notional shipped. A third party can no longer name MORPHO (or anyone else) as `account`, so the call reverts and the rewards stay in the vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-exponent/pull/16",
+    "note": "Notional's fix PR #16 (\"fix: validate account\", linked from the Sherlock issue as notional-v4/pull/16) adds `require(msg.sender == account);` in the non-router branch of RewardManagerMixin.claimAccountRewards. The same PR also changed AbstractLendingRouter.claimRewards to take an `onBehalf` argument behind `isAuthorized`; the reduced PoC has no lending router contract, so only the RewardManagerMixin line is adopted. The finding itself gave no mitigation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62488-h-7-rewardmanagermixinclaimaccountrewards-lacks-of-necessary.sol",
+      "patched": "patch/src/test/62488-h-7-rewardmanagermixinclaimaccountrewards-lacks-of-necessary.sol"
+    }
+  ],
+  "test": "test/62488-h-7-rewardmanagermixinclaimaccountrewards-lacks-of-necessary_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (account check, no reason string): MORPHO gets 0 RWD, the vault keeps all 100 RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 116,
+    "title": "Fix: only the account itself may claim outside a lending router",
+    "text": "The caller is the Exploit contract, not a lending router, so the vault now checks `msg.sender == account`. The Exploit asked to claim for MORPHO, so the check fails and the call reverts before `balanceOf[MORPHO]` is read or any reward is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Same attack: vault shares sit on MORPHO",
+      "text": "run() starts exactly as before: 1000 vault shares are held by the MORPHO address and the vault holds 100 RWD of rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Claim for MORPHO from a third party",
+      "text": "The Exploit calls claimAccountRewards(MORPHO, max) again. It is not a lending router and it is not MORPHO."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 115,
+      "title": "Not a lending router",
+      "text": "The registry check fails as before, so the vault takes the native-holder branch."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 116,
+      "title": "Fix: msg.sender must be the account",
+      "text": "require(msg.sender == account) fails: the caller is the Exploit, the account is MORPHO. The claim reverts, MORPHO receives 0 RWD and the 100 RWD stay in the vault for their real owners."
+    }
+  ]
+}

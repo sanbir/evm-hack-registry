@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve a prize in every active rarity when a spin is locked",
+  "summary": "`lockPrizesForSpin()` now locks one prize in every active rarity (`1:1:1` for the 80/10/10 split instead of `1:0:0`), because `determineRarity()` can draw any of them; `fulfillRandomness()` awards the drawn prize and releases the spin's other reservations. Whatever rarity the VRF value lands on has a prize behind it, so the spin always settles and the paid spin cost is never stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md",
+    "note": "Pashov's H-03 (RipIt review 2025-04-25) only recommends 'Revise the logic of lock mechanism' and marks it Resolved; the fix-review commit 2c22ac3f of ripdotfun/rip-it-core is not public. Pashov's follow-up review of that commit (2025-05-10, linked) describes the shipped lock: one spin() sets pendingCount = 1 in every rarity pool (L-21, with the rationale that any rarity can be drawn), and fulfillRandomness() decreases pendingCount for every active rarity (L-18). The patch applies that shape to the PoC's lock double: lock one prize per active rarity regardless of prizeCount, and on settlement release one reservation in each rarity that holds one. Releasing only where a reservation exists (instead of for every currently active rarity) is ours; it avoids the underflow the follow-up review's L-18 describes when a rarity is activated between lock and settlement. calculateSpinCost() and determineRarity() are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol",
+      "patched": "patch/src/test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo.sol"
+    }
+  ],
+  "test": "test/62540-h-03-prize-locking-mechanism-inconsistency-with-weight-propo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock not 1:0:0",
+    "label": "Reverts with \"lock not 1:0:0\": prizeCount = 1 now locks 1:1:1, so no rarity is left without a prize and no spin cost gets stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 123,
+    "occurrence": 3,
+    "title": "Fix: rarity 2 gets a locked prize too",
+    "text": "lockPrizesForSpin(1) now checks whether each rarity is active instead of whether its id is within prizeCount. Rarity 2 (weight 10) is active, so one of its prizes is reserved for this spin, and rarity 3 follows. The lock ends up 1:1:1, matching every rarity determineRarity() can return."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same attack: the 80/10/10 rarity split",
+      "text": "run() configures the same three rarities as before: weights 80, 10 and 10, base prices 1, 5 and 10 (x1e18)."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The spin cost is still weight-based",
+      "text": "calculateSpinCost(100, 1) is unchanged by the fix and returns 0.023e18, the cost the user pays for this spin."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Prizes are locked with prizeCount = 1",
+      "text": "On the original code this reserved a prize only for rarity 1 (1:0:0), leaving rarities 2 and 3, which the weighted draw can still return, with nothing behind them."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "occurrence": 3,
+      "title": "Fix: rarity 2 gets a locked prize too",
+      "text": "The patched lock reserves a prize in every active rarity, so rarity 2 and then rarity 3 are backed as well. The lock is 1:1:1."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The 1:0:0 state the attack needs never exists",
+      "text": "The exploit checks for the unbacked rarities before drawing 85 (rarity 2). lockedPrizes(2) is 1, so run() reverts with \"lock not 1:0:0\": no spin is left unsettleable and no stuck spin cost is recorded."
+    }
+  ]
+}

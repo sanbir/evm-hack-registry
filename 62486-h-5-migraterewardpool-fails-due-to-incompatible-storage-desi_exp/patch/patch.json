@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let migrateRewardPool move the strategy's deposit pool, not just the stored one",
+  "summary": "`CurveConvex2Token.rewardPool` is no longer immutable: the strategy binds to its reward manager in `setStrategy`, and `migrateRewardPool` now also calls `strategy.migrateRewardPool(newPool)`. Storage and the pool that new LP deposits are staked into change in the same call, so a migration can no longer leave fresh deposits in the deprecated pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/485",
+    "note": "The finding recommends adding migration logic to CurveConvex2Token so its reward pool can move. Notional acknowledged the issue and did not change the code; the sponsor replied that a reward pool migration requires a contract upgrade (a new vault implementation with the new pool as its immutable, then migrateRewardPool in the same upgrade call, as in the audited repo's tests/TestRewardManager.sol). This synthetic model has no upgradeable strategy, so the patch applies the recommendation: the strategy's pool becomes a storage variable that only its bound reward manager can move, and migrateRewardPool moves it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62486-h-5-migraterewardpool-fails-due-to-incompatible-storage-desi.sol",
+      "patched": "patch/src/test/62486-h-5-migraterewardpool-fails-due-to-incompatible-storage-desi.sol"
+    }
+  ],
+  "test": "test/62486-h-5-migraterewardpool-fails-due-to-incompatible-storage-desi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit did not go to old pool",
+    "label": "Reverts with \"deposit did not go to old pool\": the fresh 100e18 LP is staked in the new pool, nothing reaches the deprecated one"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 110,
+    "title": "Fix: the migration also moves the strategy's deposit pool",
+    "text": "After writing the new pool to storage, migrateRewardPool calls strategy.migrateRewardPool(newPool). The strategy accepts it because this manager bound itself in setStrategy, and from now on every depositLp stakes into the new pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Same run: the manager is linked to the strategy",
+      "text": "run() starts as before with setStrategy. The patched setStrategy also binds the strategy to this reward manager, so only this manager can move the strategy's pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The admin migrates to the new pool",
+      "text": "Convex deprecates the old pool and migrateRewardPool is called with the new pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 107,
+      "title": "The stored reward pool changes (unchanged)",
+      "text": "The storage write is the same as before. On the original code this was the only thing the migration changed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 110,
+      "title": "Fix: the strategy's pool moves too",
+      "text": "migrateRewardPool now calls strategy.migrateRewardPool(newPool), so the pool that deposits are staked into follows the stored one."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "A fresh 100e18 LP deposit",
+      "text": "depositLp stakes into the strategy's current pool, which is now the new pool. The deprecated pool's staked balance stays at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The PoC's harm check fails",
+      "text": "depositedToOldPool is 0, not 100e18, so require(depositedToOldPool == NEW_DEPOSIT) reverts with \"deposit did not go to old pool\" and no misdirected LP is recorded."
+    }
+  ]
+}

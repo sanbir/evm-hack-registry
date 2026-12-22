@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove early execution from the vote path",
+  "summary": "`_vote` no longer calls `_execute` when an `EarlyExecution` vote makes the proposal succeed, as Aragon did in PR 26 by removing the mode. A vote only updates the tally, so voting weight that is flashminted, locked, voted and unlocked in one transaction can no longer trigger the proposal's action.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/aragon/lock-to-vote-plugin/pull/26",
+    "note": "Spearbit (Aragon review, July 2025) suggested blocking execution in the same block as the succeeding vote, tracked with a new success flag. Aragon instead removed the EarlyExecution voting mode in PR 26 (\"SB33: Removing the early execution mode\", merged 2025-08-21), which deleted the `_attemptEarlyExecution` call from `_vote` and the early-success branch of `_hasSucceeded`. The patch applies the part that removes the bug: the early-execution branch in the reduced `_vote` is deleted. The `EarlyExecution` enum value is kept in the reduced model so the unchanged Exploit still compiles and sends the same calldata; such a proposal now behaves like a Standard one (the model has no post-deadline execute path, same as for Standard proposals before the patch)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62256-proposals-created-with-voting-mode-earlyexecution-are-vulner.sol",
+      "patched": "patch/src/test/62256-proposals-created-with-voting-mode-earlyexecution-are-vulner.sol"
+    }
+  ],
+  "test": "test/62256-proposals-created-with-voting-mode-earlyexecution-are-vulner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "proposal not executed",
+    "label": "Reverts with proposal not executed: the flash vote is counted but nothing executes, the treasury keeps its 5 REWARD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 156,
+    "title": "Fix: the vote only updates the tally",
+    "text": "The 10 flashminted lock tokens are counted as 10e18 YES, which meets the 50% threshold. The patched `_vote` stops here: the early-execution branch that called `_execute` is gone, so the treasury payout does not run inside the vote."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 262,
+      "title": "Same attack: create an EarlyExecution proposal",
+      "text": "run() creates the same proposal as before: EarlyExecution mode, 50% support, and an action that pays the treasury's 5 REWARD to the flash voter."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "Flashmint lock tokens and vote YES",
+      "text": "The FlashVoter flashmints 10 lock tokens to lock them and vote, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 228,
+      "title": "lockAndVote inside the flashloan callback",
+      "text": "In onFlashLoan the voter locks the 10 tokens and casts YES on the proposal."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 156,
+      "title": "Fix: the vote only updates the tally",
+      "text": "The YES weight of 10e18 is recorded. The early-execution branch is gone, so `_vote` returns without running the payout."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 229,
+      "title": "Unlock and repay",
+      "text": "The voter unlocks the 10 tokens and the flashmint is repaid. No proposal action ran in between."
+    },
+    {
+      "contract": "exploit",
+      "line": 274,
+      "title": "Outcome: proposal not executed",
+      "text": "The exploit checks that the proposal executed. It did not, so run() reverts with proposal not executed and everything rolls back: the treasury keeps 5 REWARD and the voter has none."
+    }
+  ]
+}

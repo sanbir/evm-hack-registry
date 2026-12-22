@@ -1,0 +1,13 @@
+--- a/test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol
++++ b/test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol
+@@ -75,8 +75,8 @@
+             return;
+         }
+         uint256 priceDifference = currentSharePrice - lastSharePrice;
+-        // @> VULN: totalDeposits is assets deposited, not the shares that earn the price
+-        uint256 totalYield = (totalDeposits * priceDifference) / 1e18;
++        // FIX: price the yield on the shares held, not on the assets deposited
++        uint256 totalYield = (shares * priceDifference) / 1e18;
+         uint256 yieldToWithdraw = totalYield > assets ? assets : totalYield;
+         unclaimedRewards += yieldToWithdraw;
+         assets -= yieldToWithdraw;

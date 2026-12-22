@@ -1,0 +1,16 @@
+--- a/test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol
++++ b/test/66730-yield-permanently-locked-in-stbl-xlayer-nft-vault-via-permis.sol
+@@ -74,11 +74,11 @@
+     }
+ 
+     function claim(uint256 id) external {
+-        if (onlyVault) require(msg.sender == vault, "vault");
++        require(msg.sender == vault, "vault"); // FIX: only the NFT vault may claim, so yield is collected via claimYield
+         uint256 reward = earned[id];
+         if (reward == 0) return;
+         earned[id] = 0;
+-        // @> VULN: claim has no owner check and safeTransfers the reward to YToken.ownerOf, the vault
++        // the reward still goes to YToken.ownerOf(id), the vault, but only inside the vault's own claimYield call
+         require(token.transfer(ytoken.ownerOf(id), reward), "push");
+     }
+ }

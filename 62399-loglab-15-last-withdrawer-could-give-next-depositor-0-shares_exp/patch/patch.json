@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the last claim its request only, without sweeping idle assets",
+  "summary": "In `Vault.claim` the last-withdrawal branch no longer adds `idle` to the payout or to `assetsToClaim`. The last claimant receives the 100 it requested and the 50 idle stays in the vault, so the exploit's check that it was paid 150 reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2024-11-25-BasisOS.md",
+    "note": "Hexens LOGLAB-15 recommends reverting zero-share deposits or adding slippage protection on deposit; the report's Status for this finding is blank and no fix commit is published (the BasisOS / Logarithm Labs repository is not public). This PoC's Vault models only the claim step, with no deposit function, so the recommendation has nothing to attach to. The patch removes the root cause the PoC and its write-up name: the last claim adding every idle asset on top of the request. It is the behaviour of the PoC's own VaultFixed control, applied in place at the vulnerable branch; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol",
+      "patched": "patch/src/test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol"
+    }
+  ],
+  "test": "test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid 150",
+    "label": "Reverts with paid 150: the last claim is paid its 100, the idle 50 stays in the vault and no EXTRA-IDLE is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 49,
+    "title": "Fix: the last claim is paid its request only",
+    "text": "The shortfall is 0, so the last-withdrawal branch runs as before, but it no longer reads idle into the payout. executedAssets is the requested 100, not 100 plus the idle 50, and assetsToClaim is not raised."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same run: the last claim is made",
+      "text": "run() deploys the asset and the vault as before and mints 150 to the vault. The request is 100 and idle is 50."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 41,
+      "title": "The receiver is the caller",
+      "text": "This is the last withdrawal, so the isLast branch runs as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Fix: the payout is the request",
+      "text": "executedAssets is 100. The idle 50 is not added to the payout or to assetsToClaim."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "100 is transferred",
+      "text": "The vault held 150. The claimant receives 100 and 50 stays in the vault."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "100 is stored as paid",
+      "text": "claim returns 100, the amount requested."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The extra 50 never leaves",
+      "text": "The run requires a payout of 150. It got 100, so require(paid == 150 ether) reverts with paid 150 and the whole run is rolled back: no EXTRA-IDLE is marked."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+--- a/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol
++++ b/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol
+@@ -116,11 +116,11 @@
+     }
+ 
+     function _update(address from, address to, uint256 amount) internal {
+-        if (from != address(0) && from != to) {
++        if (from != address(0) && to != address(0) && from != to) { // FIX: burn leaves the deposit to setUserDeposit
+             _userDeposits[from] -= amount;
+         }
+-        if (to != address(0) && to != from) {
+-            // @> VULN: the minted amount is added to the deposit before interest, so the new tokens earn a full period
++        if (to != address(0) && from != address(0) && to != from) { // FIX: mint leaves the deposit to setUserDeposit
++            // Transfers only: the deposit and the interest for a mint come from the pool's setUserDeposit
+             _userDeposits[to] += amount;
+             if (_userIndexes[to] == 0) {
+                 _userIndexes[to] = IStabilityPool(stabilityPool).getPoolIndex();

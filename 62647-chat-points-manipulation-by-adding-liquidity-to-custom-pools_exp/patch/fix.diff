@@ -1,0 +1,13 @@
+--- a/test/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools.sol
++++ b/test/62647-chat-points-manipulation-by-adding-liquidity-to-custom-pools.sol
+@@ -90,8 +90,8 @@
+         returns (uint256 points)
+     {
+         // Intended: only the official WETH/SVF pool attached to this hook.
+-        // FIX: require(key.hooks == address(this), "invalid hook");
+-        //      require(key.currency0 == address(weth) && key.currency1 == address(svf), "pair");
++        require(key.hooks == address(this), "invalid hook"); // FIX: reject pool keys with another hook
++        require(key.currency0 == address(weth) && key.currency1 == address(svf), "pair"); // FIX: official pair only
+ 
+         // Price snapshot at start - attacker with a custom hook can move the real
+         // pool mid-call; we model that as an alternate path where a malicious

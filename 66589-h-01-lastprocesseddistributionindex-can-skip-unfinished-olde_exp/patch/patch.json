@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the reward cursor only over the contiguous completed prefix",
+  "summary": "`_scan` now counts a finished distribution only while every row before it in the window is finished too (`i == startIndex + processed`), so `processed` is the length of the completed prefix. A 1-epoch stream that finishes behind an unfinished 4-epoch stream no longer moves `lastProcessedDistributionIndex` past it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2026-03-21.md",
+    "note": "Pashov's H-01 recommendation: advance lastProcessedDistributionIndex only by the length of the contiguous completed prefix and stop at the first unfinished distribution. The report marks H-01 Resolved at fixes-review commit 1da61a2 of RegnumAurumAcquisitionCorp/contracts, but that repository is not public, so the shipped code could not be checked; this is our implementation of the recommendation in the PoC's model of the stream."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol",
+      "patched": "patch/src/test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol"
+    }
+  ],
+  "test": "test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cursor skipped",
+    "label": "Reverts with \"cursor skipped\": the cursor stays on the unfinished 4-epoch distribution, so its remaining 300 RWD stays claimable"
+  },
+  "fix": {
+    "contract": "0x93581f056009b18cd1217f55d5badb173f3d55b1",
+    "line": 94,
+    "title": "Fix: the finished 1-epoch stream does not count",
+    "text": "D1 is fully claimed, but D0 in front of it is only at 1 of 4 epochs. i is 1 while startIndex + processed is 0, so processed stays 0. The finished row behind an unfinished one no longer moves the cursor."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Same setup: 500 RWD for two distributions",
+      "text": "D0 is 400 RWD over 4 epochs. D1 is 100 RWD over 1 epoch. Both start at timestamp 0, so at block timestamp 1 only epoch 1 is vested."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The 4-epoch distribution is queued first",
+      "text": "Index 0 is the long stream. The cursor must stay on it until all 4 epochs are claimed."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "A 1-epoch distribution is queued second",
+      "text": "Index 1 finishes as soon as its first epoch vests, which is this same timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The user updates rewards across the window",
+      "text": "D0 pays 100 RWD and stays at 1 of 4 epochs. D1 pays its 100 RWD and is fully claimed, as before."
+    },
+    {
+      "contract": "0x93581f056009b18cd1217f55d5badb173f3d55b1",
+      "line": 94,
+      "title": "Fix: the finished 1-epoch stream does not count",
+      "text": "D1 is complete, but D0 in front of it is not, so processed stays 0 instead of becoming 1."
+    },
+    {
+      "contract": "0x93581f056009b18cd1217f55d5badb173f3d55b1",
+      "line": 104,
+      "title": "The cursor stays on D0",
+      "text": "startIndex + processed is 0 + 0. lastProcessedDistributionIndex stays 0, so the next update and claimable() still scan D0's remaining 300 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The attack's own check fails",
+      "text": "run() expects the cursor to have jumped to 1. It is still 0, so run() reverts with \"cursor skipped\" and nothing is stranded."
+    }
+  ]
+}

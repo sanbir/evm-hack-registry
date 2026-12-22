@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Fold each feed rate into the composite price with a 512-bit mulDiv",
+  "summary": "`getPrice()` now computes `compositePrice * rate / SCALING_FACTOR` with `Math.mulDiv`, which keeps the intermediate product in 512 bits, instead of a plain `*` then `/`. A large but valid feed answer no longer overflows the multiply, so the oracle keeps returning a price and the dependent market can still value and liquidate collateral. Only the two lines of that statement change; storage layout and interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/nutsfinance/pike-local-markets/commit/cb343179e874e8e9d3ad22fbb50580b575821c34",
+    "note": "MixBytes (NUTS Finance Pike audit, High 1) recommended OpenZeppelin's 512-bit mulDiv or a smaller SCALING_DECIMALS; the client answered that it would use OZ mulDiv and the report marks the finding Fixed in commit cb343179 (PR #41, \"fix: issue high 1\"). That commit replaces `compositePrice = (compositePrice * rate) / SCALING_FACTOR` with `compositePrice = compositePrice.mulDiv(rate, SCALING_FACTOR)` and also moves the inverted-rate branch to mulDiv. The PoC's reduced oracle has no inverted-rate branch, so only the composite fold is patched. It calls the OpenZeppelin mulDiv already inlined in the synthetic file (the same library its ChainlinkOracleCompositeFixed control uses) as `Math.mulDiv(compositePrice, rate, SCALING_FACTOR)`; this is the same call as the shipped `using Math for uint256` form."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol",
+      "patched": "patch/src/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol"
+    }
+  ],
+  "test": "test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1000000000000000000000",
+    "label": "Completes: getPrice() returns 1e42 for the $1M feed instead of reverting, so the market still values the 1000 COLL (buggyReverted and marketFrozen stay false). The LOCKED-COLL marker still reads 1000 because run() mints the market's collateral balance unconditionally, frozen or not"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 172,
+    "occurrence": 1,
+    "title": "Fix: the fold is a 512-bit mulDiv",
+    "text": "For the $1M feed, `rate` is `1e14 * 10**28 = 1e42`. The original `compositePrice * rate` is `1e36 * 1e42 = 1e78`, more than 2^256 (about 1.16e77), and reverted with Panic 0x11. `Math.mulDiv` keeps the 1e78 product in 512 bits and divides by `SCALING_FACTOR`, giving `1e42`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 292,
+      "occurrence": 1,
+      "title": "Same call: price the $1M feed",
+      "text": "After the 1000 COLL deposit, `run()` asks the oracle for a price while the feed reports $1,000,000 (`1e14` at 8 decimals), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 169,
+      "occurrence": 11,
+      "title": "Read the large feed answer",
+      "text": "`getPrice()` reads `price = 1e14` from `latestRoundData()` and scales it to 36 decimals: `rate = 1e14 * 10**28 = 1e42`."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 172,
+      "occurrence": 1,
+      "title": "Fix: 512-bit mulDiv instead of a plain multiply",
+      "text": "The fold is now `Math.mulDiv(compositePrice, rate, SCALING_FACTOR)`. The product `1e36 * 1e42 = 1e78` is larger than 2^256 (about 1.16e77), which is where the original `compositePrice * rate` reverted with Panic 0x11. mulDiv holds it in 512 bits and divides by `1e36`."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 175,
+      "occurrence": 1,
+      "title": "A price comes back",
+      "text": "`getPrice()` returns `1e42`, the same value as the PoC's `ChainlinkOracleCompositeFixed` control."
+    },
+    {
+      "contract": "exploit",
+      "line": 293,
+      "occurrence": 1,
+      "title": "The oracle did not revert",
+      "text": "The `try` succeeds, so `buggyReverted` stays false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 175,
+      "occurrence": 3,
+      "title": "The market prices its collateral",
+      "text": "With the feed back at $1M, `market.liquidate()` calls `collateralValue()`, which calls `getPrice()` again; it returns `1e42`, so the 1000 COLL are valued at `1e42 * 1000e18 / 1e36 = 1e27`."
+    },
+    {
+      "contract": "exploit",
+      "line": 310,
+      "occurrence": 1,
+      "title": "Market not frozen",
+      "text": "`liquidate()` returned a value, so `marketFrozen` is false: the collateral can still be priced and liquidated. The LOCKED-COLL mint two lines later still records 1000, because `run()` mints the market's balance whether or not it is frozen."
+    }
+  ]
+}

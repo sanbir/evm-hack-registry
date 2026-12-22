@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the contract's own fee tokens with safeTransfer",
+  "summary": "`transferFee` now calls `token.safeTransfer(msg.sender, feeToTransfer)` instead of `token.safeTransferFrom(address(this), msg.sender, feeToTransfer)`. A contract sending its own balance needs no allowance, so the admin's withdrawal succeeds and the accrued fees no longer stay locked in `TheCounter`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Resolv-security-review_2024-12-09.md",
+    "note": "Pashov Audit Group (H-01) recommends replacing safeTransferFrom(address(this), msg.sender, feeToTransfer) with safeTransfer(msg.sender, feeToTransfer); the finding is marked Resolved. The report names a fixes-review commit (resolv-im/resolv-contracts d44104b3), but that repository is not public, so the shipped code could not be read. The patch is the recommended one-line change at the same line; storage layout, interface and access control are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62187-h-01-transferfee-uses-an-incorrect-transfer-method-pashov-au.sol",
+      "patched": "patch/src/test/62187-h-01-transferfee-uses-an-incorrect-transfer-method-pashov-au.sol"
+    }
+  ],
+  "test": "test/62187-h-01-transferfee-uses-an-incorrect-transfer-method-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFee unexpectedly succeeded",
+    "label": "Reverts with transferFee unexpectedly succeeded: the admin's fee withdrawal goes through, so no stuck fee is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 75,
+    "title": "Fix: the fee is sent with safeTransfer",
+    "text": "transferFee now calls token.safeTransfer(msg.sender, feeToTransfer). TheCounter sends its own 100e18 balance to the admin with transfer, which needs no allowance, so the call no longer reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same run: 100e18 of fees reach TheCounter",
+      "text": "run() starts as before: 100e18 USDC is minted to TheCounter and accrueFee records it as the accumulated fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The admin withdraws the fees",
+      "text": "The Exploit contract, which is TheCounter's admin, calls transferFee()."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "Fix: the fee is sent with safeTransfer",
+      "text": "accumulatedFee is cleared and TheCounter sends its 100e18 to the admin with safeTransfer. No allowance is involved, so the withdrawal succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Nothing is left stuck",
+      "text": "TheCounter's USDC balance is read after the withdrawal: 0, not the 100e18 the vulnerable code left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The withdrawal did not revert",
+      "text": "The run requires transferFee() to have reverted. It succeeded, so require reverts with transferFee unexpectedly succeeded and the whole run is rolled back: the sink holds 0 USDC."
+    }
+  ]
+}

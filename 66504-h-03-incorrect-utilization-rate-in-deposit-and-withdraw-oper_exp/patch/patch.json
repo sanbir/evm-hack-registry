@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refresh totalUsage to the accrued debt before computing utilization",
+  "summary": "`updateInterestRatesAndLiquidity` now sets `reserve.totalUsage` to the interest-accrued debt (`normalizedDebt`) before it divides by `totalLiquidity`. After the 1000 raUSD deposit utilization is 800 / 2000 = 40 percent, so `settle` charges the full 320 and refunds nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Regnum%20Aurum-security-review_2025-11-27.md",
+    "note": "Pashov's 2025-06-26 review (H-03, marked Resolved) recommends updating reserve.totalUsage before calculating the utilization rate. The fix commit is in Regnum Aurum's non-public repository; Pashov's later 2025-11-27 review of RegnumAurumAcquisitionCorp/contracts quotes the shipped ReserveLibrary.updateInterestRatesAndLiquidity, which now runs `reserve.totalUsage = IDebtToken(reserve.reserveDebtTokenAddress).totalSupply();` right before `calculateUtilizationRate(reserve.totalLiquidity, reserve.totalUsage)`. DebtToken.totalSupply() is the interest-accrued debt; in this PoC's model that value is `reserve.normalizedDebt`, so the patch assigns it in the same place. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol",
+      "patched": "patch/src/test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper.sol"
+    }
+  ],
+  "test": "test/66504-h-03-incorrect-utilization-rate-in-deposit-and-withdraw-oper_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rate",
+    "label": "Reverts with rate: utilization is 40 percent on the 800 accrued debt, settle charges the full 320 and the borrower is refunded 0"
+  },
+  "fix": {
+    "contract": "0xdcd0156109eaf03203ed4066db4867c0332869ce",
+    "line": 88,
+    "title": "Fix: totalUsage is refreshed to the accrued debt",
+    "text": "Before computing utilization, the pool sets reserve.totalUsage to normalizedDebt, 800, instead of keeping the 400 from the last debt action. With liquidity at 2000 after the deposit, the rate is 800 / 2000 = 0.4."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same run: a supplier deposits 1000 raUSD",
+      "text": "run() starts as before. Liquidity moves from 1000 to 2000; normalized debt is 800 and totalUsage still holds the stale 400."
+    },
+    {
+      "contract": "0xdcd0156109eaf03203ed4066db4867c0332869ce",
+      "line": 83,
+      "title": "totalLiquidity is increased before the rate (unchanged)",
+      "text": "The denominator of utilization is the post-deposit liquidity, 2000."
+    },
+    {
+      "contract": "0xdcd0156109eaf03203ed4066db4867c0332869ce",
+      "line": 88,
+      "title": "Fix: totalUsage is set to the accrued debt",
+      "text": "reserve.totalUsage becomes normalizedDebt, 800, before it is read."
+    },
+    {
+      "contract": "0xdcd0156109eaf03203ed4066db4867c0332869ce",
+      "line": 91,
+      "title": "currentUsageRate is stored as 0.4 ether",
+      "text": "800 / 2000 = 40 percent, the same rate the control computes."
+    },
+    {
+      "contract": "0xdcd0156109eaf03203ed4066db4867c0332869ce",
+      "line": 100,
+      "title": "Interest charged is the full 320",
+      "text": "800 * 0.4 = 320. The escrow held exactly 320, so the refund is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The stale rate never appears",
+      "text": "The run requires the 0.2 rate. It got 0.4, so require reverts with rate and the whole run is rolled back: the borrower holds 0 raUSD and the escrow keeps its 320."
+    }
+  ]
+}

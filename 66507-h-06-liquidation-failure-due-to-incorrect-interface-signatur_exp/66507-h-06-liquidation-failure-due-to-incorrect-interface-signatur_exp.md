@@ -75,6 +75,68 @@ flowchart TD
 
 The position cannot be liquidated. The protocol still records 1000 of debt, and the 100 of collateral that should have gone to the stability pool stays where it is. Repeating the call reverts the same way, so underwater debt accumulates for as long as the pool is Twocrypto-NG. The corrected interface liquidates this position in one call.
 
+## Fix
+
+**Call Twocrypto-NG with its uint256 get_dy and 5-argument exchange.** `ILiquidityPool` now
+declares `get_dy(uint256,uint256,uint256)` and `exchange(uint256,uint256,uint256,uint256,address)`,
+and `_swap` passes `address(this)` as the receiver. Nothing else changes: the storage layout,
+`LiquidationSwap`'s external functions and the slippage calculation are as before.
+
+```diff
+ interface ILiquidityPool {
+-    function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy) external returns (uint256);
+-    function get_dy(int128 i, int128 j, uint256 dx) external view returns (uint256);
++    function exchange(uint256 i, uint256 j, uint256 dx, uint256 min_dy, address receiver) external returns (uint256); // FIX: Twocrypto-NG signature
++    function get_dy(uint256 i, uint256 j, uint256 dx) external view returns (uint256); // FIX: uint256 indexes
+ }
+ ...
+     function _swap(address, uint256 amount) internal {
+-        uint256 expectedDy = liquidityPool.get_dy(1, 0, amount); // @> VULN: [S3] int128 get_dy selector does not exist on Twocrypto-NG.
++        uint256 expectedDy = liquidityPool.get_dy(1, 0, amount); // FIX: [S3] uint256 get_dy selector, as Twocrypto-NG implements it.
+         // FIX: get_dy(uint256,uint256,uint256) and exchange(..., address receiver).
+         if (expectedDy == 0) revert InvalidExchange();
+         uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0;
+-        liquidityPool.exchange(1, 0, amount, minDy);
++        liquidityPool.exchange(1, 0, amount, minDy, address(this)); // FIX: 5-argument exchange with the receiver
+     }
+```
+
+**Why it stops the exploit.** The harm is a liquidation that cannot complete: the int128 `get_dy`
+selector does not exist on the pool, so `liquidateBorrower` reverts and the 1000 debt stays open.
+With the fix, `get_dy(1, 0, 1000)` returns 1000, `exchange` runs with `minDy` 990 and sends the
+1000 output coin to `LiquidationSwap`, the debt is set to 0 and the 100 collateral is credited to
+the stability pool. The run's check that the liquidation reverted (`require(reverted)`) now fails
+with `liquidation should revert` and the run is rolled back. The same call made on its own clears
+the debt and leaves `seized` at 100.
+
+**Provenance.** Pashov's 26 June 2025 review marks H-06 Resolved and recommends the Twocrypto-NG
+interface; it links no fix commit, and the protocol's repository is private. Pashov's next Regnum
+Aurum review
+([12 August 2025](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md),
+finding L-01) quotes the shipped call as `liquidityPool.exchange(1, 0, amount, minDy, address(this))`,
+the 5-argument exchange with `LiquidationSwap` as the receiver. The patch adopts that interface
+change. That later version also derives `minDy` from `pricePerShare()`; that is a separate change
+and is not part of this patch, so `minDy` still comes from `get_dy`, now called with the uint256 selector.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol](patch/src/test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol);
+[test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur_patch.sol](test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_liquidation_reverts_and_debt_remains` (control, original code) | PASS: liquidation reverts, debt 1000, seized 0, 100 collateral stays on `LiquidationSwap` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `liquidation should revert`; the same call then succeeds: debt 0, seized 100, 1000 output coin received by `LiquidationSwap` |
+| `test_patched_liquidationSwapsThroughTwocryptoNg` (functionality) | PASS: a 250 liquidation swaps exactly 250 to `LiquidationSwap`, clears the debt and seizes 40 collateral; a zero quote still reverts with `InvalidExchange` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the `get_dy` call, which now answers
+instead of reverting.
+
 ## How to reproduce
 
 ```bash

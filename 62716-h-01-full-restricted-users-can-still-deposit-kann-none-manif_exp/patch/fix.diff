@@ -1,0 +1,11 @@
+--- a/test/62716-h-01-full-restricted-users-can-still-deposit-kann-none-manif.sol
++++ b/test/62716-h-01-full-restricted-users-can-still-deposit-kann-none-manif.sol
+@@ -217,7 +217,7 @@
+     ///      only blocks SOFT_RESTRICTED caller/receiver, then defers to the base
+     ///      _deposit. FULL restriction is expected to be enforced elsewhere.
+     function _deposit(address caller, address receiver, uint256 assets, uint256 shares) internal override {
+-        if (hasRole(SOFT_RESTRICTED_STAKER_ROLE, caller) || hasRole(SOFT_RESTRICTED_STAKER_ROLE, receiver)) {
++        if (hasRole(SOFT_RESTRICTED_STAKER_ROLE, caller) || hasRole(SOFT_RESTRICTED_STAKER_ROLE, receiver) || hasRole(FULL_RESTRICTED_STAKER_ROLE, caller)) {
+             revert OperationNotAllowed();
+         }
+         super._deposit(caller, receiver, assets, shares);

@@ -88,6 +88,65 @@ primary token is WETH rather than native ETH:
 +    poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], TOKEN_1 == ETH, address(this)
 ```
 
+## Fix
+
+**Exit the Curve V2 pool with `use_eth` only when the vault's token is native ETH.**
+`_exitPool` no longer hardcodes `use_eth = true`; it passes `address(TOKEN_1) == address(0)`
+(Notional's `ETH_ADDRESS`), which is `false` for a WETH vault, the same value `_enterPool`
+uses. Nothing else changes: no new state, same functions and interface. This is the fix
+Notional shipped ([commit 892c387](https://github.com/notional-finance/notional-exponent/commit/892c387086245c97fc9a95272e35b6ab8d2933d6)).
+
+```diff
+     function _exitPool(uint256 poolClaim, uint256[] memory _minAmounts) internal returns (uint256 exitBalance) {
+-        // @> BUG: use_eth is HARDCODED to true, even though the vault entered with WETH.
+-        // @> The pool unwraps WETH and sends NATIVE ETH here, which this WETH vault
+-        // @> cannot receive → the exit reverts → funds are stuck.
++        // FIX: ask for native ETH only when the vault's token really is native ETH
++        // (Notional's ETH_ADDRESS = address(0)). A WETH vault now exits with
++        // use_eth = false, symmetric with its entry, and the pool returns WETH.
+         exitBalance = ICurve2TokenPoolV2(CURVE_POOL).remove_liquidity_one_coin(
+-            poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], true, address(this)
++            poolClaim, _PRIMARY_INDEX, _minAmounts[_PRIMARY_INDEX], address(TOKEN_1) == address(0), address(this)
+         );
+     }
+```
+
+**Why it stops the exploit.** The position got stuck because the exit asked the pool to unwrap
+WETH and push native ETH at a vault that holds WETH and has no `receive()`. With the fix the
+flag is `false`, the pool takes the `weth.transfer` branch and returns the coin as WETH, so
+`withdraw(10 WETH)` succeeds: the vault gets its 10 WETH back, its LP balance in the pool is 0,
+and the stuck-funds probe records 0 STUCK-WETH instead of 10.
+
+**Provenance.** Notional first answered the finding with
+[PR #26](https://github.com/notional-finance/notional-exponent/pull/26), which re-wraps ETH
+received on exit but still passed `use_eth = true`; it then replaced the hardcoded flag with
+`TOKEN_1 == ETH_ADDRESS` (commit 961d50b) and `TOKEN_1 == ETH_ADDRESS || TOKEN_2 == ETH_ADDRESS`
+(commit 892c387), which is the finding's recommended mitigation. This PoC's vault has only a
+primary `TOKEN_1` (no `TOKEN_2`), so the shipped expression reduces to
+`address(TOKEN_1) == address(0)`. In Notional's code the vault (a proxy with a `receive()`)
+accepts the native ETH and, as the finding shows, never re-wraps it, so the user is paid
+nothing; the PoC models the same loss as a vault that
+rejects the ETH, and the fix removes both because no native ETH is sent at all.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol](patch/src/test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-.sol);
+[test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-_patch.sol](test/62490-h-9-hardcoded-useeth-true-in-remove-liquidity-one-coin-or-_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_withdrawReverts_fundsStuck` (control, original code) | PASS: withdrawal reverts with `eth transfer failed`; 10 WETH locked, depositor recovers 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: withdrawal succeeds; 0 STUCK-WETH, 10 WETH back in the vault, 0 LP left in the pool |
+| `test_patched_depositAndWithdrawReturnWeth` (functionality) | PASS: deposit 10 WETH, exit 4 + 6 WETH; both exits return WETH 1:1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the `remove_liquidity_one_coin`
+call that now passes `use_eth = false`.
+
 ## References
 
 - Sherlock 2025-06-notional-exponent, issue #691: https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/691

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a minAmount above the dust-adjusted amount in bridgeOut",
+  "summary": "`bridgeOut` now requires `minAmount <= _removeDust(originalAmount)` before queuing. A deposit whose minimum the release-time slippage check can never meet is refused up front, so it never reaches the queue and `batchRelease` cannot get stuck on it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/camp/ae830654-5f2b-4d21-aba2-1de572092da6/index.html",
+    "note": "Quantstamp recommends validating minAmount against the dust-adjusted amount in bridgeOut. Camp marked the finding Fixed in commit b7c7f7e589e706a63e0378b4bd0ae6a8d2fef6e2, which is not public, so the patch follows the recommendation: one require using the contract's own _removeDust helper, inserted before queue.push. It also covers the report's simpler variant (minAmount above the raw amount). Layout and interface are unchanged; the PoC's BridgeFixed contract is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol",
+      "patched": "patch/src/test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol"
+    }
+  ],
+  "test": "test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minAmount exceeds dust-adjusted amount",
+    "label": "Reverts with minAmount exceeds dust-adjusted amount: the poison deposit is never queued and no ETH is locked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 27,
+    "occurrence": 2,
+    "title": "Fix: bridgeOut rejects Bob's minAmount",
+    "text": "_removeDust(1.0000123 ETH) is 1.0000100 ETH, below Bob's minAmount of 1.0000120 ETH. bridgeOut reverts with minAmount exceeds dust-adjusted amount, so the deposit that would wedge batchRelease is never queued."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same run: 21.0000123 ETH goes in",
+      "text": "run() starts as before with Alice's 10 ETH, Bob's 1.0000123 ETH and Carol's 10 ETH. At the 1e13 dust unit Bob's amount floors to 1.0000100 ETH, below the 1.0000120 ETH minimum he will ask for."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Alice deposits 10 ETH",
+      "text": "Her minAmount is 0, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "occurrence": 1,
+      "title": "The new check passes for Alice",
+      "text": "0 is at most the dust-adjusted 10 ETH, so her deposit is queued at index 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Bob tries to queue 1.0000123 ETH with minAmount 1.0000120 ETH",
+      "text": "This is the deposit that froze the queue on the original code."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "occurrence": 2,
+      "title": "Fix: the poison deposit is refused",
+      "text": "1.0000120 ETH is above the dust-adjusted 1.0000100 ETH. bridgeOut reverts with minAmount exceeds dust-adjusted amount and the whole run is rolled back: nothing is queued, Carol never deposits, and 0 LOCKED-ETH is marked."
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+--- a/test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol
++++ b/test/62427-zls1-2-first-depositor-can-front-run-and-steal-the-next-user.sol
+@@ -42,6 +42,9 @@
+ 
+ contract ZealPool {
+     uint256 public constant PRECISION = 1e18;
++    // FIX: the first stake locks DEAD_SHARES (Zealous's minStakeAmount, 1e9) at a dead address
++    uint256 public constant DEAD_SHARES = 1e9;
++    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+     ZealToken public immutable token;
+     uint256 public totalStaked;
+     uint256 public totalRewards;
+@@ -57,6 +60,10 @@
+         uint256 xSupply = totalShares;
+         if (xSupply == 0) {
+             xMint = amount;
++            require(xMint > DEAD_SHARES, "Initial stake too small for dead shares"); // FIX
++            shares[DEAD_ADDRESS] += DEAD_SHARES; // FIX: dead shares nobody can unstake
++            totalShares += DEAD_SHARES; // FIX: supply never drops below DEAD_SHARES
++            xMint -= DEAD_SHARES; // FIX: the first staker pays for the dead shares
+         } else {
+             uint256 currentRate = (totalStaked + totalRewards) * PRECISION / xSupply;
+             // @> VULN: xMint rounds down, so an inflated rate mints 1 share for a full deposit

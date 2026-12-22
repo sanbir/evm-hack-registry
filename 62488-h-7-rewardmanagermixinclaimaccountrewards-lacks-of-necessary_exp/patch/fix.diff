@@ -1,0 +1,10 @@
+--- a/test/62488-h-7-rewardmanagermixinclaimaccountrewards-lacks-of-necessary.sol
++++ b/test/62488-h-7-rewardmanagermixinclaimaccountrewards-lacks-of-necessary.sol
+@@ -113,6 +113,7 @@
+     {
+         uint256 effectiveSupplyBefore = effectiveSupply();
+         if (!ADDRESS_REGISTRY.isLendingRouter(msg.sender)) {
++            require(msg.sender == account); // FIX: only the account itself (or a lending router) can claim its rewards
+             // If the caller is not a lending router we get the shares held in a
+             // native token account. FIX: require(account == msg.sender) or reject MORPHO.
+             sharesHeld = balanceOf[account]; // @> VULN: any account, including MORPHO

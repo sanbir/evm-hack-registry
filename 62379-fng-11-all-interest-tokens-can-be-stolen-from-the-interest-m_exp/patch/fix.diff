@@ -1,0 +1,23 @@
+--- a/test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol
++++ b/test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol
+@@ -93,7 +93,7 @@
+         return supplyInterestSnapshot.interestAccrued + newInterestAccrued;
+     }
+ 
+-    function claim(address account) external returns (uint256 owed) {
++    function claim(address account) public returns (uint256 owed) {
+         owed = supplyInterestStoredInternal(account);
+         supplyInterest[account].interestIndex = supplyIndex;
+         supplyInterest[account].interestAccrued = 0;
+@@ -104,9 +104,10 @@
+     }
+ 
+     function transfer(address to, uint256 amount) external {
++        claim(msg.sender); // FIX: force a claim for sender and receiver before the balance moves,
++        claim(to); // so both interestIndex values are set to the current supplyIndex
+         accountTokens[msg.sender] -= amount;
+         accountTokens[to] += amount;
+-        // Index is intentionally not written. The receiver keeps the old snapshot.
+         receiverIndexAfter = supplyInterest[to].interestIndex;
+     }
+ 

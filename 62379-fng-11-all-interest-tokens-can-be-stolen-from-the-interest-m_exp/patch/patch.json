@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Force an interest claim for sender and receiver before cTokens move",
+  "summary": "`transfer` now calls `claim` for `msg.sender` and `to` before it changes `accountTokens`, so both accounts' `interestIndex` is the current `supplyIndex`. The receiver earns interest only from the moment it holds the tokens, and a transferred balance cannot be paid a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2023-11-06-Fungify.md",
+    "note": "Hexens FNG-11 recommends overriding the transfer hook to force a claim of interest rewards for both sender and receiver; the finding is marked Fixed. Fungify's fix commit is not public. Hexens' follow-up review (FNG-20, https://github.com/Hexens/Smart-Contract-Review-Public-Reports/blob/84e78849628ca0d9114b66bf886ae11d9e0f8a50/Fungify_Nov23_%28Public%29.pdf) confirms that normal transfers now update the supplyInterest snapshot of both users before balances move. The patch applies the FNG-11 recommendation to this model's transfer by calling the existing claim (made public) for both sides; writing interestAccrued instead of paying out would lose interest here, because supplyInterestStoredInternal returns 0 once an account's balance is 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol",
+      "patched": "patch/src/test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m.sol"
+    }
+  ],
+  "test": "test/62379-fng-11-all-interest-tokens-can-be-stolen-from-the-interest-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale index",
+    "label": "Reverts with \"stale index\": the receiver's index is 2e18 after the transfer, the second claim pays 0, and the attacker keeps no reward tokens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 108,
+    "title": "Fix: the transfer claims for the receiver first",
+    "text": "Before any cTokens move, transfer calls claim(to). The receiver holds no cTokens yet, so it is paid 0, and its interestIndex is set to the current supplyIndex of 2e18. From now on it earns only on index growth while it holds the tokens."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "Same attack: the holder claims its 100",
+      "text": "supplyIndex is 2e18 and the holder's interestIndex is 1e18, so 100 ether of cTokens accrued 100 ether. This first claim is legitimate and is paid as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 107,
+      "title": "The transfer settles the sender",
+      "text": "transfer now starts with claim(msg.sender). The sender already claimed at 2e18, so it is owed 0 and nothing is paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 108,
+      "title": "Fix: the receiver's index is refreshed",
+      "text": "claim(to) sets the receiver's interestIndex from 1e18 to the current 2e18 before the 100 ether of cTokens are credited."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 111,
+      "title": "Receiver index is now 2e18",
+      "text": "receiverIndexAfter reads the receiver's snapshot after the balance moved and gets 2e18, equal to supplyIndex."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "The attack's own check fails",
+      "text": "Exploit.run() requires the receiver to have kept the stale 1e18 index. It is 2e18, so run() reverts with \"stale index\". The receiver's claim had paid 0, and the revert rolls back the whole run."
+    }
+  ]
+}

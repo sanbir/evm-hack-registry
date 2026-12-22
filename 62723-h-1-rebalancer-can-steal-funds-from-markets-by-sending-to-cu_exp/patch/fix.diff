@@ -1,0 +1,11 @@
+--- a/test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol
++++ b/test/62723-h-1-rebalancer-can-steal-funds-from-markets-by-sending-to-cu.sol
+@@ -304,6 +304,8 @@
+ 
+         require(params.inputAsset == _token, Everclear_TokenMismatch());
+         require(_extractedAmount >= params.amount, BaseBridge_AmountMismatch());
++
++        require(address(uint160(uint256(params.receiver))) == _market, BaseBridge_AddressNotValid());
+ 
+         uint256 destinationsLength = params.destinations.length;
+         require(destinationsLength > 0, Everclear_DestinationsLengthMismatch());

@@ -86,6 +86,60 @@ The depositor receives 2,310 RToken against a 2,100 claim. The extra 210 is inte
 
 Do not update `_userDeposits` or mint interest from `_update` when `from` or `to` is the zero address. Leave deposit accounting to `setUserDeposit`, which already receives the interest the pool calculated.
 
+## Fix
+
+**Skip deposit and interest bookkeeping in DEToken._update for mint and burn.** Each branch
+condition gains a non-zero check on the other side of the transfer, so `_userDeposits` and the
+interest mint run only for transfers. Mint and burn only move `balanceOf` and `totalSupply`;
+the pool's `setUserDeposit` books the deposit. No state variable, function or other contract
+changes.
+
+```diff
+     function _update(address from, address to, uint256 amount) internal {
+-        if (from != address(0) && from != to) {
++        if (from != address(0) && to != address(0) && from != to) { // FIX: burn leaves the deposit to setUserDeposit
+             _userDeposits[from] -= amount;
+         }
+-        if (to != address(0) && to != from) {
+-            // @> VULN: the minted amount is added to the deposit before interest, so the new tokens earn a full period
++        if (to != address(0) && from != address(0) && to != from) { // FIX: mint leaves the deposit to setUserDeposit
++            // Transfers only: the deposit and the interest for a mint come from the pool's setUserDeposit
+             _userDeposits[to] += amount;
+```
+
+**Why it stops the exploit.** The attack relies on `deposit` minting 1,100 through `_update`,
+which first raised the deposit to 2,100 and then minted 10% of it, 210, as interest. With the
+fix the mint skips that branch: the balance goes from 1,000 to 2,100, `interestMinted` stays 0,
+and `setUserDeposit` books 2,100, so `_scaledTotalSupply` is 2,100 too. The Exploit's own
+`require(mintedInterest == 210 ether, "interest")` then fails and `run()` reverts. Made step by
+step by an honest user, the same deposit redeems the fair 2,100 RToken and the pool keeps 18,900.
+
+**Provenance.** Pashov's C-01 recommends skipping the mint and burn cases inside `_update`. The
+finding is marked Resolved, but the fix commit is in a private repository and later public
+Pashov reviews of Regnum Aurum do not show the patched `_update`, so this patch follows the
+recommendation. The burn branch gets the same check; this model's `redeem` burns through
+`forceBurn`, which does not call `_update`, so that half is not exercised by the PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol](patch/src/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol);
+[test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash_patch.sol](test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_mints_210_extra_interest` (control, original code) | PASS: redeems 2,310 RToken against a 2,100 booked deposit; pool left with 18,690 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `interest`; no RToken paid, no deToken or interest minted |
+| `test_patched_depositWithInterestRedeemsFair2100` (functionality) | PASS: balance, booked deposit and `_scaledTotalSupply` all 2,100; redeems 2,100, pool keeps 18,900 |
+| `test_patched_firstDepositStillWorks` (functionality) | PASS: a first deposit of 500 mints and books 500 and redeems 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed DEToken. "Go to the fix" stops on the `_update` condition that the
+mint now skips.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,17 @@
+--- a/test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol
++++ b/test/66591-h-03-global-epoch-index-corruption-from-subtractfromepochend.sol
+@@ -78,10 +78,10 @@
+         uint256[] memory epochEnds = _globalEpochEnds;
+         for (uint256 i; i < epochEnds.length; i++) {
+             if (epochEnds[i] == epochEnd) {
+-                if (useFix && totalLockedAtEpochEnd[epochEnd] != 0) continue;
+-                _globalEpochEnds[i] = epochEnds[epochEnds.length - 1]; // @> VULN: epoch slot is overwritten while other users still have a balance
+-                _globalEpochEnds.pop();
+-                // FIX: pop only when totalLockedAtEpochEnd[epochEnd] == 0
++                if (totalLockedAtEpochEnd[epochEnd] == 0) {
++                    _globalEpochEnds[i] = epochEnds[epochEnds.length - 1];
++                    _globalEpochEnds.pop();
++                }
+             }
+         }
+     }

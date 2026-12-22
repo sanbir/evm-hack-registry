@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint only when the base asset and hBTC use the same decimals",
+  "summary": "`Minter.mint` now requires `baseAsset.decimals()` to equal the minted token's `decimals()` before it pulls the deposit, the decimal-matching rule Syntetika added. The 1:1 mint of a 6-decimal USDC amount into 8-decimal hBTC reverts, so nothing is minted and no USDC is taken.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SyntetikaLabs/monorepo/commit/a70110c1399c49667c2ef5b12e7b1d2354c02509",
+    "note": "Syntetika's response to Cyfrin's finding (commits a70110c and db8c139, as quoted in the report): a constructor check that baseAsset and the synthetic token use the same decimals, plus a rename of hilBTCToken to hilSyntheticToken; later commits 20045e0 and 2e308e8 added pausing driven by an off-chain depeg monitor. The monorepo is not public, so the shipped diff could not be read; the patch implements the described check. Model adjustment: the PoC's Exploit deploys the Minter with USDC and hBTC itself, so a constructor check would revert inside the Exploit's deployment, which the Playground cannot record. The same equality check therefore sits at the top of mint. Both tokens' decimals are immutable, so it rejects exactly the pairings the constructor check rejects, only later. Not adopted: the rename (interface-only), the pause switch and its off-chain monitor (operational depeg response; the depeg-at-equal-decimals case stays out of scope here, as it does in the shipped code without the bot). Cyfrin's alternative, scaling by decimals and a price feed, was not what the protocol shipped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62198-minter-doesnt-account-for-depegs-exchange-rates-and-decimal.sol",
+      "patched": "patch/src/test/62198-minter-doesnt-account-for-depegs-exchange-rates-and-decimal.sol"
+    }
+  ],
+  "test": "test/62198-minter-doesnt-account-for-depegs-exchange-rates-and-decimal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "decimals mismatch",
+    "label": "Reverts with decimals mismatch: no hBTC minted, the caller keeps its 1 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: the 6-decimal / 8-decimal pair is rejected",
+    "text": "mint compares the decimals of the base asset (USDC, 6) and the minted token (hBTC, 8) before it moves anything. They differ, so the call reverts with decimals mismatch. The 1,000,000 raw USDC is never pulled and no hBTC is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same attack: fund 1 USDC",
+      "text": "run() starts as before. The caller receives 1,000,000 raw USDC, which is 1.0 token at 6 decimals."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Approve the minter",
+      "text": "The minter is allowed to pull that 1 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Whitelist the caller",
+      "text": "The caller is whitelisted, so the whitelist checks in mint still pass. The fix does not touch them."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Mint against 1 USDC",
+      "text": "mint is called with amount 1,000,000, the raw USDC deposit, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: decimals must match",
+      "text": "USDC reports 6 decimals and hBTC reports 8. The new check fails and mint reverts with decimals mismatch before the transfer. The revert unwinds run(): no hBTC is minted and the USDC stays with the caller."
+    }
+  ]
+}

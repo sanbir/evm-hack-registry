@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Do not clamp the close-all sentinel to decreaseSizeMax",
+  "summary": "_adjustPosition skips the min/max clamp when sizeDeltaInTokens is type(uint256).max, so the stored request keeps the close-all sentinel. _afterDecreasePosition then replaces it with the agent's real 1,000 fill, the deviation is 0, nothing is bought back and the redeemer is paid the full 1,000.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2024-11-25-BasisOS.md",
+    "note": "Hexens' remediation for LOGLAB-10: change the condition in BasisStrategy._adjustPosition to `if (sizeDeltaInTokens > 0 && sizeDeltaInTokens != type(uint256).max)`. The report marks the issue Fixed, but the BasisOS contracts repository is not public (Logarithm-Labs only publishes the whitepaper and other tools), so the shipped commit could not be checked. In the real contract the clamp reassigns sizeDeltaInTokens and the request is stored after the branch; the PoC model stored the clamp result inside the branch, so the patch moves that store out of the branch (clampedSize = sizeDeltaInTokens) to keep the sentinel when the clamp is skipped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol",
+      "patched": "patch/src/test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol"
+    }
+  ],
+  "test": "test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "clamped",
+    "label": "Reverts with \"clamped\": the sentinel was not clamped, the redeemer was paid all 1,000, nothing was bought back and nothing is locked"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 147,
+    "title": "Fix: the close-all sentinel skips the clamp",
+    "text": "sizeDeltaInTokens is type(uint256).max, so the new `!= type(uint256).max` condition skips the decreaseSizeMinMax clamp. decreaseSizeMax is still 10,000, but it is no longer written over the sentinel."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "Same attack: the operator closes the hedge for a full redemption",
+      "text": "Vault supply is 0. Sale proceeds are 1,000 ASSET. decreaseSizeMax is 10,000, not type(uint256).max."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 138,
+      "title": "The close-all branch arms type(uint256).max",
+      "text": "Unchanged: spotSellCallback sets sizeDeltaInTokens and collateralDeltaAmount to type(uint256).max."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 147,
+      "title": "Fix: the sentinel skips the clamp",
+      "text": "The condition now excludes type(uint256).max, so the 10,000 decreaseSizeMax cap is not applied to a close-all request. The stored request (clampedSize) stays type(uint256).max."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 174,
+      "title": "The agent's real fill replaces the sentinel",
+      "text": "_afterDecreasePosition sees type(uint256).max and sets the request to the agent's 1,000 fill. The deviation is 0, so nothing is bought back on the spot."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 199,
+      "title": "The redeemer is paid the full 1,000",
+      "text": "paidToRedeemer is 1,000. The spot keeps 0 ASSET, so the locked shortfall is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "The Exploit's clamp check fails",
+      "text": "run() requires clampedSize == 10,000. It is type(uint256).max, so the call reverts with \"clamped\": the 900 buyback the Exploit expects never happened."
+    }
+  ]
+}

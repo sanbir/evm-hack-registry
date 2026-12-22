@@ -78,6 +78,55 @@ Carol deposited 10 ETH and received 0. The escrow still holds that 10 ETH, plus 
 
 In `bridgeOut`, require `_minAmount <= _removeDust(_originalAmount)` before enqueueing. The control uses that require. Bob's deposit never enters the queue, so `batchRelease` pays Alice and Carol.
 
+## Fix
+
+**Reject a minAmount above the dust-adjusted amount in bridgeOut.** `bridgeOut` gains one
+`require`: `minAmount` must be at most `_removeDust(originalAmount)`, the amount `batchRelease`
+will actually send. That is the only change: the storage layout, the interface, `_debitView` and
+`batchRelease` are as before.
+
+```diff
+     function bridgeOut(address to, uint256 originalAmount, uint256 minAmount) external payable {
+         require(msg.value == originalAmount, "value");
++        require(minAmount <= _removeDust(originalAmount), "minAmount exceeds dust-adjusted amount"); // FIX: reject a minAmount the release can never pay
+         queue.push(Deposit({user: to, amount: originalAmount, minAmount: minAmount}));
+     }
+```
+
+**Why it stops the exploit.** The freeze needs a queued deposit whose `minAmount` the release-time
+slippage check can never meet. Bob's 1.0000123 ETH floors to 1.0000100 ETH, below his 1.0000120 ETH
+minimum, so his `bridgeOut` now reverts with `minAmount exceeds dust-adjusted amount` and the entry
+never reaches the queue. The run is rolled back: nothing is queued, the bridge holds 0 ETH and 0
+LOCKED-ETH is marked. With Bob's minimum set to the dust-adjusted 1.0000100 ETH, the same three
+deposits all release: Alice and Carol get 10 ETH each and the cursor reaches 3. The same check
+also rejects the report's simpler variant, a `minAmount` above the raw amount.
+
+**Provenance.** Quantstamp's recommendation for this finding: check `_minAmount` against the
+dust-adjusted amount in `bridgeOut` before the deposit is queued
+([report](https://certificate.quantstamp.com/full/camp/ae830654-5f2b-4d21-aba2-1de572092da6/index.html)).
+Camp marked it Fixed in commit `b7c7f7e589e706a63e0378b4bd0ae6a8d2fef6e2`, which is not public, so
+the patch follows the recommendation, using the contract's own `_removeDust` helper. The PoC's
+`BridgeFixed` contract is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol](patch/src/test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de.sol);
+[test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de_patch.sol](test/62778-malicious-deposit-with-dust-sensitive-minamount-can-cause-de_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_dust_min_amount_locks_later_deposit` (control, original code) | PASS: Carol gets 0, the bridge keeps Bob's deposit plus 10 ETH, `head == 1` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `minAmount exceeds dust-adjusted amount`; queue empty, bridge holds 0, 0 LOCKED-ETH; the three deposits with Bob's minimum at 1.0000100 ETH all release (Carol gets 10 ETH) |
+| `test_patched_bridgeOutAcceptsPayableMinAndReleases` (functionality) | PASS: `minAmount` equal to the floor is accepted, floor + 1 wei and the raw amount are rejected; `batchRelease` pays the dust-rounded amount and 10 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bridge. "Go to the fix" stops on the new `require` in `bridgeOut` as it
+rejects Bob's deposit.
+
 ## How to reproduce
 
 ```bash

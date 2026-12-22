@@ -1,0 +1,13 @@
+--- a/test/62638-c-01-withdrawal-calculation-causes-underflow-locking-all-use.sol
++++ b/test/62638-c-01-withdrawal-calculation-causes-underflow-locking-all-use.sol
+@@ -111,8 +111,8 @@
+         for (uint256 i = 0; i < users.length; i++) {
+             address user = users[i];
+             uint256 delegatedAmount = delegatedStakes[msg.sender][user];
+-            if (delegatedAmount > 0) {
+-                uint256 withdrawAmount = (delegatedAmount * amount + stakes[msg.sender] - 1)  / stakes[msg.sender]; // @> ceiling division: every per-delegatee term rounds UP, so the sum overshoots `amount`
++            if (delegatedAmount > 0 && user != msg.sender) { // FIX: skip the staker's own entry; their portion is paid once, as the remainder below
++                uint256 withdrawAmount = (delegatedAmount * amount) / stakes[msg.sender]; // FIX: floor division, so the per-delegatee terms sum to <= `amount`
+                 if (withdrawAmount > 0) {
+                     totalDelegatedAmount += withdrawAmount;
+                     _delegateWithdraw(msg.sender, user, withdrawAmount);

@@ -54,3 +54,52 @@ if (accrualBlockNumber != block.number || assetsExchangeRate == 0) {
 ## Impact
 
 A liquidation that should seize 100 of collateral reverts. The collateral stays in the market. Calling `accrueInterest` earlier in the same block is enough to cause it.
+
+## Fix
+
+**Return the stored exchange rate from accrueInterest's same-block short-circuit.** When the
+block was already accrued, `accrueInterest()` returns `exchangeRate` instead of `NO_ERROR` (0).
+Only that line changes; the freshness check in `liquidate`, the storage layout and the interface
+stay as they were.
+
+```diff
+     function accrueInterest() public returns (uint256) {
+         uint256 currentBlockNumber = block.number;
+         if (accrualBlockNumber == currentBlockNumber) {
+-            return NO_ERROR; // quoted short-circuit: rate is not returned
++            return exchangeRate; // FIX: the short-circuit returns the stored rate, not NO_ERROR (0)
+         }
+         accrualBlockNumber = currentBlockNumber;
+         return exchangeRate;
+```
+
+**Why it stops the exploit.** The attack is one extra `accrueInterest()` before the liquidation
+in the same block. With the fix the liquidation's accrue still takes the short-circuit, but it
+returns 2 ether instead of 0, so the freshness check passes and `liquidate` seizes the 100 of
+collateral. The PoC's `require(seized == 0, "liquidation paid")` then reverts, the run is rolled
+back and no UNSEIZED is marked.
+
+**Provenance.** Hexens' remediation offers two options: return the exchange rate from the
+short-circuit, or handle the case in `_liquidateBorrow`. The finding is marked Fixed, but
+Fungify's code and fix commit are not public, so the patch applies the first option, the same
+change the PoC's `CTokenFixed` control models.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol](patch/src/test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol);
+[test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st_patch.sol](test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_same_block_accrue_blocks_liquidation` (control, original code) | PASS: collateral stays at 100, seize amount 0, 100 UNSEIZED marked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `liquidation paid`; replayed step by step, the same-block accrue returns 2 ether and the liquidation seizes 100, leaving 0 collateral |
+| `test_patched_firstLiquidationInBlockSeizes` (functionality) | PASS: a liquidation with no earlier accrue seizes the 100 and records the block |
+| `test_patched_accrueStillTracksBlocks` (functionality) | PASS: the short-circuit leaves the stored block unchanged; the next block records the new block and liquidation still seizes 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the short-circuit that now returns
+the stored rate.

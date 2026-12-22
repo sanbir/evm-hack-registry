@@ -1,0 +1,63 @@
+--- a/test/62810-h-3-dosed-voterfinalize-due-to-unbounded-pending-removals-la.sol
++++ b/test/62810-h-3-dosed-voterfinalize-due-to-unbounded-pending-removals-la.sol
+@@ -38,6 +38,9 @@
+     mapping(uint256 => address[]) public pendingRemovals;
+     mapping(address => uint256) public cleared;
+     uint256 public distributed;
++    mapping(uint256 => uint256) public pendingRemovalCursor; // FIX: where the next call resumes
++    // FIX: removals per finalize call. The real finalize(ep, maxBatch) takes this from the admin.
++    uint256 public constant MAX_BATCH = 1;
+ 
+     constructor(Reward token_, address payee_) {
+         token = token_;
+@@ -55,26 +58,40 @@
+     }
+ 
+     function finalize() external {
+-        _processPendingRemovals(EPOCH);
++        if (!_processPendingRemovals(EPOCH, MAX_BATCH)) return; // FIX: pay only after the last batch
+         _distribute();
+     }
+ 
+-    function _processPendingRemovals(uint256 ep) internal {
+-        address[] memory toRemove = pendingRemovals[ep];
+-        // @> VULN: no batch argument. The whole pending list is walked here.
+-        for (uint256 i = 0; i < toRemove.length; i++) {
+-            address addr = toRemove[i];
++    function _processPendingRemovals(uint256 ep, uint256 maxToProcess) internal returns (bool allProcessed) {
++        address[] storage toRemove = pendingRemovals[ep];
++        uint256 cursor = pendingRemovalCursor[ep];
++        uint256 processed = 0;
++        uint256 len = toRemove.length;
++        // FIX: at most maxToProcess removals per call. The cursor resumes the walk on the next call.
++        while (processed < maxToProcess && cursor < len) {
++            address addr = toRemove[cursor];
+             uint256 idx = autoIndex[addr];
+             if (idx > 0) {
+                 _removeAutoVoter(addr, idx - 1);
+             }
+-            // Each removal rewrites a checkpoint page. Three pages do not fit
+-            // in FINALIZE_GAS, so this unbatched walk runs out of gas.
++            // Each removal rewrites a checkpoint page. One page fits in
++            // FINALIZE_GAS; the rest wait for the next finalize call.
+             for (uint256 k = 0; k < 40; k++) {
+-                cleared[address(uint160(1 + i * 64 + k))] = k + 1;
++                cleared[address(uint160(1 + cursor * 64 + k))] = k + 1;
+             }
++            unchecked {
++                cursor++;
++                processed++;
++            }
+         }
+-        delete pendingRemovals[ep];
++        pendingRemovalCursor[ep] = cursor;
++
++        if (cursor >= len) {
++            delete pendingRemovals[ep];
++            delete pendingRemovalCursor[ep];
++            return true;
++        }
++        return false;
+     }
+ 
+     function _removeAutoVoter(address addr, uint256 index) internal {

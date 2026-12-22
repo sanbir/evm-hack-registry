@@ -1,0 +1,13 @@
+--- a/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol
++++ b/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol
+@@ -169,8 +169,8 @@
+             (, int256 price,,,) = feed.latestRoundData();
+             uint256 rate = uint256(price)
+                 * 10**(SCALING_DECIMALS - feed.decimals());
+-            compositePrice = (compositePrice * rate) // @> plain 256-bit multiply: `compositePrice * rate` overflows and reverts once a feed reports a large-but-valid price (> ~$100k), permanently bricking the oracle
+-                / SCALING_FACTOR; // 36-dec fixed-point
++            compositePrice = Math.mulDiv(compositePrice, rate, // FIX: 512-bit intermediate (OZ mulDiv) - no overflow on large valid prices
++                SCALING_FACTOR); // 36-dec fixed-point
+         }
+         return compositePrice;
+     }

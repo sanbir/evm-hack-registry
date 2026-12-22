@@ -1,0 +1,15 @@
+--- a/test/62485-h-4-when-users-borrow-directly-from-morpho-price-of-the-coll.sol
++++ b/test/62485-h-4-when-users-borrow-directly-from-morpho-price-of-the-coll.sol
+@@ -108,9 +108,9 @@
+ 
+     /// @notice Morpho oracle - no account context.
+     function price() public view returns (uint256) {
+-        // No account / no request path; prices from global yield holdings.
+-        // FIX: if account has a withdraw request, price at request assets.
+-        return convertToAssets(1e18) * 1e18; // @> VULN: ignores withdrawal-request value
++        // Only the lending router sets t_currentAccount; a direct Morpho call has none.
++        if (t_currentAccount == address(0)) return 0; // FIX: no account context -> collateral priced at 0
++        return priceFor(t_currentAccount); // FIX: router context -> request-aware price (as convertToAssets)
+     }
+ 
+     function deposit(uint256 yieldAmt) external returns (uint256 shares) {

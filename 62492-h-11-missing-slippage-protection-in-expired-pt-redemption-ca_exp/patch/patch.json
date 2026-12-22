@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the redeemer's minTokenOut floor to sy.redeem instead of 0",
+  "summary": "`redeemExpiredPT` now takes a `minTokenOut` argument and passes it to `sy.redeem`, as the finding recommends, instead of hardcoding 0. The caller quotes the floor before sending the transaction, so a sandwiched SY→sUSDe swap falls below it and reverts; the floor-less five-argument entry point the attack used no longer exists.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-06-notional-exponent-judging/issues/874",
+    "note": "Sherlock 2025-06-notional-exponent H-11 recommends adding a minTokenOut parameter to redeemExpiredPT, passing it to sy.redeem, and having the calling flows supply a floor from the expected redemption rate. The issue is labelled Sponsor Disputed and Won't Fix: Notional answered that it is handled by parameter choice (always redeem the SY to its matching token, where there is no trade) rather than code, and notional-exponent master still calls sy.redeem(..., 0, true). This PoC's SY routes redemption through a DEX swap, so the patch applies the audit's code fix. The PoC's existing redeemExpiredPTFixed control is left unchanged. Because the patched library takes six arguments, the patched Exploit reaches the old redeemExpiredPT selector through a one-function interface (IPendlePTLibV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol",
+      "patched": "patch/src/test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca.sol"
+    }
+  ],
+  "test": "test/62492-h-11-missing-slippage-protection-in-expired-pt-redemption-ca_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "maxProfitWei": "0",
+    "label": "Reverts on the floor-less redemption call: no sandwiched swap, no sUSDe loss recorded"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 211,
+    "title": "Fix: the floor-less redemption no longer exists",
+    "text": "The victim's step sends the same redeemExpiredPT(pt, yt, sy, tokenOut, 1000 PT) call as before, but the patched PendlePTLib only has the version that takes a minTokenOut floor and passes it to sy.redeem. No function matches the old selector, so the call reverts with empty data and run() reverts with it. The PT is never redeemed into the skewed pool, so the 741 sUSDe shortfall never happens. A caller using the patched function with a floor quoted before the front-run (99% of the fair 990.10 sUSDe) gets a revert with SY: insufficient out instead of 248.76 sUSDe."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same attack: the fair redemption is quoted",
+      "text": "run() deploys the same tokens, pool, SY, YT and library as before and records what 1000 PT would fetch from the untouched pool: 990.10 sUSDe."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The attacker front-runs the pool",
+      "text": "100,000 SY are sold into the SY/sUSDe pool, as in the vulnerable run, so the next SY sale gets a much worse rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The victim's expired PT reaches the library",
+      "text": "1000 PT are minted to PendlePTLib, ready for the expired-PT redemption."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Fix: the floor-less redemption call reverts",
+      "text": "The old five-argument redeemExpiredPT is gone: the patched library requires a minTokenOut floor. The call reverts with empty data, which unwinds the front-run and the whole run, so no sUSDe is lost."
+    }
+  ]
+}

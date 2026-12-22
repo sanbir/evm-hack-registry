@@ -1,0 +1,17 @@
+--- a/test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol
++++ b/test/66728-full-redemption-pool-drain-via-inverted-split-piece-assignme.sol
+@@ -140,10 +140,10 @@
+         require(_amt > 0 && _amt <= share, "STBL_InvalidAmount");
+         stableValueNet[msg.sender] -= _amt;
+         (uint256 _A, uint256 _B) = yld.split(NFTID, _amt);
+-        uint256 taken = yld.getNFTData(_B);
+-        // @> VULN: _B is the pool-minus-amt remainder and is transferred to the caller; the pool keeps the amt-sized _A
+-        yld.transferFrom(address(this), msg.sender, _B);
+-        NFTID = _A;
++        uint256 taken = yld.getNFTData(_A);
++        // FIX: the caller gets _A, the _amt-sized piece; the pool keeps _B, the remainder
++        yld.transferFrom(address(this), msg.sender, _A);
++        NFTID = _B;
+         require(value.transfer(msg.sender, taken), "pay");
+     }
+ }

@@ -1,0 +1,29 @@
+--- a/test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol
++++ b/test/66589-h-01-lastprocesseddistributionindex-can-skip-unfinished-olde.sol
+@@ -79,7 +79,7 @@
+             uint40 claimed = epochsClaimed[user][i];
+             uint40 totalEpochs = distributions[i].epochs;
+             if (claimed >= totalEpochs) {
+-                processed += 1;
++                if (i == startIndex + processed) processed += 1; // FIX: count it only while the completed prefix is unbroken
+                 continue;
+             }
+             (uint256 claimableAmount, uint40 newClaimed) = _getClaimableAmount(
+@@ -91,7 +91,7 @@
+                 require(token.transfer(user, claimableAmount), "pay");
+             }
+             if (newClaimed >= totalEpochs) {
+-                processed += 1;
++                if (i == startIndex + processed) processed += 1; // FIX: a row finished after an unfinished one does not move the cursor
+             }
+         }
+     }
+@@ -100,7 +100,7 @@
+         uint256 startIndex = lastProcessedDistributionIndex[user];
+         uint256 processed;
+         (paid, processed) = _scan(user, startIndex);
+-        // @> VULN: processed counts every finished distribution in the window, so a later 1-epoch stream advances the cursor past an older unfinished stream
++        // FIX: processed is the length of the contiguous completed prefix, so the cursor stops at the first unfinished distribution
+         lastProcessedDistributionIndex[user] = uint32(startIndex + processed);
+     }
+ 

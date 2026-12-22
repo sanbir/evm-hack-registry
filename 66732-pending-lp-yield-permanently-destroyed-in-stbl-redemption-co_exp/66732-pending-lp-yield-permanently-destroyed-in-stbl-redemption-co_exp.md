@@ -80,6 +80,57 @@ The distributor still holds 100 YLD. The existing LP's harvest pays 0, and `clai
 
 Call `iClaimYield` at the start of `iDeposit` when `totalSupply > 0`, before `_updateRewards` and before `merge`.
 
+## Fix
+
+**Claim the pool's pending yield at the start of iDeposit, before the merge.** `iDeposit` now
+calls `iClaimYield()` first whenever `totalSupply > 0`. Nothing else changes: same storage
+layout, same external interface, and the first deposit into an empty pool skips the claim.
+This is the fix STBL shipped
+([commit 49b2ac2](https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/49b2ac21279c392f2d57b4da678903d05d79dcf3)),
+as Cyfrin's verification describes it.
+
+```diff
+     function iDeposit(uint256 _id) internal {
+-        _updateRewards(msg.sender); // snapshot at stale rewardIndex
+-        // @> VULN: iDeposit never calls iClaimYield, so merge burns the pool NFT and strands its pending yield
++        if (totalSupply > 0) iClaimYield(); // FIX: flush pending yield into rewardIndex before merge burns the pool NFT
++        _updateRewards(msg.sender); // snapshot at the up-to-date rewardIndex
+         NFTID = spliter.merge(NFTID, _id); // burns old NFTID
+         userData[msg.sender].stableValueNet += MetaData.stableValueNet;
+         totalSupply += MetaData.stableValueNet;
+```
+
+**Why it stops the exploit.** The loss needs `merge` to burn the pool NFT while 100 YLD is
+still pending on it. With the fix, the deposit first claims that 100 YLD into the core and
+raises `rewardIndex` to 0.1 per share over the existing 1,000 shares. Only then is the new
+depositor snapshotted and the NFT merged, so `disableYield` moves 0 onto the burned id. The
+existing LP harvests the full 100 YLD and the new depositor takes none of it. The exploit's own
+check `require(stranded == YIELD, "stranded")` fails, so `run()` reverts with `stranded`.
+
+**Provenance.** STBL's fix commit is in a repository that is not public, so the patch follows
+Cyfrin's description of it: `iClaimYield` at the start of `iDeposit`, guarded by
+`totalSupply > 0`, before the reward checkpoint and the merge. That is also the finding's
+recommended mitigation, and the same change as the PoC's `RedemptionCoreFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol](patch/src/test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol);
+[test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co_patch.sol](test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_destroys_pending_lp_yield` (control, original code) | PASS: 100 YLD stranded on the burned NFT, the LP is paid 0, `rewardIndex` stays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stranded`; replaying its calls, nothing is stranded, `rewardIndex` is 0.1e18, the LP harvests 100 YLD and the new depositor 0 |
+| `test_patched_depositsAndYieldStillWork` (functionality) | PASS: first deposit into an empty pool skips the claim; 60 + 30 YLD are paid pro rata, 80 to the first LP and 10 to the second |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `iClaimYield()` call at the top
+of `iDeposit`, before the merge.
+
 ## How to reproduce
 
 ```bash

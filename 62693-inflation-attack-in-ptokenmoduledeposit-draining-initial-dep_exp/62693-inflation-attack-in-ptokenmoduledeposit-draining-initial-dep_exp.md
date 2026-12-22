@@ -76,6 +76,68 @@ The victim deposits 5,000 underlying and receives 0 pTokens. The attacker redeem
 
 Require the minted pToken amount to be greater than 0, and mint dead shares on the first deposit so a 1 wei position cannot set the rate. The control uses the nonzero check.
 
+## Fix
+
+**Lock 1000 dead pTokens on the first mint and reject deposits that mint zero.** The first
+`deposit` adds `MINIMUM_DEAD_SHARES` (1000) to `totalSupply` without crediting anyone and gives
+the depositor `amount - 1000`; every deposit must then mint a positive pToken amount. Storage
+layout and interface are unchanged (the new value is a constant). This is the fix Pike shipped
+([pike-local-markets 8eec330](https://github.com/nutsfinance/pike-local-markets/commit/8eec330761fce3ea3908820ad266901fddf39839)).
+
+```diff
+     mapping(address => uint256) public balanceOf;
++    uint256 public constant MINIMUM_DEAD_SHARES = 1000; // FIX: as in Pike's PTokenStorage
+ ...
+         if (supplyBefore == 0) {
+-            minted = amount;
++            // FIX: the first mint locks MINIMUM_DEAD_SHARES in totalSupply, owned by no one
++            totalSupply = MINIMUM_DEAD_SHARES;
++            minted = amount - MINIMUM_DEAD_SHARES;
+         } else {
+-            // @> VULN: integer division at the inflated exchange rate mints 0 pTokens
++            // rounds down; the require below rejects a deposit that would mint 0 pTokens
+             minted = amount * 1e18 / rate;
+         }
++        require(minted != 0, "zero pTokens"); // FIX: every deposit must mint a positive pToken amount
+         totalSupply += minted;
+         balanceOf[msg.sender] += minted;
+```
+
+**Why it stops the exploit.** The attack opens the module with a 1 wei deposit so that it owns
+the whole supply. With the fix, 1 wei minus the 1000 dead pTokens underflows: `deposit(1)`
+reverts with `Panic(0x11)` and `run()` is rolled back, so the victim keeps its 5,000 and the
+module holds nothing. Opening with 1001 wei instead gives the attacker 1 of 1001 pTokens: a 1e18
+deposit at the inflated rate now reverts with `zero pTokens`, a 5,000 deposit mints 1000 pTokens,
+and the attacker's 1 pToken redeems about 4.9975 of the 5,000 plus 1001 wei it put in.
+
+**Provenance.** MixBytes recommended about 1000 dead shares on the initial mint plus a check
+that the minted amount is greater than 0; the report marks the finding fixed in
+pike-local-markets 8eec330, where `PTokenModule.mintFresh` sets `totalSupply` to the full first
+mint, credits `mintTokens - MINIMUM_DEAD_SHARES` (1000, in `PTokenStorage`) and adds
+`require(mintTokens != 0, ZeroTokensMinted())`. The patch applies those two changes to this
+PoC's simplified `deposit`; the error string is the one the PoC's fixed control already uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol](patch/src/test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol);
+[test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep_patch.sol](test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_mints_zero_ptokens` (control, original code) | PASS: victim mints 0 pTokens, attacker ends with 10,000 + 1 wei, profit 5,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; victim keeps 5,000, no pTokens minted, module cash 0 |
+| `test_patched_adaptedAttackLosesDonation` (1001 wei opening) | PASS: a 1e18 deposit reverts with `zero pTokens`; a 5,000 deposit mints 1000 pTokens; the attacker's 1 pToken redeems 4.9975 |
+| `test_patched_depositAndRedeemStillWork` (functionality) | PASS: first deposit of 1e18 mints 1e18 - 1000, a second deposit mints 1:1, both redeem in full; 1000 wei stay behind the dead shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the `MINIMUM_DEAD_SHARES`
+constant: the compiler attributes the checked `amount - MINIMUM_DEAD_SHARES` subtraction to it,
+and that is where the 1 wei opening deposit underflows.
+
 ## How to reproduce
 
 ```bash

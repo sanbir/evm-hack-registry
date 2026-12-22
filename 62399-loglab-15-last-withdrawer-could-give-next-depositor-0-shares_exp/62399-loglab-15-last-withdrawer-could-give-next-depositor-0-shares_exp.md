@@ -46,6 +46,58 @@ executedAssets = requested + idleAssets; // @> VULN: the last claim pays the req
 
 The last withdrawer takes the idle balance on top of their request. Here that is 50 extra, and the vault is emptied.
 
+## Fix
+
+**Pay the last claim its request only, without sweeping idle assets.** In `Vault.claim` the
+last-withdrawal branch no longer adds `idle` to the payout or to `assetsToClaim`; `executedAssets`
+is the requested amount, as in the other branches. That is the only change: the storage layout
+and the interface are as before.
+
+```diff
+             if (shortfall > 0) {
+                 executedAssets = requested;
+             } else {
+-                uint256 idleAssets = idle;
+-                assetsToClaim += idleAssets;
+-                executedAssets = requested + idleAssets; // @> VULN: the last claim pays the request plus every idle asset
++                // FIX: idle assets are not swept to the last claimant. They stay in the
++                // vault, so assetsToClaim is not raised by them either.
++                executedAssets = requested; // FIX: the last claim is paid its request only
+             }
+         } else {
+             executedAssets = requested;
+```
+
+**Why it stops the exploit.** The harm is the last claim taking the idle balance on top of its
+request: 100 requested, 150 paid. With the fix the claim pays 100 and the 50 stays in the vault.
+The run's check that it was paid 150 (`require(paid == 150 ether)`) reverts with `paid 150`, the
+whole run is rolled back and no EXTRA-IDLE is marked. On the same state outside the exploit, the
+claimant holds 100 and the vault keeps 50.
+
+**Provenance.** Derived. The Hexens finding (LOGLAB-15) recommends reverting deposits that mint
+zero shares or letting depositors set a minimum share amount; its Status is blank and no fix
+commit is published. This model has no deposit function, so that recommendation has nothing to
+attach to here. The patch removes the cause this PoC demonstrates, the last claim adding every
+idle asset to the request, and matches the PoC's own `VaultFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol](patch/src/test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares.sol);
+[test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares_patch.sol](test/62399-loglab-15-last-withdrawer-could-give-next-depositor-0-shares_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_last_claim_pays_idle` (control, original code) | PASS: the attacker holds 150, 50 EXTRA-IDLE marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid 150`; on the same state the claim pays 100 and 50 stays in the vault |
+| `test_patched_lastClaimPaysTheRequest` (functionality) | PASS: the last claim pays the full 100 request, records 100 as executed and paid, `assetsToClaim` stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that now pays the request only.
+
 ## How to reproduce
 
 ```bash

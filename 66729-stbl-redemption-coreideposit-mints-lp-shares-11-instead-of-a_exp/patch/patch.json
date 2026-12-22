@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint deposit shares at the pool rate once the pool NFT exists",
+  "summary": "A later deposit into `Redemption` now mints `stableValueNet * totalSupply / poolValue` shares instead of `stableValueNet`. In the 0.60 pool Charlie's 3,000 buys 5,000 shares worth his full 3,000, so nothing moves to Alice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/32f6d322a5fe3060ff8afd175d02bdcdc4592053",
+    "note": "STBL fixed the finding in commit 32f6d32; Cyfrin's verification states that iDeposit now mints sharesToMint = (depositedValue * totalSupply) / poolValue, which is also the report's recommended mitigation. The commit is not publicly readable (GitHub returns 404), so the patch implements the change as Cyfrin's verification describes it in the PoC's _iDeposit. The first-deposit branch stays 1:1, as in the recommendation. The report's optional dead-shares suggestion is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol",
+      "patched": "patch/src/test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a.sol"
+    }
+  ],
+  "test": "test/66729-stbl-redemption-coreideposit-mints-lp-shares-11-instead-of-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "charlie",
+    "label": "Reverts with \"charlie\": Charlie's claim is his full 3,000, not 2,250, so Alice is paid nothing extra"
+  },
+  "fix": {
+    "contract": "0xc0ffd96a48a2f64a69671796baaaeb59614bf8c6",
+    "line": 118,
+    "occurrence": 3,
+    "title": "Fix: Charlie's shares are priced at the pool rate",
+    "text": "Before merging Charlie's NFT, _iDeposit reads the pool value (3,000) and mints 3,000 * 5,000 / 3,000 = 5,000 shares. Supply becomes 10,000 against a pool value of 6,000, so Charlie's 5,000 shares are worth 3,000 and Alice's 5,000 shares stay at 3,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Same attack: Alice deposits 5,000 and receives 5,000 shares",
+      "text": "NFTID is 0, so the first-deposit branch runs. It still mints 1:1, which is fair when the pool is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "Bob redeems 2,000",
+      "text": "As before, the pool NFT shrinks to 3,000 and totalSupply stays 5,000. Each share is backed by 0.60."
+    },
+    {
+      "contract": "0xc0ffd96a48a2f64a69671796baaaeb59614bf8c6",
+      "line": 126,
+      "title": "The redeem still does not burn shares (unchanged)",
+      "text": "The fix leaves redeem alone. The pool stays off peg; what changes is how the next deposit is priced."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Charlie deposits an NFT worth 3,000",
+      "text": "The same deposit into the same 0.60 pool."
+    },
+    {
+      "contract": "0xc0ffd96a48a2f64a69671796baaaeb59614bf8c6",
+      "line": 118,
+      "occurrence": 3,
+      "title": "Fix: shares = 3,000 * 5,000 / 3,000 = 5,000",
+      "text": "The deposit is converted to shares at the current rate before the NFTs are merged."
+    },
+    {
+      "contract": "0xc0ffd96a48a2f64a69671796baaaeb59614bf8c6",
+      "line": 120,
+      "title": "Charlie is credited 5,000 shares, not 3,000",
+      "text": "Supply becomes 10,000 against a pool value of 6,000. Charlie's claim is 3,000 and Alice's stays 3,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "The PoC's check for a 2,250 claim reverts",
+      "text": "charlieClaim is 3,000, so require(charlieClaim == 2250 ether, \"charlie\") fails and the whole run is rolled back. Alice withdraws no part of Charlie's deposit."
+    }
+  ]
+}

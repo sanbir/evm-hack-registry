@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim the pool's pending yield at the start of iDeposit, before the merge",
+  "summary": "`iDeposit` now calls `iClaimYield()` first whenever `totalSupply > 0`. The yield pending on the pool NFT is pulled into `rewardIndex` at the old share count before `_updateRewards` snapshots the new depositor and before `merge` burns that NFT, so nothing is left on the burned id.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USD-Pi-Protocol/stbl-contracts-evm-redemptions/commit/49b2ac21279c392f2d57b4da678903d05d79dcf3",
+    "note": "STBL fixed this in commit 49b2ac2; Cyfrin's verification says iDeposit now calls iClaimYield at the start, guarded by totalSupply > 0, before the reward checkpoint and the merge. The repository is not public (the GitHub API returns 404), so the patch implements that described change, which is also Cyfrin's recommended mitigation, in the PoC's model of STBL_Redemption_Core."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol",
+      "patched": "patch/src/test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co.sol"
+    }
+  ],
+  "test": "test/66732-pending-lp-yield-permanently-destroyed-in-stbl-redemption-co_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stranded",
+    "label": "Reverts with \"stranded\": the exploit's own check fails because the deposit paid the 100 YLD into the pool before the merge, so nothing is locked on the burned NFT"
+  },
+  "fix": {
+    "contract": "0x6d2208ac858336819faf4f1a69abf4b5978df4f4",
+    "line": 138,
+    "title": "Fix: iDeposit claims the pending yield before the merge",
+    "text": "totalSupply is 1,000 shares, so iDeposit first calls iClaimYield(). The distributor pays the 100 YLD pending on NFT 1 to the core and rewardIndex rises to 0.1 per share, all before the new depositor is snapshotted and before merge burns NFT 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "Same attack: 100 YLD accrues on the pool NFT",
+      "text": "run() starts as before. The pool has one LP with 1,000 shares on NFT 1, and the distributor mints 100 YLD of pending yield for that id."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "A new depositor adds 1,000 shares",
+      "text": "deposit() is still permissionless and still merges the incoming NFT into the pool NFT."
+    },
+    {
+      "contract": "0x6d2208ac858336819faf4f1a69abf4b5978df4f4",
+      "line": 138,
+      "title": "Fix: the deposit claims the pool's yield first",
+      "text": "totalSupply is 1,000 shares, so iDeposit calls iClaimYield() before anything else changes."
+    },
+    {
+      "contract": "0x8d708f2512d21fd3d9e41d98576af804e1657002",
+      "line": 53,
+      "title": "The distributor pays the 100 YLD to the core",
+      "text": "NFT 1 is still alive, so claim(1) transfers its 100 YLD of pending yield to the redemption core."
+    },
+    {
+      "contract": "0x6d2208ac858336819faf4f1a69abf4b5978df4f4",
+      "line": 125,
+      "title": "rewardIndex now carries the yield",
+      "text": "The 100 YLD is spread over the existing 1,000 shares: rewardIndex goes from 0 to 0.1 per share. The new depositor is snapshotted after this, so they take none of it."
+    },
+    {
+      "contract": "0x6d2208ac858336819faf4f1a69abf4b5978df4f4",
+      "line": 140,
+      "title": "The merge burns NFT 1 with nothing pending",
+      "text": "merge still burns the old pool NFT, but disableYield now moves 0 onto the dead id. The existing LP can harvest the full 100 YLD."
+    },
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "The exploit's own check fails",
+      "text": "run() expected 100 YLD stranded on the burned id and finds 0, so it reverts with \"stranded\"."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call Twocrypto-NG with its uint256 get_dy and 5-argument exchange",
+  "summary": "`ILiquidityPool` now declares `get_dy(uint256,uint256,uint256)` and `exchange(uint256,uint256,uint256,uint256,address)`, the Twocrypto-NG signatures, and `_swap` passes `address(this)` as the receiver. The selectors match the pool, so `liquidateBorrower` swaps, clears the 1000 debt and sends the 100 collateral to the stability pool instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov's 26 June 2025 review marks H-06 Resolved and recommends using the Twocrypto-NG interface; it links no fix commit, and the RegnumAurumAcquisitionCorp/contracts repository is private. Pashov's next Regnum Aurum review (12 August 2025, commit d4f76fb, finding L-01) quotes the shipped _swap call as liquidityPool.exchange(1, 0, amount, minDy, address(this)), the 5-argument Twocrypto-NG exchange with LiquidationSwap as the receiver. The patch adopts that interface change only: get_dy and exchange take uint256 indexes and exchange takes the receiver. The later change in that version that derives minDy from pricePerShare is a separate change and is not adopted; minDy still comes from get_dy, now called with the uint256 selector. Storage layout and LiquidationSwap's external functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol",
+      "patched": "patch/src/test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur.sol"
+    }
+  ],
+  "test": "test/66507-h-06-liquidation-failure-due-to-incorrect-interface-signatur_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidation should revert",
+    "label": "Reverts with liquidation should revert: the liquidation went through (debt 0, 100 collateral credited to the stability pool), so the PoC's check that it failed reverts the run"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 91,
+    "title": "Fix: get_dy is called with the uint256 selector",
+    "text": "ILiquidityPool now declares get_dy(uint256,uint256,uint256), the function Twocrypto-NG implements. The pool answers the quote for 1000 instead of reverting, and _swap goes on to the exchange."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same run: a liquidator calls liquidateBorrower for the 1000 debt",
+      "text": "The position holds 100 collateral. The pool is the same Twocrypto-NG mock with uint256 indexes."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 91,
+      "title": "Fix: get_dy uses the uint256 selector",
+      "text": "The selector now exists on the pool. get_dy(1, 0, 1000) returns 1000, so expectedDy is not 0."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 95,
+      "title": "exchange is called with the receiver",
+      "text": "The 5-argument Twocrypto-NG exchange runs with minDy 990 and receiver LiquidationSwap. The pool sends 1000 of the output coin."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 100,
+      "title": "The 1000 debt is cleared",
+      "text": "_swap returned, so the debt write runs: debt[borrower] is set to 0."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 103,
+      "title": "The stability pool is credited the 100 collateral",
+      "text": "The 100 collateral is transferred to the stability pool and seized becomes 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The liquidation no longer fails",
+      "text": "The call succeeded, so reverted is false and the PoC's require(reverted) reverts with liquidation should revert and the run is rolled back. Outside this check the same call clears the debt and seizes the 100 collateral."
+    }
+  ]
+}

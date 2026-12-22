@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the harvested yield on the vault's shares, not on the assets deposited",
+  "summary": "harvest() now computes `totalYield = shares * priceDifference / 1e18`. A 0.1 price rise on 0.95 shares books 0.095 instead of 0.1, so the 0.005 of depositor principal stays in the vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov's H-02 (2025-06-26 review) recommended storing shares in vaultRewards.totalDeposits; the finding is marked Resolved. Regnum Aurum's repository is private, so the fix commit itself is not linked. Pashov's next review of the same contracts (2025-08-12, commit d4f76fb) quotes the shipped _harvestYield: it multiplies the price difference by a share counter, vaultRewards.totalShares, and keeps totalDeposits as the asset record. The patch applies that shape to this PoC's model, where the vault's share balance is the `shares` variable: line 79 uses `shares` instead of `totalDeposits`. No storage, interface or other line changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol",
+      "patched": "patch/src/test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc.sol"
+    }
+  ],
+  "test": "test/66503-h-02-harvestyield-incorrectly-uses-total-deposits-when-calc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "books 0.1 yield",
+    "label": "Reverts at the PoC's own check \"books 0.1 yield\": harvest books the fair 0.095, so the run is rolled back and the lending pool receives nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 79,
+    "title": "Fix: the yield is 0.95 shares times 0.1",
+    "text": "totalYield now multiplies the price difference by `shares` (0.95e18), the units that actually earned the 0.1 price rise, instead of `totalDeposits` (the 1e18 assets deposited). totalYield is 0.095."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same attack: share price is 1.1",
+      "text": "run() starts exactly as before: 1.045 assets and 0.95 shares, lastSharePrice still 1.0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "The price difference is still 0.1",
+      "text": "currentSharePrice - lastSharePrice = 0.1e18. The fix does not change this step."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "Fix: yield is priced on the 0.95 shares",
+      "text": "shares * priceDifference / 1e18 = 0.95e18 * 0.1e18 / 1e18 = 0.095e18. totalDeposits (1e18 of assets) is no longer used here."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "0.095 is booked as unclaimed rewards",
+      "text": "The vulnerable run booked 0.1 here."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "0.095 goes to the lending pool",
+      "text": "Vault assets fall from 1.045 to 0.95, exactly the principal at the old price of 1.0."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The PoC's \"books 0.1 yield\" check fails",
+      "text": "booked is 0.095, not 0.1, so run() reverts and every transfer is rolled back. No principal was withdrawn as yield."
+    }
+  ]
+}

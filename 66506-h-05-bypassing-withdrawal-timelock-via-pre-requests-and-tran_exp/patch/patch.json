@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let an account queue a withdrawal for RToken it already holds",
+  "summary": "requestWithdraw() now requires `rToken.balanceOf(msg.sender) >= amount` before it stores the timelock. Bob can no longer queue 1000 while holding 0, so 30 minutes later he has no mature request to spend Alice's freshly deposited RToken with.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.md",
+    "note": "Pashov Audit Group's recommendation for H-05: add an RToken balance check in requestWithdraw(). The finding is marked Resolved, but the protocol's repository is private and the 26 June 2025 report is no longer in pashov/audits, so no fix commit could be checked; the patch applies the recommendation with its revert message. The check is moved before the timelock is written (the recommendation places it in the same function)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol",
+      "patched": "patch/src/test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran.sol"
+    }
+  ],
+  "test": "test/66506-h-05-bypassing-withdrawal-timelock-via-pre-requests-and-tran_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient balance for withdrawal request",
+    "label": "queue() reverts with \"Insufficient balance for withdrawal request\"; 30 minutes later complete() reverts with \"amount\": Bob gets 0 crvUSD and Alice keeps her 1000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 75,
+    "title": "Fix: the request is refused because Bob holds no RToken",
+    "text": "requestWithdraw now reads the caller's RToken balance before it stores anything. Bob holds 0 and asks for 1000, so the call reverts with \"Insufficient balance for withdrawal request\" and no timelock exists for him. Without a matured request, his later withdraw has nothing to spend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: Bob starts with no RToken",
+      "text": "queue() runs as before. Bob's RToken balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Bob asks to queue a 1000 withdrawal",
+      "text": "He calls requestWithdraw(1000) on the LendingPool, planning to use the request 30 minutes later."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Fix: the balance check fails",
+      "text": "rToken.balanceOf(Bob) is 0, below the 1000 he asked for. The call reverts with \"Insufficient balance for withdrawal request\" before timelock.amount or readyAt is written, so there is no pre-queued request to pair with Alice's later deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "30 minutes later Bob tries to withdraw Alice's deposit",
+      "text": "complete() runs as before: Alice deposits 1000 crvUSD and transfers the 1000 RToken to Bob, who calls withdraw(1000). His depositBlock is still 0, so the same-block check passes as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "No queued amount: the withdraw reverts",
+      "text": "Bob's timelock.amount is 0 because his request was refused, so require(t.amount >= amount) fails with \"amount\". The revert unwinds complete(), including Alice's deposit and transfer: Bob receives 0 crvUSD and Alice keeps her 1000."
+    }
+  ]
+}

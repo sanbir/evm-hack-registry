@@ -82,6 +82,55 @@ The collateral the liquidation was supposed to seize remains in the adapter. The
 
 Reject `deposit` while `liquidating[user]` is set, which is the check in the control adapter: `DepositsDisabledDuringLiquidation`.
 
+## Fix
+
+**Reject deposits while the borrower is under liquidation.** `LendingPool.depositAsset` gets one
+check: if the borrower is marked liquidating, it reverts with `DepositsDisabledDuringLiquidation`
+before calling the adapter. The adapter, the storage layout and the external interface do not
+change.
+
+```diff
+     function depositAsset(address adapter_, bytes calldata data) external {
+         if (!vaultOpened[msg.sender]) revert VaultPositionNotOpened();
++        if (ERC20AssetAdapter(adapter_).liquidating(msg.sender)) revert DepositsDisabledDuringLiquidation(); // FIX: no deposits once liquidation has begun
+         ERC20AssetAdapter(adapter_).deposit(msg.sender, data);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the 1 wei deposit after `beginLiquidation`, so that
+the stored balance no longer equals the 1000 COL the liquidator submits. With the fix that deposit
+reverts, and `run()` reverts with it. On the same deployed system, a borrower who seeds 1000 COL and
+is marked liquidating cannot top up; the balance stays at exactly 1000 COL,
+`validateLiquidationData` passes, and the stability pool seizes all 1000 COL. Nothing stays locked
+in the adapter.
+
+**Provenance.** Pashov's recommendation for H-28 is
+`if (position.isUnderLiquidation) revert DepositsDisabledDuringLiquidation();` in
+`LendingPool.depositAsset`. This model stores the liquidation flag in the adapter
+(`liquidating[user]`), so the pool reads it there; the check sits where the report puts it. No
+protocol fix commit was found: the finding has no recorded response and the protocol's repository
+is not public. The control adapter in the PoC puts the same check in the adapter's `deposit`; both
+placements stop the balance from changing once liquidation has started.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol](patch/src/test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol);
+[test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol](test/66369-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_wei_deposit_locks_collateral` (control, original code) | PASS: the adapter keeps 1000 COL plus 1 wei, the stability pool seizes 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DepositsDisabledDuringLiquidation`; the replayed front-run deposit reverts, the balance stays 1000 COL and the stability pool seizes all 1000 COL |
+| `test_patched_depositsWorkOutsideLiquidation` (deposits still work) | PASS: a 250 COL top-up before liquidation is recorded, and liquidation seizes the full 1250 COL |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed lending pool. "Go to the fix" stops on the deposit check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

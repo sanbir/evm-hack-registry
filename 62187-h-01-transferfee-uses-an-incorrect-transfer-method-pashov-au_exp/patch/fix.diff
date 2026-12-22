@@ -1,0 +1,11 @@
+--- a/test/62187-h-01-transferfee-uses-an-incorrect-transfer-method-pashov-au.sol
++++ b/test/62187-h-01-transferfee-uses-an-incorrect-transfer-method-pashov-au.sol
+@@ -72,7 +72,7 @@
+     function transferFee() external onlyRole {
+         uint256 feeToTransfer = accumulatedFee;
+         accumulatedFee = 0;
+-        token.safeTransferFrom(address(this), msg.sender, feeToTransfer); // @> VULN: uses safeTransferFrom to move the contract's OWN tokens (needs a self-allowance it never grants) instead of safeTransfer, so this always reverts and fees are stuck
++        token.safeTransfer(msg.sender, feeToTransfer); // FIX: the contract sends its own tokens with safeTransfer (no allowance needed)
+     }
+ }
+ 

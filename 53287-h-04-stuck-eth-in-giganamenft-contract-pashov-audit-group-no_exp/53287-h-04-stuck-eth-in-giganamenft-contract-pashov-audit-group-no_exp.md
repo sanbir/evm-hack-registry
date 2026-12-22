@@ -84,6 +84,62 @@ Add a manager withdraw on `GigaNameNFT` or on `GameNFT` that sends the contract'
 
 Gate it with the manager role used by the rest of the game contracts.
 
+## Fix
+
+**Add a manager withdraw so the mint fee can leave GigaNameNFT.** `GigaNameNFT` gains a manager-only, non-reentrant `withdraw(uint256 amount, address payable to)`. The manager is the deployer, stored as an immutable in the constructor. `mintUsername` still requires and keeps 1 ETH, and `nextId` stays in slot 0. `FixedGameNFT`, `Manager`, `Harm` and `Exploit` are unchanged. This is the fix Gigaverse shipped: the verified `GigaNameNFT` on Abstract ([0x57E8994e2Ac2e49974b0aE685C15b468d1C09259](https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259)) inherits `GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE)`.
+
+```diff
+ contract GigaNameNFT {
+     uint256 public nextId;
++    // FIX: the deployer is the manager in this reduction (GameNFT uses MANAGER_ROLE)
++    address public immutable manager;
++    uint256 private _reentrancyStatus;
+ 
++    constructor() {
++        manager = msg.sender;
++        _reentrancyStatus = 1;
++    }
++
+     function mintUsername() external payable {
+         require(msg.value == 1 ether, "fee");
+-        // @> VULN: the mint fee stays here; this contract has no withdraw
++        // FIX: the mint fee stays here until the manager withdraws it
+         nextId += 1;
+     }
++
++    // FIX: manager withdraw. Deployed GameNFT pays msg.sender; this reduction's
++    // deployer is Exploit, which has no receive(), so the recipient is named
++    // the same way the control FixedGameNFT.withdraw already does.
++    function withdraw(uint256 amount, address payable to) external {
++        require(msg.sender == manager, "manager");
++        require(_reentrancyStatus != 2, "ReentrancyGuard: reentrant call");
++        _reentrancyStatus = 2;
++        (bool success, ) = to.call{value: amount}("");
++        require(success, "Transfer failed");
++        _reentrancyStatus = 1;
++    }
+ }
+```
+
+**Why it stops the exploit.** The finding is not an attack that the fix makes revert. The harm is that the 1 ETH mint fee has no way out. With the patch, `run()` still mints and still reads a balance of 1 ETH right after `mintUsername`. The manager (here `Exploit`, which deployed the NFT) then calls `withdraw(1 ether, manager)`, and `GigaNameNFT` goes from 1 ETH to 0. A caller that is not the manager is rejected with `manager`.
+
+**Provenance.** The Pashov Audit Group report lists the fixes review commit `e9cf5c47deb344a0e3dc770208502db8d4a10e31` in `0xgarnish/gigaverse-contracts`; that repository is no longer public. The deployed `GameNFT.withdraw` pays `msg.sender` and is gated by `MANAGER_ROLE`. This reduction has no `AccessControl`, so the deployer is the manager. The deployer is `Exploit`, which has no `receive()`, so the patched `withdraw` takes a recipient, as the control `FixedGameNFT.withdraw` already does. The `## Remediation` sketch above sends the whole balance with `transfer` and leaves the access check as a note; the shipped fix takes an amount, uses `call`, and is manager-only and non-reentrant.
+
+**Verified with Foundry.** Patched source: [patch/src/test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol](patch/src/test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol). Test: [test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_patch.sol](test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_patch.sol).
+
+```bash
+cd 53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_mint_fee_stays_in_the_nft_and_control_withdraws` (control, original code) | PASS: stuck 1000000000000000000, control rescued 1000000000000000000, control left 0 |
+| `test_patched_exploitBlocked` (same run, patched code, then the manager withdraws) | PASS: NFT balance 0 after withdraw, the Manager contract holds 2000000000000000000 (both 1 ETH fees) |
+| `test_patched_managerWithdrawsMintFee` (functionality) | PASS: an honest mint still takes 1 ETH; a stranger is rejected with `manager`; the manager withdraws 0.4 ETH and then 0.6 ETH; a further withdraw reverts with `Transfer failed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched**. The patched replay runs the same `run()` call, then a second call in which `Exploit`, the NFT's manager, calls `withdraw`. The profit column still shows 1 STUCK-ETH, because `run()` mints that probe for the balance it reads right after the mint, before the withdraw. "Go to the fix" jumps to the line in `withdraw` that sends the 1 ETH out of `GigaNameNFT`.
+
 ## How to reproduce
 
 ```bash

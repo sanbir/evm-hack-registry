@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Floor each delegatee's share and pay the staker's own portion once, as the remainder",
+  "summary": "`withdraw()` now skips the staker's own entry in the delegation loop and computes each delegatee's share with floor division. The shares can no longer sum past `amount`, so `remainingAmount = amount - totalDelegatedAmount` cannot underflow and the staker's portion is paid once, as that remainder.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Terplayer-BVT-Staking%26Distribution-Security-Review.md",
+    "note": "Shieldify recommends excluding the user from their own delegation list, handling their portion separately, and using floor division with remainder assignment. The team marked C-01 Fixed and the report names a fixes-review commit (3f5794019f643000f2b6d39e757eddb8aac6ef97), but the batoshidao/berabtc-vault-token repository returns 404, so the shipped code is not available. The patch applies both parts of the recommendation in place on the two loop lines: the staker's own entry is skipped and each share is floored; the existing `remainingAmount` line already assigns the remainder to the staker. Layout and interface are unchanged; the file's BvtRewardVaultFixed control contract is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62638-c-01-withdrawal-calculation-causes-underflow-locking-all-use.sol",
+      "patched": "patch/src/test/62638-c-01-withdrawal-calculation-causes-underflow-locking-all-use.sol"
+    }
+  ],
+  "test": "test/62638-c-01-withdrawal-calculation-causes-underflow-locking-all-use_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy withdraw must revert (underflow)",
+    "label": "Reverts with buggy withdraw must revert (underflow): the 2-BVT withdraw succeeds, so nothing is locked and no LOCKED-BVT is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 115,
+    "title": "Fix: each delegatee's share is rounded down",
+    "text": "withdrawAmount is now (delegatedAmount * amount) / stakes[msg.sender], floor division. For a 1-BVT delegation of a 3-BVT stake and a 2-BVT withdraw that is 666666666666666666 wei, not the rounded-up 666666666666666667, so the delegatee shares can never add up to more than amount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "Same request: withdraw 2 of the 3 staked BVT",
+      "text": "run() seeds the same position as before (3 BVT split 1/1/1 between the staker, USER_A and USER_B) and calls vault.withdraw(2e18)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Fix: the staker's own entry is skipped",
+      "text": "The first entry in the delegation list is the staker itself. The loop now passes over it, so its share is not paid inside the loop and again as the remainder."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 115,
+      "title": "Fix: USER_A's share is rounded down",
+      "text": "Floor division gives USER_A 666666666666666666 wei, and USER_B gets the same on the next iteration. totalDelegatedAmount ends at 1333333333333333332, below the 2e18 requested."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "title": "The subtraction no longer underflows",
+      "text": "remainingAmount = 2e18 - 1333333333333333332 = 666666666666666668. In the vulnerable run this line underflowed and reverted the withdraw."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 125,
+      "occurrence": 3,
+      "title": "The staker receives the remainder",
+      "text": "The staker's own portion is paid once, here. The three payouts add up to exactly 2e18 and the vault keeps 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "The lock never happens",
+      "text": "The run requires the withdraw to have reverted. It succeeded, so require(buggyReverted) reverts with buggy withdraw must revert (underflow) and the whole run is rolled back: no LOCKED-BVT reaches the sink."
+    }
+  ]
+}

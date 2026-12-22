@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store each deposit as scaled principal so totalSupply applies the index once",
+  "summary": "deposit() now adds `amount * 1 ether / index` to the stored total instead of the face amount, so `totalSupply()` multiplies principal by the liquidity index exactly once. After 100 at index 1 and 50 at index 1.05 the supply is 154.999... instead of 157.5.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Regnum%20Aurum-security-review_2025-11-27.md",
+    "note": "Pashov's H-07 (marked Resolved) recommends storing amount.rayDiv(liquidityIndex) on mint and burn and applying the index only in totalSupply(). Regnum's repository is private; the later Pashov review of Regnum Aurum (2025-11-27, section L-03) quotes the shipped RToken.mint as `_rawTotalDeposits += amount.rayDiv(index)` and burn as subtracting `amount.rayDiv(index)`. The patch applies that change to this model's deposit(); the model has no burn, so there is nothing else to change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol",
+      "patched": "patch/src/test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res.sol"
+    }
+  ],
+  "test": "test/66508-h-07-incorrect-rtoken-scaling-inflates-supply-and-breaks-res_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reports 157.5",
+    "label": "Reverts with \"reports 157.5\": totalSupply is 154.999..., so no over-supply is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 25,
+    "occurrence": 5,
+    "title": "Fix: the 50 deposit is divided by the index before it is stored",
+    "text": "The second deposit arrives while the index is 1.05. deposit() now stores 50 / 1.05 = 47.619... of scaled principal instead of 50, so the stored total is 147.619... rather than 150."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "occurrence": 1,
+      "title": "Same attack: 100 is deposited at index 1",
+      "text": "run() starts exactly as before. At index 1, 100 divided by the index is still 100 of scaled principal."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "The index moves to 1.05",
+      "text": "The 100 already stored now reads as 105."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "occurrence": 5,
+      "title": "Fix: 50 is stored as 47.619... of principal",
+      "text": "deposit() divides the new 50 by the index 1.05 before adding it. The stored total becomes 147.619..., not the raw 150."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 32,
+      "title": "The index is applied once",
+      "text": "totalSupply() multiplies 147.619... by 1.05 and returns 154.999..., one pass of the index (the unrounded figure is 155)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 44,
+      "title": "154.999... is echoed as the supply",
+      "text": "The reported supply is 2.5 ether plus 1 wei lower than in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The exploit's check fails",
+      "text": "run() requires a supply of 157.5 and reverts with \"reports 157.5\". The whole run rolls back and nothing is minted to the over-supply probe."
+    }
+  ]
+}

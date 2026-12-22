@@ -84,6 +84,70 @@ The redeemer is paid 100 ASSET of a 1,000 ASSET redemption. 900 ASSET is back on
 
 Do not clamp `sizeDeltaInTokens` when it equals `type(uint256).max`. The close-all branch in `_afterDecreasePosition` can then replace the sentinel with the agent's actual fill before the deviation check.
 
+## Fix
+
+**Do not clamp the close-all sentinel to decreaseSizeMax.** `_adjustPosition` skips the
+`decreaseSizeMinMax` clamp when `sizeDeltaInTokens` is `type(uint256).max`, so the stored request
+keeps the close-all sentinel. Ordinary sizes are clamped as before. No state variable, function
+or other contract changes.
+
+```diff
+     function _adjustPosition(uint256 sizeDeltaInTokens, uint256 collateralDeltaAmount, bool isIncrease) internal {
+-        if (sizeDeltaInTokens > 0) {
++        if (sizeDeltaInTokens > 0 && sizeDeltaInTokens != type(uint256).max) { // FIX: never clamp the close-all sentinel
+             uint256 min;
+             uint256 max;
+             if (isIncrease) {
+                 min = 0;
+                 max = 0;
+             } else {
+                 (min, max) = hedge.decreaseSizeMinMax();
+             }
+             recordedMax = max;
+-            // @> VULN: the close-all sentinel is clamped to decreaseSizeMax, so it is no longer type(uint256).max
+-            clampedSize = _clamp(min, sizeDeltaInTokens, max);
++            sizeDeltaInTokens = _clamp(min, sizeDeltaInTokens, max);
+         }
++        clampedSize = sizeDeltaInTokens; // the stored request: clamped size, or type(uint256).max to close all
+         storedCollateral = collateralDeltaAmount;
+     }
+```
+
+**Why it stops the exploit.** The 900 buyback needs the stored request to be 10,000 instead of
+the sentinel. With the fix the request stays `type(uint256).max`, so `afterDecrease` replaces it
+with the agent's 1,000 fill. The deviation is 0, nothing is bought back on the spot, and the
+redeemer is paid the full 1,000. The `Exploit`'s own check that the sentinel was clamped then
+fails, so `run()` reverts with `clamped` and nothing is locked.
+
+**Provenance.** This is Hexens' remediation for LOGLAB-10 in the
+[BasisOS report](https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2024-11-25-BasisOS.md):
+`if (sizeDeltaInTokens > 0 && sizeDeltaInTokens != type(uint256).max)`. The report marks the issue
+Fixed, but the BasisOS contracts are not in a public repository, so the shipped commit could not
+be checked. In the real contract the clamp reassigns `sizeDeltaInTokens` and the request is
+stored after the branch. This model stored the clamp result inside the branch, so the patch also
+moves that store after the branch. Without that move, a skipped clamp would leave the request
+unset.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol](patch/src/test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ.sol);
+[test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ_patch.sol](test/62397-loglab-10-unable-to-redeem-all-user-shares-or-sell-all-produ_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_close_all_buys_back_900` (control, original code) | PASS: 900 bought back on the spot, redeemer receives 100, 900 LOCKED |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `clamped`; spot 0, 0 LOCKED. The same close without the `Exploit`'s checks pays the redeemer 1,000 and buys back 0 |
+| `test_patched_uncappedFullRedemptionUnchanged` (functionality) | PASS: with `decreaseSizeMax` of `type(uint256).max` the redeemer still receives 1,000 |
+| `test_patched_ordinaryDecreaseStillClamped` (functionality) | PASS: a 20,000 decrease is still clamped to 10,000, 500 is unchanged, the sentinel is kept |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the `_adjustPosition` condition
+that now skips the clamp for the close-all sentinel.
+
 ## How to reproduce
 
 ```bash

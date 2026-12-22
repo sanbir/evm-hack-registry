@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Put the packet being opened into packetIds before adding it to inventory",
+  "summary": "finalizeOpen() now sets `packetIds[0] = packetId` for an INSTANT_OPEN burn, so `addPacketsToInventory` validates and files the real packet instead of a zero ID. The open completes and the NFT pulled in by `initiateBurn` is no longer left stuck.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-05-10.md",
+    "note": "Pashov Audit Group's C-02 recommendation, adopted verbatim: add the missing `packetIds[0] = packetId;` before `packetStore.addPacketsToInventory(packetIds)`. The report marks C-02 Resolved at fixes review commit 6e3f3fa of ripdotfun/rip-it-core, but that repository is not public, so the shipped code could not be checked. The two comment lines around the call are reworded to match the fixed code; nothing else changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62593-c-02-missing-packet-id-in-finalizeopen-causes-nft-loss-pasho.sol",
+      "patched": "patch/src/test/62593-c-02-missing-packet-id-in-finalizeopen-causes-nft-loss-pasho.sol"
+    }
+  ],
+  "test": "test/62593-c-02-missing-packet-id-in-finalizeopen-causes-nft-loss-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "finalizeOpen should revert",
+    "label": "Reverts with \"finalizeOpen should revert\": finalizeOpen now succeeds, so the PoC's harm check fails and the user keeps the packet NFT"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 110,
+    "title": "Fix: the packet ID goes into the array",
+    "text": "finalizeOpen() stores packetId (1) in packetIds[0] before calling the store. addPacketsToInventory now validates packet 1 instead of 0, so InvalidPacketType is not thrown and the open completes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same attack: run() starts",
+      "text": "run() is unchanged: the user starts an INSTANT_OPEN burn and the manager is expected to finalize it."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "NFT held by Packet",
+      "text": "initiateBurn pulled packet 1 into the Packet contract, as before. The user waits for finalizeOpen to deliver the cards."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Manager calls finalizeOpen",
+      "text": "The allocation manager calls finalizeOpen(1, [], \"\") to complete the open."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 110,
+      "title": "Fix: packetIds[0] = packetId",
+      "text": "The one-element array now holds the packet being opened (1) instead of the default 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 112,
+      "title": "Inventory add succeeds",
+      "text": "addPacketsToInventory validates packet 1 and records it; finalizeOpen returns normally and clears the pending burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The PoC's harm check fails",
+      "text": "finalizeOpen did not revert, so require(reverted, \"finalizeOpen should revert\") fails and the whole run() reverts. Nothing is lost: the user's NFT is never stranded."
+    }
+  ]
+}

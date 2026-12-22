@@ -62,3 +62,61 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **The first depositor into a fresh (totalSupply==0) sUSH vault receives 0 shares for a positive 100 USH deposit after an attacker directly tra**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Reject a deposit that would mint zero shares.** `StakedUSH.deposit()` now reverts with
+`ZeroShares()` when `_convertToShares()` rounds the deposit down to 0 shares, before the USH is
+pulled in. The pricing formula, the storage layout and the external interface are unchanged;
+the only other edit is the `@dev` comment that described the missing check.
+
+```diff
+     /// @notice Deposit `assets` USH and mint sUSH to `receiver`.
+-    /// @dev BUG: no `require(shares > 0)` — a zero-share deposit still pulls the
+-    ///      assets in, locking the depositor's funds. Shares are priced on the
++    /// @dev FIX: a deposit that prices to zero shares reverts before the assets
++    ///      are pulled in, so no funds are locked. Shares are priced on the
+     ///      PRE-transfer balance (OZ previewDeposit semantics), so an attacker's
+     ///      prior direct transfer floors the first depositor's shares to 0.
+     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
+         shares = _convertToShares(assets);
++        if (shares == 0) revert ZeroShares(); // FIX: reject zero-share deposits.
+         ush.transferFrom(msg.sender, address(this), assets);
+         totalSupply += shares;
+         balanceOf[receiver] += shares;
+     }
++
++    error ZeroShares();
+ }
+```
+
+**Why it stops the exploit.** The attacker's direct 100 USH transfer still makes `totalAssets()`
+100e18 while `totalSupply` is 0, so the victim's 100 USH deposit still prices to
+`100e18 * 1 / (100e18 + 1) = 0` shares. The new check reverts with `ZeroShares()` before
+`transferFrom`, so the victim's 100 USH never enters the vault and nothing is locked. A deposit
+that prices to at least one share is accepted as before.
+
+**Provenance.** The Kann report
+([ManifestFinance security review](https://github.com/Kann-Audits/Kann-Audits/blob/main/reports/md-format/ManifestFinance-security-review_2025-08-26.md))
+gives no recommendation and no fix commit; the team response is only "Fixed." and the StakedUSH
+source is not public. The report says the zero-share deposit should revert, so the patch adds
+that check. It is the same guard as the PoC's own `StakedUSHFixed` control contract.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol](patch/src/test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t.sol);
+[test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t_patch.sol](test/62715-c-01-first-deposit-can-result-in-zero-shares-due-to-direct-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_firstDepositZeroShares_locksFunds` (control, original code) | PASS: 100 USH deposited, 0 shares minted, vault holds 200 USH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ZeroShares()`; nothing locked |
+| `test_patched_donatedVaultDepositKeepsVictimFunds` (same scenario, real victim) | PASS: deposit reverts, victim keeps 100 USH, vault holds only the 100 USH donation |
+| `test_patched_depositsStillMintShares` (functionality) | PASS: first deposit mints 1:1 (100e18), second deposit mints 50e18, a 300 USH deposit after a donation mints 2 shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the zero-share check that now reverts.

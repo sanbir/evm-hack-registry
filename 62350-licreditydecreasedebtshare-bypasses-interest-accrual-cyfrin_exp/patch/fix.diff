@@ -1,0 +1,21 @@
+--- a/test/62350-licreditydecreasedebtshare-bypasses-interest-accrual-cyfrin.sol
++++ b/test/62350-licreditydecreasedebtshare-bypasses-interest-accrual-cyfrin.sol
+@@ -101,15 +101,15 @@
+         return (a * b + c - 1) / c;
+     }
+ 
+-    /// @notice Vulnerable: NO _collectInterest() at the start
++    /// @notice Accrues pending interest before reading the debt ratio
+     function decreaseDebtShare(uint256 positionId, uint256 delta, bool useBalance)
+         external
+         returns (uint256 amount)
+     {
+         Position storage position = positions[positionId];
+ 
+-        // FIX: _collectInterest(); // pull-accrue before reading the ratio
+-        uint256 _totalDebtShare = totalDebtShare; // @> VULN: missing _collectInterest() — reads stale totalDebtShare/Balance
++        _collectInterest(); // accrue interest and update total debt balance
++        uint256 _totalDebtShare = totalDebtShare; // gas saving
+         uint256 _totalDebtBalance = totalDebtBalance; // gas saving
+         // amount of debt fungible to be burned
+         amount = _fullMulDivUp(delta, _totalDebtBalance, _totalDebtShare);

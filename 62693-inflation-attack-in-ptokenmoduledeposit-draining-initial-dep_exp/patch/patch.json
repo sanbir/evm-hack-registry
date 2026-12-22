@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1000 dead pTokens on the first mint and reject deposits that mint zero",
+  "summary": "The first `deposit` now adds `MINIMUM_DEAD_SHARES` (1000) to `totalSupply` without crediting anyone, and every deposit must mint a positive pToken amount. A 1-wei opening deposit can no longer pay for the dead shares, and a deposit that would round to 0 pTokens reverts instead of handing its tokens to the existing holders.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/nutsfinance/pike-local-markets/commit/8eec330761fce3ea3908820ad266901fddf39839",
+    "note": "MixBytes recommended 1000 dead shares on the initial mint plus a check that the minted amount is greater than 0; the report marks the finding fixed in pike-local-markets 8eec330, where PTokenModule.mintFresh sets totalSupply to the full first mint, credits mintTokens - MINIMUM_DEAD_SHARES (constant 1000 in PTokenStorage) and adds require(mintTokens != 0, ZeroTokensMinted()). The patch applies the same two changes to this PoC's simplified PTokenModule.deposit; the error is the string the PoC's own fixed control uses."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol",
+      "patched": "patch/src/test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol"
+    }
+  ],
+  "test": "test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the 1-wei opening deposit cannot cover the 1000 dead pTokens, so no pToken is minted and the victim keeps its 5,000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 46,
+    "title": "Fix: 1 wei cannot pay for the 1000 dead pTokens",
+    "text": "The opening mint credits amount - MINIMUM_DEAD_SHARES (line 68; the compiler attributes the checked subtraction to this constant). The attacker's 1 wei minus 1000 underflows, so deposit(1) reverts with Panic(0x11) and run() is rolled back. Opening the market now costs more than 1000 wei, the 1000 unowned pTokens make the later donation about 1000 times more expensive, and any deposit that would still round to 0 hits require(minted != 0) on line 73."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same attack: the attacker opens the market with 1 wei",
+      "text": "run() starts as before and calls deposit(1) on the empty module."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "The 1 wei moves into the module",
+      "text": "Supply is 0, so the exchange rate is 1e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The first-mint branch runs",
+      "text": "With the fix it locks MINIMUM_DEAD_SHARES (1000) in totalSupply, owned by no one, and credits the depositor only amount - 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "Fix: 1 wei minus 1000 underflows",
+      "text": "deposit(1) reverts with Panic(0x11). No donation, no victim deposit and no redeem follow; the victim keeps its 5,000."
+    }
+  ]
+}

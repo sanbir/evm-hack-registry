@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the stored exchange rate from accrueInterest's same-block short-circuit",
+  "summary": "When the block was already accrued, `accrueInterest()` now returns `exchangeRate` instead of `NO_ERROR` (0). `liquidate` gets a non-zero rate after an earlier accrue in the same block, passes the freshness check and seizes the 100 of collateral.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Hexens/2023-11-06-Fungify.md",
+    "note": "Hexens FNG-15 recommends that either accrueInterest() return the exchange rate in the short-circuit branch or _liquidateBorrow handle the case. The finding is marked Fixed, but Fungify's code and fix commit are not public (searched GitHub and the web), so the patch applies the first option of the recommendation, the same change the PoC's CTokenFixed control models. One line changes in place; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol",
+      "patched": "patch/src/test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st.sol"
+    }
+  ],
+  "test": "test/62381-fng-15-cerc721-liquidation-will-always-revert-if-interest-st_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidation paid",
+    "label": "Reverts with liquidation paid: the liquidation seizes the 100 of collateral, so no UNSEIZED is marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 22,
+    "title": "Fix: the same-block accrue returns the stored rate",
+    "text": "The block was already accrued by the first call, so accrueInterest takes the short-circuit. It now returns exchangeRate (2 ether) instead of NO_ERROR (0), so liquidate gets a usable rate."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 20,
+      "title": "Same run: the first accrue reads the block",
+      "text": "run() starts as before. accrualBlockNumber starts at uint256 max, so this call is not a repeat."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "title": "The first accrue returns 2 ether (unchanged)",
+      "text": "The exchange rate is 2 ether and the block is now recorded."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 29,
+      "title": "Liquidation accrues again",
+      "text": "liquidate calls accrueInterest in the same block, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 22,
+      "title": "Fix: the short-circuit returns 2 ether",
+      "text": "The block matches, so the short-circuit runs. It returns the stored exchangeRate (2 ether), not 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 35,
+      "title": "The freshness check passes and the 100 is seized",
+      "text": "The rate is non-zero and the block is current, so liquidate seizes the 100 of collateral and sets collateral to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "The blocked liquidation never happens",
+      "text": "run() requires the liquidation to seize 0. It seized 100, so require(seized == 0) reverts with liquidation paid and the run is rolled back: no UNSEIZED is marked."
+    }
+  ]
+}

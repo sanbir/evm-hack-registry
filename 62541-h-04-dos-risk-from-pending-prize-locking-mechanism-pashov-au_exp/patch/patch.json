@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the forced one-prize minimum from the per-rarity reservation",
+  "summary": "`calculatePendingPrizesForRarity` now returns the weight-proportional allocation as is, without bumping a 0 up to 1. A rarity that a spin does not earn by weight reserves nothing, so a cheap 2-prize spin can no longer lock a scarce rarity's whole supply as pending and block the next user's spin.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RipIt-security-review_2025-04-25.md",
+    "note": "Pashov's H-04 recommends only that the locking logic be refined (the report's Recommendations paragraph for H-04 actually carries text from a different, fee-collection finding). The finding is marked Resolved at fixes-review commit 2c22ac3 of ripdotfun/rip-it-core, but that commit was not inspected for this patch. The concrete change is ours: remove the minimum-guarantee branch the finding names, so reservations follow the weights. It matches the PoC's own SpinLotteryFixed control, which is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62541-h-04-dos-risk-from-pending-prize-locking-mechanism-pashov-au.sol",
+      "patched": "patch/src/test/62541-h-04-dos-risk-from-pending-prize-locking-mechanism-pashov-au.sol"
+    }
+  ],
+  "test": "test/62541-h-04-dos-risk-from-pending-prize-locking-mechanism-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "scarce prize should be locked",
+    "label": "Reverts with \"scarce prize should be locked\": the lone rare prize stays free and UserB's spin is served"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 112,
+    "occurrence": 8,
+    "title": "Fix: the rare tier keeps its 0 allocation",
+    "text": "For UserA's 2-prize spin the rare tier's weighted share is (2 * 5) / 100 = 0. The minimum-guarantee branch that followed this line and turned the 0 into 1 is gone, so calculatePendingPrizesForRarity returns 0 and spin() reserves nothing in the one-prize rare pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "Same setup: one scarce rare prize",
+      "text": "run() deploys the patched SpinLottery and configures it as before: a common tier with weight 95 and 1000 prizes, and a rare tier with weight 5 and a single prize."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "UserA spins with prizeCount = 2",
+      "text": "The same cheap spin that used to lock the rare prize."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 112,
+      "occurrence": 8,
+      "title": "Fix: the rare tier's share stays 0",
+      "text": "(2 * 5) / 100 = 0: by weight this spin does not earn a rare prize, and with the forced minimum removed the function returns that 0 instead of 1."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 146,
+      "occurrence": 2,
+      "title": "Nothing is locked in the rare pool",
+      "text": "The commit loop skips the rare tier because its reservation is 0. The rare pool's pendingCount stays 0; only the common tier reserves its 1 prize."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "title": "UserB's spin is served",
+      "text": "The availability check finds the rare pool untouched and no longer reverts with InsufficientPrizes: there is no DoS."
+    },
+    {
+      "contract": "exploit",
+      "line": 296,
+      "title": "The exploit's harm check fails",
+      "text": "lockedScarcePrizes is 0, so require(lockedScarcePrizes == 1) reverts with \"scarce prize should be locked\". No locked-prize marker is minted."
+    }
+  ]
+}

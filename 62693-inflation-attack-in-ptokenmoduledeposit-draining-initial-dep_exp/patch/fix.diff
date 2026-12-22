@@ -1,0 +1,27 @@
+--- a/test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol
++++ b/test/62693-inflation-attack-in-ptokenmoduledeposit-draining-initial-dep.sol
+@@ -43,6 +43,7 @@
+     Underlying public immutable token;
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
++    uint256 public constant MINIMUM_DEAD_SHARES = 1000; // FIX: as in Pike's PTokenStorage
+ 
+     constructor(Underlying _token) {
+         token = _token;
+@@ -62,11 +63,14 @@
+         uint256 rate = exchangeRate();
+         token.transferFrom(msg.sender, address(this), amount);
+         if (supplyBefore == 0) {
+-            minted = amount;
++            // FIX: the first mint locks MINIMUM_DEAD_SHARES in totalSupply, owned by no one
++            totalSupply = MINIMUM_DEAD_SHARES;
++            minted = amount - MINIMUM_DEAD_SHARES;
+         } else {
+-            // @> VULN: integer division at the inflated exchange rate mints 0 pTokens
++            // rounds down; the require below rejects a deposit that would mint 0 pTokens
+             minted = amount * 1e18 / rate;
+         }
++        require(minted != 0, "zero pTokens"); // FIX: every deposit must mint a positive pToken amount
+         totalSupply += minted;
+         balanceOf[msg.sender] += minted;
+     }

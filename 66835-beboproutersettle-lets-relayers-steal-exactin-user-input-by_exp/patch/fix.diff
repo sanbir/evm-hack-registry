@@ -1,0 +1,20 @@
+--- a/test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol
++++ b/test/66835-beboproutersettle-lets-relayers-steal-exactin-user-input-by.sol
+@@ -81,14 +81,13 @@
+         require(signedHash[order.tokensOwner] == hashOrder(order), "sig"); // STORY3
+         require(pmm.takerToken == order.fromToken && pmm.makerToken == order.toToken, "TokenMismatch");
+         require(pmm.takerAmount > 0 && pmm.makerAmount > 0, "UnexpectedAmount");
+-        // receiver and packedCommands are decoded and then discarded
++        require(pmm.receiver == address(this), "InvalidPmmReceiver");
++        require(pmm.packedCommands == 0, "UnsupportedPmmCommand");
+         require(ERC20(order.fromToken).transferFrom(order.tokensOwner, address(this), order.fromAmount), "pull"); // STORY4
+         require(ERC20(order.toToken).transferFrom(pmm.maker, pmm.receiver, pmm.makerAmount), "maker"); // STORY5
+         uint256 receiverAmount = ERC20(order.toToken).balanceOf(address(this));
+-        bool isExactOut = order.limitAmount < 0;
+         uint256 toAmountAfterFeeSlippage = order.toAmount;
+-        require(!isExactOut || receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation"); // @> VULN: exactIn skips the quote floor
+-        // FIX: require(receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation");
++        require(receiverAmount >= toAmountAfterFeeSlippage, "LimitAmountViolation");
+         require(order.limitAmount <= 0 || receiverAmount >= uint256(order.limitAmount), "LimitAmountViolation");
+         if (receiverAmount > 0) {
+             require(ERC20(order.toToken).transfer(order.receiver, receiverAmount), "payout");

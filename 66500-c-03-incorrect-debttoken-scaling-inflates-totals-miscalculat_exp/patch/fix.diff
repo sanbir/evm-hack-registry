@@ -1,0 +1,19 @@
+--- a/test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol
++++ b/test/66500-c-03-incorrect-debttoken-scaling-inflates-totals-miscalculat.sol
+@@ -22,14 +22,14 @@
+     }
+ 
+     function borrow(uint256 amount) external {
+-        raw += amount;
++        raw += amount * 1 ether / index; // FIX: store scaled principal (amount / index), not the raw amount
+         lastRaw = raw;
+         borrows += 1;
+     }
+ 
+     function totalSupply() public returns (uint256 supply) {
+         uint256 idx = index;
+-        supply = raw * idx / 1 ether; // @> VULN: the new 100 is multiplied by the index that already scaled the old debt
++        supply = raw * idx / 1 ether; // the index is applied once, to scaled principal
+         lastSupply = supply;
+     }
+ 
