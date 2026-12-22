@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Return a zero price to Morpho unless the lending router opened the call",
-  "summary": "`price()` now returns 0 while no lending-router call has set the strategy's transient current account, so a direct `Morpho.borrow` gets no collateral value at all. Donating yield tokens after `initiateWithdraw` can no longer inflate the price Morpho lends against; borrowing goes through the router, which refuses accounts with a pending withdrawal.",
+  "title": "Return a zero price to Morpho outside the lending router and take escrowed yield out of the price base",
+  "summary": "`price()` now returns 0 while no lending-router call has set the strategy's transient current account, so a direct `Morpho.borrow` gets no collateral value at all. `initiateWithdraw` also books the request's yield tokens out of the price base, so escrowed shares no longer revalue the shares left behind, and the router refuses accounts with a pending withdrawal.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/notional-finance/notional-v4/pull/10/files#diff-2ac57114dd95cd7f2ec36fb64d9895e7ac22e0f702c03de327ed3cead58642f8R130",
-    "note": "The finding's mitigation was 'tbd'. Notional's sponsor replied on the Sherlock issue (sherlock-audit/2025-06-notional-exponent-judging#214) that the fix is to disable borrowing directly from Morpho, and linked AbstractYieldStrategy.sol line 130 of notional-v4 PR #10: `if (t_CurrentAccount == address(0)) return 0;` in price(). The patch applies that line. The real t_CurrentAccount is set only by AddressRegistry-listed lending routers (mintShares reverts with CannotEnterPosition for an account with a pending withdraw request); the PoC has no router, so the patched file adds a small LendingRouter that the strategy creates for itself and that may set and clear the account, with the same pending-withdrawal check. A later commit (39d6d4f, 'fix: change price function') narrowed the guard to callers equal to MORPHO so other callers see the real price; the PoC's strategy does not know the Morpho address, so the PR #10 form is used. The rest of PR #10 (internal yield-token balance accounting, fee precision) is not applied."
+    "note": "The finding's mitigation was 'tbd'. Notional's sponsor replied on the Sherlock issue (sherlock-audit/2025-06-notional-exponent-judging#214) that the fix is to disable borrowing directly from Morpho, and linked AbstractYieldStrategy.sol line 130 of notional-v4 PR #10: `if (t_CurrentAccount == address(0)) return 0;` in price(). The patch applies that line. The real t_CurrentAccount is set only by AddressRegistry-listed lending routers (mintShares reverts with CannotEnterPosition for an account with a pending withdraw request); the PoC has no router, so the patched file adds a small LendingRouter that the strategy creates for itself and that may set and clear the account, with the same pending-withdrawal check. That guard alone is not enough in this reduction: the PoC's initiateWithdraw leaves the escrowed shares' yield tokens in the strategy balance, so after one account escrows a large position a second account would borrow through the router at an inflated price. In Notional, initiateWithdraw hands those yield tokens to the withdraw request manager, so they leave the price base. The patched copy models that: initiateWithdraw books the request's yield tokens (s_escrowedYieldTokens, appended state), _yieldTokenBalance() excludes them, and finalizeWithdraw pays out the booked amount. A later commit (39d6d4f, 'fix: change price function') narrowed the price guard to callers equal to MORPHO so other callers see the real price; the PoC's strategy does not know the Morpho address, so the PR #10 form is used. The rest of PR #10 (internal yield-token balance accounting, fee precision) is not applied."
   },
   "targets": [
     {
@@ -23,7 +23,7 @@
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-    "line": 136,
+    "line": 139,
     "occurrence": 2,
     "title": "Fix: the donated-to strategy still prices at 0 outside the router",
     "text": "price() first checks the transient current account. Only the lending router sets it, and run() never goes through the router, so after initiateWithdraw and the 1 gLP donation price() returns 0 instead of the inflated rate. With a zero price Morpho would lend nothing against the collateral; the exploit's own check that the price inflated fails first and the whole run reverts."
@@ -31,39 +31,39 @@
   "story": [
     {
       "contract": "exploit",
-      "line": 243,
+      "line": 250,
       "title": "Same attack: enter the position",
       "text": "run() starts exactly as before: it deposits 1000 gLP for 1000e18 strategy shares and posts them as Morpho collateral."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 136,
+      "line": 139,
       "occurrence": 1,
       "title": "Direct price read returns 0",
       "text": "The exploit reads price() directly, not through the lending router, so no current account is set and the strategy answers 0. A direct Morpho.borrow would see the same 0."
     },
     {
       "contract": "exploit",
-      "line": 253,
-      "title": "initiateWithdraw escrows all shares (unchanged)",
-      "text": "The escrow still collapses effectiveSupply to VIRTUAL_SHARES and the Morpho collateral is still not burned. The fix does not change this accounting."
+      "line": 260,
+      "title": "initiateWithdraw escrows all shares and their yield",
+      "text": "The escrow still collapses effectiveSupply to VIRTUAL_SHARES and the Morpho collateral is still not burned. The patched strategy now also books the 1000 gLP behind those shares as escrowed, so they no longer count toward the price of other shares."
     },
     {
       "contract": "exploit",
-      "line": 257,
+      "line": 264,
       "title": "Donate 1 gLP to the strategy",
-      "text": "The donation lands in the strategy as before. Through the router the account would now be refused, because it has a pending withdrawal."
+      "text": "The donation lands in the strategy as before. Through the router this account would now be refused, because it has a pending withdrawal."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 136,
+      "line": 139,
       "occurrence": 2,
       "title": "Fix: the price stays 0",
       "text": "On the vulnerable code this read returned about 1e15 times the fair price (1.001e39 instead of 1e24). Now it returns 0: outside a router call Morpho gets no share price to lend against."
     },
     {
       "contract": "exploit",
-      "line": 262,
+      "line": 269,
       "title": "The run reverts",
       "text": "priceAfter (0) is not larger than priceBefore * 1000 (0), so run() reverts with \"price did not inflate\". Nothing is borrowed and Morpho keeps all 500k USDC."
     }

@@ -117,4 +117,35 @@ contract Finding61562PatchTest is Test {
         assertEq(wrapper.balanceOf(address(other)), 0, "wrapper credit cleared");
         assertEq(logic.poolUserLiquidity(bytes32(uint256(1)), address(other)), 100 ether, "unwrap restores liq");
     }
+
+    /// An EOA holder (no code, so no lp() getter) still claims directly, and
+    /// can wrap and claim through the wrapper.
+    function test_patched_eoaHolderClaims() public {
+        address alice = makeAddr("alice");
+        RewardToken reward = new RewardToken();
+        IncentiveLogic logic = new IncentiveLogic();
+        IncentivizedERC20 lp = new IncentivizedERC20(address(logic), bytes32(uint256(1)));
+        IncentivizedWrapper wrapper = IncentivizedWrapper(lp.wrapper());
+
+        reward.mint(address(this), 200 ether);
+        reward.approve(address(logic), 200 ether);
+        logic.depositRewards(address(reward), 100 ether);
+        lp.mint(alice, 100 ether);
+        logic.credit(bytes32(uint256(1)), alice, 100 ether);
+
+        vm.prank(alice);
+        logic.claim(bytes32(uint256(1)), address(reward), alice, alice);
+        assertEq(reward.balanceOf(alice), 100 ether, "EOA holder paid N");
+        assertEq(logic.rewards(address(reward)), 0, "pot claimed");
+
+        logic.depositRewards(address(reward), 100 ether);
+        vm.startPrank(alice);
+        lp.approve(address(wrapper), 100 ether);
+        wrapper.wrap(100 ether);
+        wrapper.claimRewards(address(reward));
+        vm.stopPrank();
+        assertEq(reward.balanceOf(alice), 200 ether, "EOA wrapper holder paid second N");
+        assertEq(reward.balanceOf(address(wrapper)), 0, "wrapper forwards all");
+        assertEq(lp.balanceOf(address(wrapper)), 100 ether, "wrapper holds LP");
+    }
 }

@@ -32,7 +32,7 @@
     {
       "contract": "exploit",
       "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
-      "line": 199,
+      "line": 196,
       "title": "Same attack: deposit 100e18 of the reward token",
       "text": "run() starts as before. The pot is a different token from the incentivized LP. The holder has not been paid."
     },
@@ -46,14 +46,14 @@
     {
       "contract": "exploit",
       "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
-      "line": 204,
+      "line": 201,
       "title": "Credit the holder with the LP liquidity",
       "text": "The holder is the sole liquidity account, so a direct claim would pay them the pot."
     },
     {
       "contract": "exploit",
       "file": "test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol",
-      "line": 207,
+      "line": 204,
       "title": "The manager tries to recycle the raw LP",
       "text": "recycle still calls transferFrom(holder, manager, 100e18), the same call as in the vulnerable run."
     },

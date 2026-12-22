@@ -26,6 +26,8 @@ contract Finding53368PatchTest is Test {
 
         assertEq(usd.balanceOf(address(escrow)), 5 ether, "escrow keeps the bounty");
         assertEq(usd.balanceOf(address(e)), 0, "attacker got nothing");
+        // The revert also rolls back the Exploit's own storage, so these two only
+        // confirm the rollback; the balance asserts above prove the harm is gone.
         assertFalse(e.accepted(), "chain did not accept the revoked cert");
         assertEq(e.taken(), 0, "no payout");
     }

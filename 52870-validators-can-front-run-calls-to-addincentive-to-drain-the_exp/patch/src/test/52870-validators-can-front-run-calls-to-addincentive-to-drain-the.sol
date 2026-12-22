@@ -2,13 +2,13 @@
 pragma solidity 0.8.27;
 
 /*  Patched RewardsVault.addIncentive: while amountRemaining is not 0, the
-    caller must pass the stored incentiveRate. Any other rate, including an
-    increase, reverts with "rate". The rate is reset only when remaining is 0
-    and the new rate is at least MIN_INCENTIVE_RATE. addIncentive stays
-    permissionless. A 101-token pin at MAX still stores that rate, but the
-    later 100,000-token deposit at rate 100 then reverts, so one 0.5 BGT
+    caller must pass the stored incentiveRate; any other rate, including an
+    increase, reverts with "rate". When remaining is 0 the rate is reset, and
+    an opening rate below MIN_INCENTIVE_RATE reverts with "min". addIncentive
+    stays permissionless. A 101-token pin at MAX still stores that rate, but
+    the later 100,000-token deposit at rate 100 then reverts, so one 0.5 BGT
     block cannot pay 100,101. An honest first deposit at rate 100 still
-    stores that rate, and a later caller cannot raise it while tokens remain.
+    stores that rate, and a later caller cannot change it while tokens remain.
     Control path: the same 0.5 BGT pays 50 tokens at rate 100. */
 
 contract Incentive {
@@ -58,12 +58,9 @@ contract RewardsVault {
         // FIX: reset the rate only when remaining is 0. While inventory remains,
         // only the stored rate is accepted; any other rate reverts with "rate".
         if (amountRemaining == 0) {
-            if (incentiveRate >= MIN_INCENTIVE_RATE) {
-                incentiveRateStored = incentiveRate;
-            }
-        } else if (incentiveRate == incentiveRateStored) {
+            require(incentiveRate >= MIN_INCENTIVE_RATE, "min");
             incentiveRateStored = incentiveRate;
-        } else {
+        } else if (incentiveRate != incentiveRateStored) {
             revert("rate");
         }
         amountRemaining += amount;

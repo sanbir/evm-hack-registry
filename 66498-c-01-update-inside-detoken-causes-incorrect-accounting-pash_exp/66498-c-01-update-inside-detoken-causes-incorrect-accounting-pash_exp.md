@@ -91,10 +91,18 @@ Do not update `_userDeposits` or mint interest from `_update` when `from` or `to
 **Skip deposit and interest bookkeeping in DEToken._update for mint and burn.** Each branch
 condition gains a non-zero check on the other side of the transfer, so `_userDeposits` and the
 interest mint run only for transfers. Mint and burn only move `balanceOf` and `totalSupply`;
-the pool's `setUserDeposit` books the deposit. No state variable, function or other contract
-changes.
+the pool's `setUserDeposit` books the deposit. Skipping the mint branch also stops the mint from
+moving the user's deToken index, so `StabilityPool.deposit` now calls
+`deToken.setUserIndex(msg.sender, latestUserIndex)` after `setUserDeposit`, as the real
+`StabilityPool._deposit` does, and DEToken gets that one-line setter. No state variable changes
+and no existing function's interface changes.
 
 ```diff
++    // FIX: the pool sets the user's index after each deposit, as the real StabilityPool does
++    function setUserIndex(address user, uint256 index) external {
++        _userIndexes[user] = index;
++    }
++
      function _update(address from, address to, uint256 amount) internal {
 -        if (from != address(0) && from != to) {
 +        if (from != address(0) && to != address(0) && from != to) { // FIX: burn leaves the deposit to setUserDeposit
@@ -107,18 +115,33 @@ changes.
              _userDeposits[to] += amount;
 ```
 
+```diff
+         deToken.mint(msg.sender, rawAmount + rawInterestAmountToMint);
+         deToken.setUserDeposit(msg.sender, newUserDepositAmount);
++        deToken.setUserIndex(msg.sender, latestUserIndex); // FIX: the mint no longer moves the index
+     }
+```
+
 **Why it stops the exploit.** The attack relies on `deposit` minting 1,100 through `_update`,
 which first raised the deposit to 2,100 and then minted 10% of it, 210, as interest. With the
 fix the mint skips that branch: the balance goes from 1,000 to 2,100, `interestMinted` stays 0,
 and `setUserDeposit` books 2,100, so `_scaledTotalSupply` is 2,100 too. The Exploit's own
 `require(mintedInterest == 210 ether, "interest")` then fails and `run()` reverts. Made step by
 step by an honest user, the same deposit redeems the fair 2,100 RToken and the pool keeps 18,900.
+`setUserIndex` moves the user's index to 1.1e27 in that deposit, so the 100 of interest is
+credited once: a second deposit of 1,000 at the same index adds exactly 1,000, and three more
+1-wei deposits add exactly 3 wei. Without the `setUserIndex` call the index would stay at 1e27
+and every later deposit would credit the 10% gap again.
 
 **Provenance.** Pashov's C-01 recommends skipping the mint and burn cases inside `_update`. The
-finding is marked Resolved, but the fix commit is in a private repository and later public
-Pashov reviews of Regnum Aurum do not show the patched `_update`, so this patch follows the
-recommendation. The burn branch gets the same check; this model's `redeem` burns through
-`forceBurn`, which does not call `_update`, so that half is not exercised by the PoC.
+finding is marked Resolved, but the fix commit is in a private repository. The original
+2025-06-26 report is no longer in the master tree of `pashov/audits` (only the 2025-08-12 and
+later Regnum Aurum reviews are there, and none of them shows `DEToken._update`), so this patch
+follows the recommendation as quoted in the finding. The `setUserIndex` call comes from the real
+`StabilityPool._deposit`, which the finding quotes; this PoC's model had left it out because the
+vulnerable mint branch moved the index. The burn branch gets the same check; this model's
+`redeem` burns through `forceBurn`, which does not call `_update`, so that half is not exercised
+by the PoC.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol](patch/src/test/66498-c-01-update-inside-detoken-causes-incorrect-accounting-pash.sol);
@@ -134,7 +157,8 @@ forge test --offline -vv
 | `test_exploit_deposit_mints_210_extra_interest` (control, original code) | PASS: redeems 2,310 RToken against a 2,100 booked deposit; pool left with 18,690 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `interest`; no RToken paid, no deToken or interest minted |
 | `test_patched_depositWithInterestRedeemsFair2100` (functionality) | PASS: balance, booked deposit and `_scaledTotalSupply` all 2,100; redeems 2,100, pool keeps 18,900 |
-| `test_patched_firstDepositStillWorks` (functionality) | PASS: a first deposit of 500 mints and books 500 and redeems 500 |
+| `test_patched_repeatDepositCreditsNoSecondInterest` (functionality) | PASS: after the 2,100 deposit, another 1,000 and three 1-wei deposits give 3,100 ether + 3 wei in balance, booked deposit and `_scaledTotalSupply`; no interest minted; redeems exactly that |
+| `test_patched_firstDepositStillWorks` (functionality) | PASS: a first deposit of 500 mints and books 500 and sets the index; a second of 300 adds 300; redeems 800 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed DEToken. "Go to the fix" stops on the `_update` condition that the

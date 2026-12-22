@@ -6,8 +6,9 @@ import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): RewardsVault.addIncentive
 // stays permissionless. It resets the rate only when amountRemaining is 0. While
 // inventory remains, only the stored rate is accepted; a lower or higher rate
-// reverts with "rate". Everything else is byte-for-byte the vulnerable file,
-// including the Exploit and the sandwich it runs.
+// reverts with "rate". An opening rate below MIN_INCENTIVE_RATE reverts with "min".
+// The only other change is the file's header comment, which now describes the
+// patched rule; the Exploit and the sandwich it runs are byte-for-byte unchanged.
 import "../patch/src/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol";
 
 // Patch verification for finding 52870 (front-run addIncentive to drain the incentive pot).
@@ -46,15 +47,27 @@ contract Finding52870PatchTest is Test {
         console2.log(token.balanceOf(address(e)));
     }
 
-    /// An honest first deposit still sets the rate. A later caller cannot raise
-    /// that rate while inventory remains, and one 0.5 BGT block still pays 50.
-    /// A same-rate top-up succeeds, a lower rate reverts, and a new rate can be
-    /// set after the vault is empty again.
+    /// A below-minimum opening deposit into an empty vault reverts and cannot
+    /// freeze the rate. An honest first deposit still sets the rate. A later caller
+    /// cannot raise that rate while inventory remains, and one 0.5 BGT block still
+    /// pays 50. A same-rate top-up succeeds, a lower rate reverts, and a new rate
+    /// can be set after the vault is empty again.
     function test_patched_addIncentiveAndDistributeStillWork() public {
         Incentive token = new Incentive();
         RewardsVault vault = new RewardsVault(address(token));
         token.mint(address(this), 200_000 ether);
         token.approve(address(vault), type(uint256).max);
+
+        address griefer = address(0xD0D0);
+        token.mint(griefer, 1);
+        vm.startPrank(griefer);
+        token.approve(address(vault), type(uint256).max);
+        vm.expectRevert(bytes("min"));
+        vault.addIncentive(1, 0);
+        vm.stopPrank();
+        assertEq(vault.amountRemaining(), 0, "below-min opening deposit rolled back");
+        assertEq(vault.incentiveRateStored(), 0, "no rate stored");
+        assertEq(token.balanceOf(griefer), 1, "griefer kept the wei");
 
         vault.addIncentive(100_000 ether, 100 ether);
         assertEq(vault.incentiveRateStored(), 100 ether, "opening rate stored");
@@ -95,9 +108,13 @@ contract Finding52870PatchTest is Test {
         assertEq(drained, left, "vault emptied");
         assertEq(vault.amountRemaining(), 0, "remaining is 0");
 
-        vault.addIncentive(500 ether, 100 ether);
-        assertEq(vault.incentiveRateStored(), 100 ether, "rate reset on empty vault");
+        vm.expectRevert(bytes("min"));
+        vault.addIncentive(500 ether, 50 ether);
+        assertEq(vault.amountRemaining(), 0, "below-min refill rolled back");
+
+        vault.addIncentive(500 ether, 200 ether);
+        assertEq(vault.incentiveRateStored(), 200 ether, "rate reset on empty vault");
         assertEq(vault.amountRemaining(), 500 ether, "refill loaded");
-        assertEq(vault.distributeFor(0.5 ether), 50 ether, "fair payout after refill");
+        assertEq(vault.distributeFor(0.5 ether), 100 ether, "payout at the new rate");
     }
 }

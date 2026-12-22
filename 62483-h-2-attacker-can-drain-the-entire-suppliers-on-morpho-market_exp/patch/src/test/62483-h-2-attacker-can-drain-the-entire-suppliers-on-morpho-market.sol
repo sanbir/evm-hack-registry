@@ -94,7 +94,7 @@ contract YieldStrategy {
     }
 
     function _yieldTokenBalance() internal view returns (uint256) {
-        return yieldToken.balanceOf(address(this));
+        return yieldToken.balanceOf(address(this)) - s_escrowedYieldTokens; // FIX: escrowed yield is out of the price base
     }
 
     function feesAccrued() public pure returns (uint256) {
@@ -119,6 +119,9 @@ contract YieldStrategy {
     // price() is 0, so a direct Morpho.borrow cannot use the share price at all.
     LendingRouter public immutable lendingRouter = new LendingRouter(this);
     address internal transient t_CurrentAccount;
+    // FIX: yield tokens booked to pending withdraw requests (appended state)
+    uint256 public s_escrowedYieldTokens;
+    mapping(address => uint256) public escrowedYieldOf;
 
     function setCurrentAccount(address account) external {
         require(msg.sender == address(lendingRouter), "Unauthorized");
@@ -154,22 +157,26 @@ contract YieldStrategy {
     /// @notice Escrow shares for withdrawal — does NOT burn Morpho collateral.
     function initiateWithdraw(uint256 shares) external {
         require(balanceOf[msg.sender] >= shares, "bal");
+        // FIX: book the request's yield tokens now (Notional moves them to the withdraw request
+        // manager), so escrowed shares no longer back the shares left in the strategy.
+        uint256 yieldAmt = convertSharesToYieldToken(shares);
+        if (yieldAmt > _yieldTokenBalance()) yieldAmt = _yieldTokenBalance();
+        s_escrowedYieldTokens += yieldAmt;
+        escrowedYieldOf[msg.sender] += yieldAmt;
         balanceOf[msg.sender] -= shares;
         // shares stay in totalSupply but escrowed (effectiveSupply shrinks)
         s_escrowedShares += shares;
         escrowedOf[msg.sender] += shares;
         hasWithdrawRequest[msg.sender] = true;
-        // yield tokens locked for the request (removed from free balance conceptually —
-        // for the donation attack we leave yield in the vault so donation still works;
-        // escrow only affects effectiveSupply, matching the finding's observed path)
     }
 
     function finalizeWithdraw() external returns (uint256 yieldOut) {
         uint256 shares = escrowedOf[msg.sender];
         require(shares > 0, "none");
-        // pay out proportional yield at finalize (attacker recovers capital)
-        yieldOut = (shares * (_yieldTokenBalance() + VIRTUAL_YIELD_TOKENS)) / (totalSupply + VIRTUAL_SHARES);
-        if (yieldOut > _yieldTokenBalance()) yieldOut = _yieldTokenBalance();
+        // FIX: pay out the yield booked at initiateWithdraw and release it from the escrow
+        yieldOut = escrowedYieldOf[msg.sender];
+        escrowedYieldOf[msg.sender] = 0;
+        s_escrowedYieldTokens -= yieldOut;
         escrowedOf[msg.sender] = 0;
         s_escrowedShares -= shares;
         totalSupply -= shares;

@@ -12,7 +12,7 @@ pragma solidity ^0.8.24;
     first so the reserve sale realizes far less RA profit for LPs (~36% in the
     report's e2e). The zero min-out is the blamed line.
 
-    FIX: quote minOut from the pool recorded before the sale, not from 0. */
+    FIX: bound the reserve sale by a reference pool from an earlier block, not by 0. */
 
 contract MockRA {
     mapping(address => uint256) public balanceOf;
@@ -106,6 +106,11 @@ contract FlashSwapRouter {
     uint256 public lastReserveSaleProfit;
     uint256 public refReserveRa;
     uint256 public refReserveDs;
+    uint256 public obsReserveRa;
+    uint256 public obsReserveDs;
+    uint256 public obsBlock;
+
+    uint256 public constant MAX_RESERVE_SLIPPAGE_BPS = 1_000;
 
     constructor(MockAMM amm_, MockRA ra_, MockDS ds_) {
         amm = amm_;
@@ -114,11 +119,10 @@ contract FlashSwapRouter {
     }
 
     function fundReserve(uint256 amount) external {
+        _syncReference();
         ds.transferFrom(msg.sender, address(this), amount);
         dsReserve += amount;
-        // Record the pool the reserve sale will be bounded against. A dump that
-        // lands later does not go through this router, so the floor stays put.
-        if (refReserveDs == 0) {
+        if (refReserveDs == 0 && amount > 0) {
             refReserveRa = amm.reserveRa();
             refReserveDs = amm.reserveDs();
         }
@@ -126,6 +130,7 @@ contract FlashSwapRouter {
 
     /// @dev User buy triggers optional reserve sale.
     function swapRaForDs(uint256 raIn, uint256 amountSellFromReserve) external returns (uint256 dsOut) {
+        _syncReference();
         ra.transferFrom(msg.sender, address(this), raIn);
         dsOut = raIn;
         ds.mint(msg.sender, dsOut);
@@ -134,17 +139,33 @@ contract FlashSwapRouter {
         }
     }
 
-    /// @dev Reserve sale bounded by the RA this DS amount fetches at the recorded pool.
+    /// @dev Reserve sale bounded by the reference pool minus MAX_RESERVE_SLIPPAGE_BPS.
     function _sellDsReserve(uint256 amountSellFromReserve) internal {
         dsReserve -= amountSellFromReserve;
-        // A live spot quote would already include a dump that landed before this sale.
-        require(refReserveDs != 0, "no reference pool");
-        uint256 minOut = (refReserveRa * amountSellFromReserve) / (refReserveDs + amountSellFromReserve);
+        uint256 refOut = (refReserveRa * amountSellFromReserve) / (refReserveDs + amountSellFromReserve);
+        uint256 minOut = (refOut * (10_000 - MAX_RESERVE_SLIPPAGE_BPS)) / 10_000;
         uint256 profitRa = _swapDsforRa(amountSellFromReserve, minOut);
         lastReserveSaleProfit = profitRa;
         lpProfitRa += profitRa;
-        refReserveRa = amm.reserveRa();
-        refReserveDs = amm.reserveDs();
+        // Move the reference and the pending observation by this sale only, so a
+        // second reserve sale is bounded against the pool this one left behind.
+        refReserveRa -= refOut;
+        refReserveDs += amountSellFromReserve;
+        obsReserveRa -= (obsReserveRa * amountSellFromReserve) / (obsReserveDs + amountSellFromReserve);
+        obsReserveDs += amountSellFromReserve;
+    }
+
+    /// @dev The reference only takes an observation made in an earlier block, so a
+    ///      dump in the same block as the sale cannot lower the floor.
+    function _syncReference() internal {
+        if (block.number == obsBlock) return;
+        if (obsReserveDs != 0) {
+            refReserveRa = obsReserveRa;
+            refReserveDs = obsReserveDs;
+        }
+        obsReserveRa = amm.reserveRa();
+        obsReserveDs = amm.reserveDs();
+        obsBlock = block.number;
     }
 
     function _swapDsforRa(uint256 amount, uint256 amountOutMin) internal returns (uint256 amountOut) {
@@ -197,7 +218,7 @@ contract Exploit {
         // Attacker frontruns: dumps DS to tank RA-out for the reserve sale.
         attacker.dump(amm, DUMP);
 
-        // User swap still triggers the reserve sale, now with the recorded-pool minOut.
+        // User swap still triggers the reserve sale, now with the reference-pool minOut.
         router.swapRaForDs(1 ether, RESERVE_SELL);
 
         actualProfit = router.lastReserveSaleProfit();

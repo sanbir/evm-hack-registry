@@ -129,7 +129,9 @@ RAAC shipped ([`LiquidationSwap.sol`](https://github.com/GuardianOrg/RAAC-Core-C
 +        uint256 expectedDy = liquidityPool.price_oracle() * amount / 1e18; // FIX: value the clip at the pre-transaction price, not the in-transaction get_dy
          if (expectedDy == 0) revert InvalidExchange();
 -        uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0; // @> VULN: haircut of the spot quote, which the sandwich already moved
+-        // FIX: apply slippageProtectionBps to a price fixed before this transaction (TWAP / keeper min)
 +        uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0; // haircut of a quote the sandwich cannot move
++        // FIX: slippageProtectionBps now applies to the block-start price_oracle() value above
 ```
 
 **Why it stops the exploit.** The sandwich works because the floor is read from the same reserves
@@ -138,6 +140,10 @@ the front-run just moved. With the fix the front-run still drops the live quote 
 `expectedDy` is 750 and `minDy` is 742.5. The pool's real output of 250 fails `require(dy >= minDy,
 "slippage")`, and the revert unwinds the liquidation and the attacker's own front-run: the stability
 pool keeps its 1000 index and the attacker ends with the 1000 index it started with, not 1600.
+At the PoC's 1% setting the honest, unsandwiched sale of the same 1000 index (500 crvUSD) is also
+below the 742.5 floor, so this exact clip reverts with or without the sandwich. With
+`slippageProtectionBps` at 40% (set in `test_patched_floorPassesHonestClipButRejectsSandwich`) the
+floor is 450: the honest sale clears at 500 and the sandwiched one (250) still reverts.
 
 **Provenance.** Pashov's review marked H-04 Resolved and recommended applying the slippage
 percentage to a weighted-average price instead of the spot. RAAC's later `LiquidationSwap` computes
@@ -149,7 +155,9 @@ keeps the shipped shape (a linear valuation from a price the swap cannot move) a
 from a block-start `price_oracle()` on the PoC's pool, in the spirit of the audit's weighted-price
 recommendation. Like the shipped fix, the floor ignores price impact: an honest sale that is large
 against the pool (here the whole 1000 index, 500 crvUSD at a 0.75 oracle price) also falls below a
-1% floor, so such clips need a wider `slippageProtectionBps` or smaller swaps.
+1% floor, so such clips need a wider `slippageProtectionBps` or smaller swaps. The PoC's
+`LiquidationSwap` has no setter for `slippageProtectionBps`, so the patch test sets it with
+`vm.store` (slot 2 per `forge inspect`).
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol](patch/src/test/66505-h-04-liquidationswap-at-risk-of-sandwich-attacks-due-to-spot.sol);
@@ -165,6 +173,7 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_sandwich_extracts_600_index` (control, original code) | PASS: stability pool receives 250 crvUSD, attacker holds 1600 index (+600) |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage`; `LiquidationSwap` keeps 1000 index, attacker keeps 1000 index and 0 crvUSD, pool reserves 1500 / 2000 |
+| `test_patched_floorPassesHonestClipButRejectsSandwich` (functionality) | PASS: with `slippageProtectionBps` at 40% (floor 450), an honest liquidation of the full 1000 index sells for 500 crvUSD; the same attack on a fresh deployment still reverts with `slippage`, `LiquidationSwap` keeps 1000 index, attacker keeps 1000 index and 0 crvUSD |
 | `test_patched_honestLiquidationStillSells` (functionality) | PASS: a 10 index liquidation sells at the live quote, above the 7.425 crvUSD floor |
 | `test_patched_oracleFollowsPriceAcrossBlocks` (functionality) | PASS: a same-block trade leaves the oracle at 0.75; from the next block it reads the new spot and a liquidation clears there |
 

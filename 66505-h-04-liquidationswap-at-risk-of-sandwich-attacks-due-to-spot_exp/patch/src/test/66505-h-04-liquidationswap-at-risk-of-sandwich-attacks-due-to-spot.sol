@@ -125,7 +125,7 @@ contract LiquidationSwap {
         uint256 expectedDy = liquidityPool.price_oracle() * amount / 1e18; // FIX: value the clip at the pre-transaction price, not the in-transaction get_dy
         if (expectedDy == 0) revert InvalidExchange();
         uint256 minDy = enableSlippageProtection ? (expectedDy * (10000 - slippageProtectionBps)) / 10000 : 0; // haircut of a quote the sandwich cannot move
-        // FIX: apply slippageProtectionBps to a price fixed before this transaction (TWAP / keeper min)
+        // FIX: slippageProtectionBps now applies to the block-start price_oracle() value above
         liquidityPool.exchange(1, 0, amount, minDy);
         crvOut = liquidityPool.token0().balanceOf(address(this));
         if (sender == address(0)) revert InvalidExchange();

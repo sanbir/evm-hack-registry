@@ -71,7 +71,7 @@ Reject `notifyTransfer` from the incentivized LP, or wrap that token before it i
 
 ## Fix
 
-**Wrap `IncentivizedERC20` so recycled LP cannot carry reward rights.** Each `IncentivizedERC20` deploys a transferable `IncentivizedWrapper`. Underlying `transfer` and `transferFrom` succeed only when that wrapper is the sender or the recipient, and both paths notify the hook so wrap and unwrap move `poolUserLiquidity`. After wrap, `claim` for the wrapper succeeds only when the wrapper itself calls it, pays the wrapper, and `claimRewards` pays the wrapper-token holder. `wrapper` is appended on `IncentivizedERC20`. Cyfrin recommended a wrapped version of these tokens; Paladin acknowledged the finding and planned user communication rather than a code change.
+**Wrap `IncentivizedERC20` so recycled LP cannot carry reward rights.** Each `IncentivizedERC20` deploys a transferable `IncentivizedWrapper`. Underlying `transfer` and `transferFrom` succeed only when that wrapper is the sender or the recipient, and both paths notify the hook so wrap and unwrap move `poolUserLiquidity`. After wrap, `claim` for the wrapper succeeds only when the wrapper itself calls it, pays the wrapper, and `claimRewards` pays the wrapper-token holder. `_isWrapper` probes the account with low-level `staticcall`s, so an EOA or a contract without `lp()` is treated as an ordinary holder. `wrapper` is appended on `IncentivizedERC20`. `RewardToken.mint` and `transfer` change from `external` to `public virtual` so the wrapper can override `mint` and `IncentivizedERC20` can override `transfer`. Raw LP can no longer move directly between holders, only through wrap and unwrap. Cyfrin recommended a wrapped version of these tokens; Paladin acknowledged the finding and planned user communication rather than a code change.
 
 ```diff
 -    function mint(address to, uint256 amount) external {
@@ -122,15 +122,12 @@ Reject `notifyTransfer` from the incentivized LP, or wrap that token before it i
      }
 +
 +    function _isWrapper(address account) internal view returns (bool) {
-+        try IncentivizedWrapper(account).lp() returns (IncentivizedERC20 underlying) {
-+            try underlying.wrapper() returns (address w) {
-+                return w == account;
-+            } catch {
-+                return false;
-+            }
-+        } catch {
-+            return false;
-+        }
++        // Low-level calls: an EOA or a contract without lp() returns no 32-byte word.
++        (bool ok, bytes memory ret) = account.staticcall(abi.encodeWithSignature("lp()"));
++        if (!ok || ret.length != 32) return false;
++        address underlying = address(uint160(abi.decode(ret, (uint256))));
++        (ok, ret) = underlying.staticcall(abi.encodeWithSignature("wrapper()"));
++        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(uint160(account));
 +    }
  }
 +
@@ -169,7 +166,7 @@ Reject `notifyTransfer` from the incentivized LP, or wrap that token before it i
 
 **Why it stops the exploit.** The attack credits the holder with 100e18 of LP liquidity, then has the pool manager `transferFrom` the raw LP. On the patched token that call hits `require(from == wrapper || to == wrapper, "wrap")`. The manager is not the wrapper, so `run()` reverts with `wrap` before `notifyTransfer`. The holder keeps the LP and the liquidity credit, `claim` for the manager never runs, and the caller receives 0 of the 100e18 pot. After the same setup, the holder can still claim the 100e18. Wrapping moves the LP and the liquidity onto the wrapper. A third-party `claim` for the wrapper then reverts with `wrap`, and the wrapper-token holder receives the 100e18 through `claimRewards`. Unwrapping returns the LP.
 
-**Provenance.** Cyfrin's recommended mitigation is a wrapped version of `IncentivizedERC20`, because handling only the Uniswap v4 `PoolManager` is not enough and restricting `claim` to the holder does not stop flash-swap claims. Paladin acknowledged the issue and said it would tell users to wrap the token or to use a receiver that claims and redirects rewards. No protocol fix commit is recorded. The Valkyrie repository is not public. This patch adds that wrapper as a transferable ERC20 on the reduction, keeps the underlying LP on the wrapper, and pays claims to the wrapper-token holder. Underlying transfers must go through the wrapper; without that restriction the same unwrapped recycle still succeeds. The write-up Remediation also lists rejecting `notifyTransfer` from the LP. That check is the PoC control, and it reverts every LP `transferFrom`, so it is not the patch. `IncentiveLogicFixed` is left unchanged.
+**Provenance.** Cyfrin's recommended mitigation is a wrapped version of `IncentivizedERC20`, because handling only the Uniswap v4 `PoolManager` is not enough and restricting `claim` to the holder does not stop flash-swap claims. Paladin acknowledged the issue and said it would tell users to wrap the token or to use a receiver that claims and redirects rewards. No protocol fix commit is recorded. The Valkyrie repository is not public. This patch adds that wrapper as a transferable ERC20 on the reduction, keeps the underlying LP on the wrapper, and pays claims to the wrapper-token holder. Underlying transfers must go through the wrapper; without that restriction the same unwrapped recycle still succeeds. The write-up Remediation also lists rejecting `notifyTransfer` from the LP. That check is the PoC control, and it reverts every LP `transferFrom`, so it is not the patch. `IncentiveLogicFixed` is left unchanged. `claimRewards` pays whoever holds the whole wrapper supply when it is called, which keeps this reduction's snapshot reward model (`liq == totalLiquidity`). A production wrapper must checkpoint rewards per holder on wrapper-token transfers rather than pay on an instantaneous balance, because Cyfrin notes that wrapper tokens held in a pool could otherwise be flash-borrowed to claim.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol](patch/src/test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu.sol); [test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu_patch.sol](test/61562-rewards-can-be-stolen-when-incentivizederc20-tokens-are-recu_patch.sol) runs the same `Exploit` against it.
 
@@ -182,6 +179,7 @@ forge test --offline -vv
 | `test_exploit_claims_reward_token` (control, original code) | PASS: caller receives 100e18 of RWD, holder is paid 0, manager holds the liquidity |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `wrap`; after the same setup the recycle still reverts, the holder keeps the liquidity and claims 100e18, the caller and the manager receive 0 |
 | `test_patched_holderClaimAndWrapStillWork` (claim, wrap, unwrap) | PASS: wrap moves 100e18 LP and liquidity onto the wrapper; a third-party `claim` for the wrapper reverts with `wrap` and the pot stays 100e18; after the wrapper tokens move, the new holder claims 100e18 and unwrap returns the LP |
+| `test_patched_eoaHolderClaims` (EOA holder) | PASS: an EOA credited with 100e18 claims the 100e18 pot directly; after a second 100e18 deposit it wraps, and `claimRewards` pays it the second 100e18 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed LP. "Go to the fix" stops on the `wrap` check in `transferFrom`.
 

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Price synth mint and burn from a 30-minute cumulative TWAP",
-  "summary": "`mintSynth` and `burnSynth` still call `VaderMath.calculateSwap`, but the reserve inputs now come from a 30-minute TWAP of the pair's `priceCumulative` values. Same-block or later-timestamp spot reserves can no longer set the mint or redemption rate.",
+  "title": "Price synth mint and burn from a 30-minute TWAP of the pair price",
+  "summary": "`mintSynth` and `burnSynth` still call `VaderMath.calculateSwap`, but the foreign/native price now comes from the pair's `priceCumulative` averaged over at least 30 minutes (the last closed window, or the open window once it is 30 minutes old), applied to the live native reserve. A reserve move made in the same block gets no weight in that average, so it cannot set the mint or redemption rate.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://code4rena.com/reports/2021-11-vader",
-    "note": "H-02 recommends preventing synth minting or tying the exchange rate to a manipulation-resistant oracle. The sponsor asked for a test and shipped no synth-pricing change; the December 2021 contest still priced mintSynth/burnSynth off spot reserves, and the later vader-protocol-v2 pool dropped synths entirely. The patch keeps mint and burn and prices them from a 30-minute TWAP derived from the pair's existing priceCumulative accumulators. A new observation mapping is appended after queueActive. No external oracle is wired in the audited pool."
+    "note": "H-02 recommends preventing synth minting or tying the exchange rate to a manipulation-resistant oracle. The sponsor asked for a test and shipped no synth-pricing change; the December 2021 contest still priced mintSynth/burnSynth off spot reserves, and the later vader-protocol-v2 pool dropped synths entirely. The patch keeps mint and burn and follows the fixed-window pattern of Uniswap's ExampleOracleSimple on the pair's existing priceCumulative accumulator: every pool update that finds the window at least 30 minutes old stores that window's average and starts a new one, and synth pricing uses the stored average (or the open window once it is 30 minutes old). Only the price is averaged; pool depth (and so slippage) still follows the live native reserve. A new observation mapping is appended after queueActive. No external oracle is wired in the audited pool."
   },
   "targets": [
     {
@@ -19,28 +19,29 @@
   "outcome": {
     "type": "revert",
     "revertReason": "VaderPoolV2: Synth TWAP not ready",
-    "label": "Reverts in mintSynth: the pool keeps its 1000 native and the attacker extracts nothing"
+    "label": "Reverts in mintSynth: no 30-minute average exists yet, the pool keeps its 1000 native and the attacker extracts nothing"
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
-    "line": 1512,
+    "line": 1519,
     "occurrence": 1,
     "title": "Fix: mintSynth prices from the 30-minute TWAP",
-    "text": "mintSynth still pulls the 100 native deposit, then asks for TWAP reserves. The observation is younger than 30 minutes, so the call reverts with Synth TWAP not ready and calculateSwap never prices the spiked pool."
+    "text": "mintSynth now takes its reserves from _synthTwapReserves: the live native reserve and a foreign reserve set by the 30-minute average price. The pool was seeded in this block, so no window has closed and the open one is not 30 minutes old. The average is zero and the require below reverts with Synth TWAP not ready; calculateSwap never prices the spiked pool."
   },
   "story": [
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
-      "line": 1748,
+      "line": 1754,
+      "occurrence": 1,
       "title": "Same attack: lopsided liquidity still enters mintFungible",
-      "text": "run() starts the same path as before. mintFungible is called with 1 native and 8000 foreign, which updates the pair's live reserves and emits Mint."
+      "text": "run() starts the same path as before. mintFungible is called with 1 native and 8000 foreign, which moves the pair's live reserves and emits Mint. The pool update stores no TWAP average: the window opened when the pool was seeded in this block."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
-      "line": 1535,
+      "line": 1541,
       "occurrence": 5,
       "title": "mintSynth still takes the 100 native deposit",
       "text": "The exploit calls mintSynth with 100 native, expecting the manipulated spot rate. The deposit transfer still runs."
@@ -48,10 +49,18 @@
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
-      "line": 1512,
+      "line": 1510,
+      "occurrence": 5,
+      "title": "The open TWAP window is too young",
+      "text": "_synthTwapReserves averages the open window only once it is at least 30 minutes old. This one opened in the current block, so it falls back to the stored average of the last closed window, and none exists yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+      "line": 1519,
       "occurrence": 1,
-      "title": "Fix: the TWAP window is not ready",
-      "text": "After the deposit, mintSynth asks for 30-minute TWAP reserves. The observation is still inside that window, so the call reverts with Synth TWAP not ready. No synths are minted, burnSynth never runs, and the pool still holds its 1000 native."
+      "title": "Fix: no average, no synth price",
+      "text": "The averaged foreign reserve is zero, so mintSynth reverts with Synth TWAP not ready. No synths are minted, burnSynth never runs, and the pool still holds its 1000 native."
     }
   ]
 }

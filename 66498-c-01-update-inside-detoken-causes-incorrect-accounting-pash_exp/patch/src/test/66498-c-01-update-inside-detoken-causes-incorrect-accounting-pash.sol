@@ -106,6 +106,11 @@ contract DEToken {
         }
     }
 
+    // FIX: the pool sets the user's index after each deposit, as the real StabilityPool does
+    function setUserIndex(address user, uint256 index) external {
+        _userIndexes[user] = index;
+    }
+
     function forceBurn(address user, uint256 amount) external {
         balanceOf[user] -= amount;
         totalSupply -= amount;
@@ -246,6 +251,7 @@ contract StabilityPool is IStabilityPool {
         uint256 newUserDepositAmount = previousDeposit + rawAmount + rawInterestAmountToMint;
         deToken.mint(msg.sender, rawAmount + rawInterestAmountToMint);
         deToken.setUserDeposit(msg.sender, newUserDepositAmount);
+        deToken.setUserIndex(msg.sender, latestUserIndex); // FIX: the mint no longer moves the index
     }
 
     function redeem() external {

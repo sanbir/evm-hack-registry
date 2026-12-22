@@ -96,7 +96,7 @@ That still needs an access check if depositors must not set the opening rate.
 
 ## Fix
 
-**Keep the stored incentive rate while inventory remains.** `addIncentive` stays permissionless. It resets `incentiveRateStored` only when `amountRemaining` is 0 and the new rate is at least `MIN_INCENTIVE_RATE`. While tokens remain, only the stored rate is accepted; a lower or higher rate reverts with `rate`. Storage layout and the two-argument interface are unchanged.
+**Keep the stored incentive rate while inventory remains.** `addIncentive` stays permissionless. It resets `incentiveRateStored` only when `amountRemaining` is 0; an opening rate below `MIN_INCENTIVE_RATE` reverts with `min`, so a below-minimum deposit into an empty vault cannot freeze the old rate. While tokens remain, only the stored rate is accepted; a lower or higher rate reverts with `rate`. Storage layout and the two-argument interface are unchanged.
 
 ```diff
          require(token.transferFrom(msg.sender, address(this), amount), "pull");
@@ -105,20 +105,17 @@ That still needs an access check if depositors must not set the opening rate.
 +        // FIX: reset the rate only when remaining is 0. While inventory remains,
 +        // only the stored rate is accepted; any other rate reverts with "rate".
 +        if (amountRemaining == 0) {
-+            if (incentiveRate >= MIN_INCENTIVE_RATE) {
-+                incentiveRateStored = incentiveRate;
-+            }
-+        } else if (incentiveRate == incentiveRateStored) {
++            require(incentiveRate >= MIN_INCENTIVE_RATE, "min");
              incentiveRateStored = incentiveRate;
-+        } else {
++        } else if (incentiveRate != incentiveRateStored) {
 +            revert("rate");
          }
          amountRemaining += amount;
 ```
 
-**Why it stops the exploit.** The front-run still deposits 101 tokens and stores the max rate, because remaining starts at 0. The victim's next `addIncentive(100000e18, 100e18)` then sees remaining 101 and rate 100, which is not the stored `1e36`, so the call reverts with `rate`. The whole `run()` rolls back: the vault stays empty, the exploit keeps its 200,202 tokens, `distributeFor` never pays 100,101, and the harm token is not minted. An honest first deposit of 100,000 at rate 100 still stores that rate. A later caller who then deposits 1 token at `1e36` reverts with `rate`, the stored rate stays 100, and one 0.5 BGT block still pays 50.
+**Why it stops the exploit.** The front-run still deposits 101 tokens and stores the max rate, because remaining starts at 0. The victim's next `addIncentive(100000e18, 100e18)` then sees remaining 101 and rate 100, which is not the stored `1e36`, so the call reverts with `rate`. The whole `run()` rolls back: the vault stays empty, the exploit keeps its 200,202 tokens, `distributeFor` never pays 100,101, and the harm token is not minted. An honest first deposit of 100,000 at rate 100 still stores that rate. A later caller who then deposits 1 token at `1e36` reverts with `rate`, the stored rate stays 100, and one 0.5 BGT block still pays 50. On an empty vault, `addIncentive(1, 0)` reverts with `min`, so a 1-wei deposit cannot leave the stored rate at 0 with inventory that never pays out.
 
-**Provenance.** This is a derived fix for the permissionless reduction. Spearbit 5.1.4 ([report](https://github.com/spearbit/portfolio/blob/master/pdfs/Berachain-Pol-Spearbit-Security-Review-October-2024.pdf)) offered an experimental rate-change check that allows an increase only when the new deposit funds the rate delta, and recorded the shipped fix as commit `534a0eba`: `addIncentive` became manager-only. Live `RewardVault.addIncentive` still requires `msg.sender` to be the token manager, then resets the rate only when remaining was 0, allows an increase while inventory remains, and reverts a lower rate ([RewardVault.sol](https://github.com/berachain/contracts/blob/main/src/pol/rewards/RewardVault.sol)). This reduction's `Exploit` deploys `RewardsVault`, is the caller of both sandwich deposits, and the constructor takes only the token, so a manager set to the deployer would still be the exploit and would not stop the model. The live manager-only increase branch was not copied, because this reduction has no manager and a permissionless increase would let a later caller raise the rate and empty an honest deposit. The patch freezes the stored rate while inventory remains.
+**Provenance.** This is a derived fix for the permissionless reduction. Spearbit 5.1.4 ([report](https://github.com/spearbit/portfolio/blob/master/pdfs/Berachain-Pol-Spearbit-Security-Review-October-2024.pdf)) offered an experimental rate-change check that allows an increase only when the new deposit funds the rate delta, and recorded the shipped fix as commit `534a0eba`: `addIncentive` became manager-only. Live `RewardVault.addIncentive` still requires `msg.sender` to be the token manager, then resets the rate only when remaining was 0, allows an increase while inventory remains, and reverts a lower rate ([RewardVault.sol](https://github.com/berachain/contracts/blob/main/src/pol/rewards/RewardVault.sol)). This reduction's `Exploit` deploys `RewardsVault`, is the caller of both sandwich deposits, and the constructor takes only the token, so a manager set to the deployer would still be the exploit and would not stop the model. The live manager-only increase branch was not copied, because this reduction has no manager and a permissionless increase would let a later caller raise the rate and empty an honest deposit. The patch freezes the stored rate while inventory remains, and keeps the minimum-rate check on the empty-vault branch, as the Remediation diff above does.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol](patch/src/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol); [test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the_patch.sol](test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the_patch.sol) runs the same `Exploit` against it.
 
@@ -130,7 +127,7 @@ forge test --offline -vv
 |---|---|
 | `test_front_run_pins_max_rate_and_one_block_takes_the_pot` (control, original code) | PASS: drained 100101000000000000000000, fair paid 50000000000000000000, extra 100051000000000000000000 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `rate`; vault remaining 0; harm marked 0; exploit still holds 200202000000000000000000 |
-| `test_patched_addIncentiveAndDistributeStillWork` (honest deposits and payouts) | PASS: first deposit stores rate 100, a later caller cannot raise it to `1e36`, one 0.5 BGT block still pays 50, a same-rate top-up succeeds, a lower or higher rate reverts while inventory remains, a refill after empty sets the rate again |
+| `test_patched_addIncentiveAndDistributeStillWork` (honest deposits and payouts) | PASS: a 1-wei opening deposit at rate 0 reverts with `min` and leaves remaining 0, the first honest deposit stores rate 100, a later caller cannot raise it to `1e36`, one 0.5 BGT block still pays 50, a same-rate top-up succeeds, a lower or higher rate reverts while inventory remains, after the vault empties a refill at rate 50 reverts with `min` and a refill at rate 200 sets the new rate and pays 100 for 0.5 BGT |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the victim's `addIncentive`, which now reverts with `rate`.
 

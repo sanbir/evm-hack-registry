@@ -1382,7 +1382,7 @@ contract VaderPoolV2 is IVaderPoolV2, BasePoolV2, Ownable {
 
     struct SynthTwapObservation {
         uint256 price0Cumulative;
-        uint256 price1Cumulative;
+        uint256 price0Average;
         uint32 timestamp;
         bool initialized;
     }
@@ -1479,13 +1479,21 @@ contract VaderPoolV2 is IVaderPoolV2, BasePoolV2, Ownable {
         if (balanceNative == 0 || balanceForeign == 0) return;
         SynthTwapObservation storage obs = synthTwapObservation[foreignAsset];
         uint32 ts = uint32(block.timestamp % 2**32);
-        if (obs.initialized && uint32(ts - obs.timestamp) < _SYNTH_TWAP_PERIOD)
+        (uint256 price0, , ) = cumulativePrices(foreignAsset);
+        if (!obs.initialized) {
+            obs.price0Cumulative = price0;
+            obs.timestamp = ts;
+            obs.initialized = true;
             return;
-        (uint256 price0, uint256 price1, ) = cumulativePrices(foreignAsset);
+        }
+        unchecked {
+            uint32 elapsed = ts - obs.timestamp;
+            if (elapsed < _SYNTH_TWAP_PERIOD) return;
+            // Close the window: keep its average, then start the next one.
+            obs.price0Average = (price0 - obs.price0Cumulative) / elapsed;
+        }
         obs.price0Cumulative = price0;
-        obs.price1Cumulative = price1;
         obs.timestamp = ts;
-        obs.initialized = true;
     }
 
     function _synthTwapReserves(
@@ -1496,22 +1504,20 @@ contract VaderPoolV2 is IVaderPoolV2, BasePoolV2, Ownable {
             foreignAsset
         );
         uint32 ts = uint32(block.timestamp % 2**32);
-        require(
-            obs.initialized && uint32(ts - obs.timestamp) >= _SYNTH_TWAP_PERIOD,
-            "VaderPoolV2: Synth TWAP not ready"
-        );
-        (uint256 price0, uint256 price1, ) = cumulativePrices(foreignAsset);
+        uint256 avgPrice0 = obs.price0Average;
         unchecked {
-            uint32 sinceLast = ts - lastTs;
-            if (sinceLast > 0 && liveNative != 0 && liveForeign != 0) {
-                price0 += ((uint256(liveForeign) << 112) / liveNative) * sinceLast;
-                price1 += ((uint256(liveNative) << 112) / liveForeign) * sinceLast;
-            }
             uint32 elapsed = ts - obs.timestamp;
-            uint256 avgPrice0 = (price0 - obs.price0Cumulative) / elapsed;
-            reserveNative = liveNative;
-            reserveForeign = (uint256(liveNative) * avgPrice0) >> 112;
+            if (obs.initialized && elapsed >= _SYNTH_TWAP_PERIOD) {
+                // No update since the window matured: average the open window.
+                (uint256 price0, , ) = cumulativePrices(foreignAsset);
+                uint32 sinceLast = ts - lastTs;
+                if (sinceLast > 0 && liveNative != 0 && liveForeign != 0)
+                    price0 += ((uint256(liveForeign) << 112) / liveNative) * sinceLast;
+                avgPrice0 = (price0 - obs.price0Cumulative) / elapsed;
+            }
         }
+        reserveNative = liveNative;
+        reserveForeign = (uint256(liveNative) * avgPrice0) >> 112;
         require(
             reserveNative != 0 && reserveForeign != 0,
             "VaderPoolV2: Synth TWAP not ready"

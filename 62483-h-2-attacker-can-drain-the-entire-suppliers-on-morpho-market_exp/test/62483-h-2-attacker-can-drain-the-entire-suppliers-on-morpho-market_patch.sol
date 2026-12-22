@@ -4,8 +4,10 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): YieldStrategy.price() returns 0
 // unless a lending-router call has set the current account, the fix Notional shipped in
-// notional-v4 PR #10 ("disable borrowing directly from Morpho"). Everything else is the
-// vulnerable file, including the Exploit and the attack it runs.
+// notional-v4 PR #10 ("disable borrowing directly from Morpho"), and initiateWithdraw books
+// the request's yield tokens out of the price base, as Notional's initiateWithdraw moves them
+// to the withdraw request manager. Everything else is the vulnerable file, including the
+// Exploit and the attack it runs.
 import "../patch/src/test/62483-h-2-attacker-can-drain-the-entire-suppliers-on-morpho-market.sol";
 
 // Patch verification for finding 62483 (Notional Exponent H-2).
@@ -90,6 +92,39 @@ contract MorphoDrainPatchTest is Test {
         vm.stopPrank();
         assertEq(out, 1000e18, "withdrawal returns the deposit");
         assertEq(yieldTok.balanceOf(alice), 1000e18, "alice has her yield tokens back");
+    }
+
+    /// Escrow by one account no longer inflates the price for another: B holds 1 gLP of shares,
+    /// A escrows 500k gLP of shares, and B borrowing through the router still sees the fair
+    /// price (1 gLP -> 1 USDC), so B cannot take the 500k USDC. A gets its deposit back.
+    function test_patched_otherAccountsEscrowDoesNotInflateRouterPrice() public {
+        _deployMarket();
+        address a = makeAddr("a");
+        address b = makeAddr("b");
+        _enter(b, 1e18);
+        uint256 aShares = _enter(a, 500_000e18);
+
+        vm.prank(a);
+        y.initiateWithdraw(aShares);
+        emit log_named_uint("escrowed yield tokens", y.s_escrowedYieldTokens());
+
+        LendingRouter router = y.lendingRouter();
+        vm.startPrank(b);
+        vm.expectRevert(bytes("LTV"));
+        router.borrow(morpho, SUPPLIER_USDC);
+        vm.expectRevert(bytes("LTV"));
+        router.borrow(morpho, 2e6);
+        router.borrow(morpho, 1e6); // the fair value of 1 gLP
+        vm.stopPrank();
+
+        assertEq(usdc.balanceOf(b), 1e6, "b borrowed only its fair 1 USDC");
+        assertEq(usdc.balanceOf(address(morpho)), SUPPLIER_USDC - 1e6, "suppliers keep 499,999 USDC");
+
+        vm.prank(a);
+        uint256 out = y.finalizeWithdraw();
+        emit log_named_uint("a finalizeWithdraw yield out", out);
+        assertApproxEqAbs(out, 500_000e18, 1e9, "a gets its 500k gLP back");
+        assertEq(y.s_escrowedYieldTokens(), 0, "escrow released");
     }
 
     function _deployMarket() internal {

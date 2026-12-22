@@ -41,7 +41,7 @@
          ITokenizedHook(hook).notifyTransfer(poolId, from, to, amount);
          return super.transferFrom(from, to, amount);
      }
-@@ -88,11 +97,27 @@
+@@ -88,11 +97,24 @@
      function claim(bytes32 id, address token, address account, address to) external {
          uint256 liq = poolUserLiquidity[id][account];
          require(liq > 0 && liq == totalLiquidity[id], "holder");
@@ -56,20 +56,17 @@
      }
 +
 +    function _isWrapper(address account) internal view returns (bool) {
-+        try IncentivizedWrapper(account).lp() returns (IncentivizedERC20 underlying) {
-+            try underlying.wrapper() returns (address w) {
-+                return w == account;
-+            } catch {
-+                return false;
-+            }
-+        } catch {
-+            return false;
-+        }
++        // Low-level calls: an EOA or a contract without lp() returns no 32-byte word.
++        (bool ok, bytes memory ret) = account.staticcall(abi.encodeWithSignature("lp()"));
++        if (!ok || ret.length != 32) return false;
++        address underlying = address(uint160(abi.decode(ret, (uint256))));
++        (ok, ret) = underlying.staticcall(abi.encodeWithSignature("wrapper()"));
++        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(uint160(account));
 +    }
  }
  
  error RecycledToken();
-@@ -192,3 +217,35 @@
+@@ -192,3 +214,35 @@
          require(logic.rewards(address(reward)) == 0, "pot left");
      }
  }

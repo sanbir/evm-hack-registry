@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 /*  Automata DCAP X509ChainBase — Trail of Bits, February 2025.
     getCrl rejects a CRL whose crlExpiry is 0 or before block.timestamp.
     A current CRL that lists 0xDEAD still fails, and the escrow pays
-    nothing. An unlisted serial on a current CRL still pays 5 ETH.
+    nothing. An unlisted serial on a current CRL still pays 5 tokens.
 */
 
 contract Usd {
@@ -100,7 +100,7 @@ contract PccsRouter {
                 revert CertNotFound(ca);
             }
         }
-        // FIX: PCCSRouter PR #19: reject a CRL whose expiry is before block.timestamp
+        // FIX: PCCSRouter v1.1 (PR #76): reject a CRL whose expiry is 0 or before block.timestamp
         if (crl && (pcsDao.crlExpiry(ca) == 0 || block.timestamp > pcsDao.crlExpiry(ca))) {
             revert CrlExpiredOrNotFound(ca);
         }

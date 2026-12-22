@@ -3800,15 +3800,6 @@ contract Burve is ERC20 {
     uint256 public totalIslandShares;
     /// Mapping of owner to island shares they own.
     mapping(address owner => uint256 islandShares) public islandSharesPerOwner;
-    /// Shares minted while uncompounded fees sat on the contract.
-    mapping(address => uint256) public excludedSharesOf;
-    uint256 public excludedShares;
-    /// Compounded fee liquidity reserved for shares that are not excluded.
-    uint128 public reservedNominalLiq;
-    bool public feeExclusionOpen;
-    /// Token balances that could not compound when exclusion opened.
-    uint256 public idleFee0;
-    uint256 public idleFee1;
 
     /// Emitted when shares are minted.
     event Mint(
@@ -3995,12 +3986,8 @@ contract Burve is ERC20 {
     {
         // compound v3 ranges
         compoundV3Ranges();
-        // FIX: idle fees that could not compound belong to shares already outstanding.
-        if (totalShares != 0 && _idleFeesSit()) {
-            feeExclusionOpen = true;
-            idleFee0 = token0.balanceOf(address(this));
-            idleFee1 = token1.balanceOf(address(this));
-        }
+        // FIX: balances that could not compound belong to the shares already outstanding.
+        uint256 idleNominalLiq = idleBalancesNominalLiq();
 
         uint256 islandShares = 0;
 
@@ -4041,7 +4028,7 @@ contract Burve is ERC20 {
             shares = FullMath_1.mulDiv(
                 mintNominalLiq,
                 totalShares,
-                totalNominalLiq
+                uint256(totalNominalLiq) + idleNominalLiq
             );
         }
 
@@ -4051,10 +4038,6 @@ contract Burve is ERC20 {
         // mint shares
         totalShares += shares;
         _mint(recipient, shares);
-        if (feeExclusionOpen) {
-            excludedSharesOf[recipient] += shares;
-            excludedShares += shares;
-        }
 
         emit Mint(msg.sender, recipient, shares, islandShares);
     }
@@ -4128,27 +4111,12 @@ contract Burve is ERC20 {
         // compound v3 ranges
         compoundV3Ranges();
 
-        uint256 userExcluded = excludedSharesOf[msg.sender];
-        uint256 burnExcluded = shares > userExcluded ? userExcluded : shares;
-        uint256 burnNormal = shares - burnExcluded;
-        uint256 nonExcluded = totalShares - excludedShares;
-        uint128 principalLiq = totalNominalLiq - reservedNominalLiq;
         uint128 burnLiqNominal = uint128(
-            FullMath_1.mulDiv(shares, uint256(principalLiq), totalShares)
+            FullMath_1.mulDiv(shares, uint256(totalNominalLiq), totalShares)
         );
-        uint128 burnReserved = 0;
-        if (burnNormal != 0 && nonExcluded != 0) {
-            burnReserved = uint128(
-                FullMath_1.mulDiv(burnNormal, uint256(reservedNominalLiq), nonExcluded)
-            );
-            burnLiqNominal += burnReserved;
-        }
 
         // adjust total nominal liquidity
         totalNominalLiq -= burnLiqNominal;
-        reservedNominalLiq -= burnReserved;
-        excludedSharesOf[msg.sender] = userExcluded - burnExcluded;
-        excludedShares -= burnExcluded;
 
         uint256 priorBalance0 = token0.balanceOf(address(this));
         uint256 priorBalance1 = token1.balanceOf(address(this));
@@ -4489,15 +4457,6 @@ contract Burve is ERC20 {
     ) internal virtual override {
         // We handle mints and burns in their respective calls.
         // We just want to handle transfers between two valid addresses.
-        if (from != address(0) && to != address(0) && excludedSharesOf[from] != 0) {
-            uint256 movedEx = FullMath_1.mulDiv(
-                excludedSharesOf[from],
-                value,
-                balanceOf(from)
-            );
-            excludedSharesOf[from] -= movedEx;
-            excludedSharesOf[to] += movedEx;
-        }
         if (
             from != address(0) &&
             to != address(0) &&
@@ -4542,17 +4501,6 @@ contract Burve is ERC20 {
         }
 
         totalNominalLiq += compoundedNominalLiq;
-        // FIX: only the snapshotted idle fees are reserved; later fees stay with current shares.
-        if (feeExclusionOpen && excludedShares != 0) {
-            uint128 reserved = _liqFromBalances(idleFee0, idleFee1);
-            if (reserved > compoundedNominalLiq) reserved = compoundedNominalLiq;
-            if (reserved != 0) {
-                reservedNominalLiq += reserved;
-                feeExclusionOpen = false;
-                idleFee0 = 0;
-                idleFee1 = 0;
-            }
-        }
 
         // calculate liq and mint amounts
         uint256 totalMint0 = 0;
@@ -4647,42 +4595,35 @@ contract Burve is ERC20 {
 
     /* internal helpers */
 
-    function _idleFeesSit() internal view returns (bool) {
-        (uint256 c0, uint256 c1, uint256 liq0, uint256 liq1, uint256 a0, uint256 a1) =
-            _collectedAndLiq(token0.balanceOf(address(this)), token1.balanceOf(address(this)));
-        uint256 n2 = 2 * distX96.length;
-        uint256 minLiq = liq0 < liq1 ? liq0 : liq1;
-        // Still compoundable, or two-sided leftover from a successful compound: not idle.
-        if (minLiq > n2 || (c0 != 0 && c1 != 0) || (c0 == 0 && c1 == 0)) return false;
-        // One-sided: unusable-token leftovers are the stuck-fee case. In-range unpaired
-        // dust below one unit of compound liquidity is not idle.
-        if (c0 != 0) return a0 == 0 || c0 >= a0;
-        return a1 == 0 || c1 >= a1;
-    }
+    /// @notice Nominal liquidity worth of the tokens left on this contract (fees that did not
+    /// compound), valued at the current pool price like one unit of compounded liquidity.
+    function idleBalancesNominalLiq() internal view returns (uint256) {
+        uint256 idle0 = token0.balanceOf(address(this));
+        uint256 idle1 = token1.balanceOf(address(this));
+        if (idle0 == 0 && idle1 == 0) return 0;
+        if (idle0 > type(uint128).max) idle0 = type(uint128).max;
+        if (idle1 > type(uint128).max) idle1 = type(uint128).max;
 
-    function _liqFromBalances(uint256 b0, uint256 b1) internal view returns (uint128 mintNominalLiq) {
-        (, , uint256 liq0, uint256 liq1, , ) = _collectedAndLiq(b0, b1);
-        uint256 unsafeNominalLiq = liq0 < liq1 ? liq0 : liq1;
-        mintNominalLiq = unsafeNominalLiq > type(uint128).max
-            ? type(uint128).max
-            : uint128(unsafeNominalLiq);
-        uint256 n2 = 2 * distX96.length;
-        mintNominalLiq = mintNominalLiq <= n2 ? 0 : mintNominalLiq - uint128(n2);
-    }
+        (uint160 sqrtRatioX96, , , , , , ) = pool.slot0();
+        (
+            uint256 amount0InUnitLiqX64,
+            uint256 amount1InUnitLiqX64
+        ) = getCompoundAmountsPerUnitNominalLiqX64();
 
-    function _collectedAndLiq(uint256 b0, uint256 b1)
-        internal
-        view
-        returns (uint256 c0, uint256 c1, uint256 liq0, uint256 liq1, uint256 a0, uint256 a1)
-    {
-        uint256 n = distX96.length;
-        if (b0 > type(uint192).max) b0 = uint256(type(uint192).max);
-        if (b1 > type(uint192).max) b1 = uint256(type(uint192).max);
-        c0 = b0 > n ? b0 - n : 0;
-        c1 = b1 > n ? b1 - n : 0;
-        (a0, a1) = getCompoundAmountsPerUnitNominalLiqX64();
-        liq0 = a0 > 0 ? (c0 << 64) / a0 : uint256(type(uint128).max);
-        liq1 = a1 > 0 ? (c1 << 64) / a1 : uint256(type(uint128).max);
+        // value in token1: amount0 * price + amount1, price = (sqrtRatioX96 / 2^96)^2
+        uint256 idleValue = FullMath_1.mulDiv(
+            FullMath_1.mulDiv(idle0, sqrtRatioX96, 1 << 96),
+            sqrtRatioX96,
+            1 << 96
+        ) + idle1;
+        uint256 unitValueX64 = FullMath_1.mulDiv(
+            FullMath_1.mulDiv(amount0InUnitLiqX64, sqrtRatioX96, 1 << 96),
+            sqrtRatioX96,
+            1 << 96
+        ) + amount1InUnitLiqX64;
+        if (unitValueX64 == 0) return 0;
+
+        return FullMath_1.mulDiv(idleValue, UNIT_NOMINAL_LIQ_X64, unitValueX64);
     }
 
     /// @notice Calculates nominal compound liq for the collected token amounts.

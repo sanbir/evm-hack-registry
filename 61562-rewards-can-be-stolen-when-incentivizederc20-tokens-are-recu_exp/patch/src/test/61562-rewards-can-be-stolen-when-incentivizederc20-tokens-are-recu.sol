@@ -108,15 +108,12 @@ contract IncentiveLogic is ITokenizedHook {
     }
 
     function _isWrapper(address account) internal view returns (bool) {
-        try IncentivizedWrapper(account).lp() returns (IncentivizedERC20 underlying) {
-            try underlying.wrapper() returns (address w) {
-                return w == account;
-            } catch {
-                return false;
-            }
-        } catch {
-            return false;
-        }
+        // Low-level calls: an EOA or a contract without lp() returns no 32-byte word.
+        (bool ok, bytes memory ret) = account.staticcall(abi.encodeWithSignature("lp()"));
+        if (!ok || ret.length != 32) return false;
+        address underlying = address(uint160(abi.decode(ret, (uint256))));
+        (ok, ret) = underlying.staticcall(abi.encodeWithSignature("wrapper()"));
+        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(uint160(account));
     }
 }
 

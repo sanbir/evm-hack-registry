@@ -2,16 +2,15 @@
 pragma solidity ^0.8.27;
 
 import "forge-std/Test.sol";
-// Patched copy of the Playground synthetic: idle fees that cannot compound are
-// reserved for shares already outstanding, so a later JIT mint cannot claim them.
+// Patched copy of the Playground synthetic: mint() prices new shares against
+// totalNominalLiq plus the value of the token balances that did not compound.
 import {
     Exploit,
     Burve,
     MockERC20,
     MockV3Pool,
     TickRange,
-    TickMath,
-    LiquidityAmounts
+    TickMath
 } from "../patch/src/test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol";
 
 // Patch verification for finding 56954 (JIT capture of unclaimed Burve fees).
@@ -29,110 +28,66 @@ contract Finding56954PatchTest is Test {
     int24 internal constant HI = 60;
     int24 internal constant SPACING = 60;
 
-    /// Same attack, patched Burve: the JIT shares are excluded from the delayed
-    /// compound, so run() cannot show a fee skim and the sink stays empty.
+    /// Same attack, patched Burve. run() completes, but the JIT shares were priced
+    /// against the idle 100 token1, so the attacker ends with less than it put in and
+    /// the honest LP gets at least her no-attacker payout.
     function test_patched_exploitBlocked() public {
-        Exploit e = new Exploit();
-        MockERC20 t1 = e.t1();
-        Burve burve = e.burve();
+        uint256 aliceControl = _aliceOutWithoutAttacker();
 
-        vm.expectRevert(bytes("no fee capture"));
+        Exploit e = new Exploit();
+        MockERC20 t0 = e.t0();
+        MockERC20 t1 = e.t1();
+        uint256 before = t0.balanceOf(address(e)) + t1.balanceOf(address(e)) + t1.balanceOf(SINK);
+
         e.run();
 
-        assertEq(t1.balanceOf(SINK), 0, "stolen-fee sink credited");
-        assertEq(e.skimmed(), 0, "skim recorded");
+        uint256 sinkT1 = t1.balanceOf(SINK);
+        uint256 afterRun = t0.balanceOf(address(e)) + t1.balanceOf(address(e)) + sinkT1;
+        emit log_named_uint("patched run() sink token1 (own funds)", sinkT1);
+        emit log_named_uint("patched attacker+sink t0+t1 before   ", before);
+        emit log_named_uint("patched attacker+sink t0+t1 after    ", afterRun);
+        emit log_named_uint("patched attacker net loss (t0+t1)    ", before - afterRun);
+        assertLe(afterRun, before, "attacker gained tokens");
 
-        // Replay the same mint / price move / burn without the PoC's skim asserts.
-        uint256 t1Before = t1.balanceOf(address(e));
-        vm.prank(address(e));
-        uint256 shares = burve.mint(address(e), 40_000e18, LO_LIMIT, HI_LIMIT);
-        assertGt(burve.excludedSharesOf(address(e)), 0, "JIT shares must be excluded");
-        assertApproxEqAbs(t1.balanceOf(address(burve)), 100e18, 2, "stuck fees still idle after JIT mint");
+        uint256 aliceOut = _aliceBurn(e);
+        emit log_named_uint("patched alice token1 out             ", aliceOut);
+        emit log_named_uint("no-attacker alice token1 out         ", aliceControl);
+        assertGe(aliceOut, aliceControl, "honest LP diluted by the JIT shares");
+    }
 
-        uint128 tNL0 = burve.totalNominalLiq();
-        uint256 tS0 = burve.totalShares();
-        uint128 fairLiq = uint128((shares * tNL0) / tS0);
-        (, uint256 fairToken1) = LiquidityAmounts.getAmountsForLiquidity(
-            TickMath.getSqrtRatioAtTick(180),
-            TickMath.getSqrtRatioAtTick(LO),
-            TickMath.getSqrtRatioAtTick(HI),
-            fairLiq,
-            false
-        );
-
-        e.pool().setPrice(TickMath.getSqrtRatioAtTick(180));
-        vm.prank(address(e));
-        burve.burn(shares, LO_LIMIT, HI_LIMIT);
-
-        uint256 withdrawn = t1.balanceOf(address(e)) - t1Before;
-        emit log_named_uint("patched attacker token1 withdrawn", withdrawn);
-        emit log_named_uint("patched attacker fair token1     ", fairToken1);
-        emit log_named_int("patched attacker minus fair      ", int256(withdrawn) - int256(fairToken1));
-
-        // After the fix the attacker withdraws about the fair principal, not principal + skim.
-        assertLe(withdrawn, fairToken1 + 1e15, "attacker still captured stuck fees");
-        assertEq(t1.balanceOf(SINK), 0, "sink credited after fair withdraw");
-        assertGt(burve.balanceOf(ALICE), 0, "honest LP shares remain");
-
-        uint256 aliceShares = burve.balanceOf(ALICE);
-        uint256 aliceBefore = t1.balanceOf(ALICE);
-        vm.prank(ALICE);
-        burve.burn(aliceShares, LO_LIMIT, HI_LIMIT);
-        uint256 aliceOut = t1.balanceOf(ALICE) - aliceBefore;
-        emit log_named_uint("patched alice token1 out         ", aliceOut);
-        // Original attack left alice with 670.89 token1; without the attacker she got 698.98.
-        assertGt(aliceOut, 690e18, "honest LP still diluted by the JIT shares");
+    /// Variant: JIT mint while out of range, move the price, make a second mint
+    /// (its compound books the stuck fees), then burn everything.
+    function test_patched_secondMintVariantGainsNothing() public {
+        uint256 aliceControl = _aliceOutWithoutAttacker();
+        _secondMintVariant(40_000e18, aliceControl);
+        _secondMintVariant(1_000_000e18, aliceControl);
     }
 
     /// Honest in-range mint and burn still work, and fees compounded while those
     /// shares are outstanding still raise the redeemable value.
     function test_patched_mintBurnAndCompoundStillWork() public {
-        MockERC20 t0 = new MockERC20("Token0", "T0");
-        MockERC20 t1 = new MockERC20("Token1", "T1");
-        uint160 spMid = TickMath.getSqrtRatioAtTick(0);
-        MockV3Pool pool = new MockV3Pool(address(t0), address(t1), SPACING, spMid);
-        t0.mint(address(pool), 1_000_000e18);
-        t1.mint(address(pool), 1_000_000e18);
-
-        TickRange[] memory ranges = new TickRange[](1);
-        ranges[0] = TickRange({lower: LO, upper: HI});
-        uint128[] memory weights = new uint128[](1);
-        weights[0] = 1;
-        Burve burve = new Burve(address(pool), address(0), address(0xDEAD), ranges, weights);
-
-        t0.mint(address(this), 10_000_000e18);
-        t1.mint(address(this), 10_000_000e18);
-        t0.approve(address(burve), type(uint256).max);
-        t1.approve(address(burve), type(uint256).max);
-
-        burve.mint(address(burve), 1_000e18, LO_LIMIT, HI_LIMIT);
-        uint256 shares = burve.mint(address(this), 50_000e18, LO_LIMIT, HI_LIMIT);
-        assertEq(burve.excludedSharesOf(address(this)), 0, "in-range mint should not exclude");
-        assertEq(burve.balanceOf(address(this)), shares, "shares minted");
+        (MockERC20 t0, MockERC20 t1, MockV3Pool pool, Burve burve) = _freshInRange();
+        uint256 shares = burve.mint(address(this), 10_000e18, LO_LIMIT, HI_LIMIT);
+        assertEq(burve.balanceOf(address(this)), shares + 50_000e18, "shares minted");
 
         uint256 t0Before = t0.balanceOf(address(this));
         uint256 t1Before = t1.balanceOf(address(this));
-
         pool.accrueFees(address(burve), LO, HI, 10e18, 10e18);
         t0.mint(address(pool), 10e18);
         t1.mint(address(pool), 10e18);
 
         burve.burn(shares, LO_LIMIT, HI_LIMIT);
-
         uint256 t0Out = t0.balanceOf(address(this)) - t0Before;
         uint256 t1Out = t1.balanceOf(address(this)) - t1Before;
         emit log_named_uint("honest token0 out", t0Out);
         emit log_named_uint("honest token1 out", t1Out);
-        assertGt(t0Out, 0, "honest burn returned token0");
-        assertGt(t1Out, 0, "honest burn returned token1");
-        assertEq(burve.balanceOf(address(this)), 0, "shares burned");
-        // In-range fees compound into the position, so the burner receives more than a
-        // no-fee principal of the same 50k nominal mint would pay on one side alone.
-        assertGt(t0Out + t1Out, 10e18, "compounded fees not paid out");
+        // Original Burve pays 31592893821402891329 of each token on this path.
+        assertEq(t0Out, 31592893821402891329, "token0 payout changed");
+        assertEq(t1Out, 31592893821402891329, "token1 payout changed");
     }
 
     /// After an in-range compound leaves rounding dust, a second LP still earns
-    /// the next fee batch.
+    /// the next fee batch (the dust is priced in at a few wei of liquidity).
     function test_patched_secondLpReceivesLaterFees() public {
         (MockERC20 t0, MockERC20 t1, MockV3Pool pool, Burve burve) = _freshInRange();
 
@@ -143,8 +98,6 @@ contract Finding56954PatchTest is Test {
         uint256 shares = burve.mint(address(this), 10_000e18, LO_LIMIT, HI_LIMIT);
         emit log_named_uint("second LP leftover0", t0.balanceOf(address(burve)));
         emit log_named_uint("second LP leftover1", t1.balanceOf(address(burve)));
-        assertEq(burve.excludedSharesOf(address(this)), 0, "post-compound dust excluded the second LP");
-        assertFalse(burve.feeExclusionOpen(), "exclusion opened on compound remainder");
 
         pool.accrueFees(address(burve), LO, HI, 10e18, 10e18);
         t0.mint(address(pool), 10e18);
@@ -157,34 +110,51 @@ contract Finding56954PatchTest is Test {
         uint256 t1Out = t1.balanceOf(address(this)) - t1Before;
         emit log_named_uint("second LP token0 out", t0Out);
         emit log_named_uint("second LP token1 out", t1Out);
-        // Original Burve pays 31507828818319850895 of each token on this path.
-        // The previous patch paid 29953549559107809376 and withheld the later batch.
-        assertEq(t0Out, 31507828818319850895, "second LP missed later token0 fees");
-        assertEq(t1Out, 31507828818319850895, "second LP missed later token1 fees");
+        // Original Burve pays 31507828818319850895 of each token on this path; the
+        // 86 wei of leftover per token now cost the new LP a few wei.
+        assertApproxEqAbs(t0Out, 31507828818319850895, 1e6, "second LP missed later token0 fees");
+        assertApproxEqAbs(t1Out, 31507828818319850895, 1e6, "second LP missed later token1 fees");
     }
 
-    function test_patched_oneSidedDustDoesNotExcludeLaterFees() public {
-        (MockERC20 t0, MockERC20 t1, MockV3Pool pool, Burve burve) = _freshInRange();
+    function _secondMintVariant(uint128 jit, uint256 aliceControl) internal {
+        Exploit e = new Exploit();
+        MockERC20 t0 = e.t0();
+        MockERC20 t1 = e.t1();
+        Burve burve = e.burve();
+        uint256 before = t0.balanceOf(address(e)) + t1.balanceOf(address(e));
 
-        t1.mint(address(burve), 2);
-        uint256 shares = burve.mint(address(this), 10_000e18, LO_LIMIT, HI_LIMIT);
-        assertEq(burve.excludedSharesOf(address(this)), 0, "2 wei donation excluded the mint");
-        assertFalse(burve.feeExclusionOpen(), "exclusion opened on 2 wei dust");
+        vm.startPrank(address(e));
+        burve.mint(address(e), jit, LO_LIMIT, HI_LIMIT);
+        e.pool().setPrice(TickMath.getSqrtRatioAtTick(180));
+        burve.mint(address(e), 1_000_000e18, LO_LIMIT, HI_LIMIT);
+        burve.burn(burve.balanceOf(address(e)), LO_LIMIT, HI_LIMIT);
+        vm.stopPrank();
 
-        pool.accrueFees(address(burve), LO, HI, 10e18, 10e18);
-        t0.mint(address(pool), 10e18);
-        t1.mint(address(pool), 10e18);
+        uint256 afterBurn = t0.balanceOf(address(e)) + t1.balanceOf(address(e));
+        emit log_named_uint("variant JIT nominal liquidity        ", jit);
+        emit log_named_uint("variant attacker net loss (t0+t1)    ", before - afterBurn);
+        assertLe(afterBurn, before, "variant: attacker gained tokens");
 
-        uint256 t0Before = t0.balanceOf(address(this));
-        uint256 t1Before = t1.balanceOf(address(this));
-        burve.burn(shares, LO_LIMIT, HI_LIMIT);
-        uint256 t0Out = t0.balanceOf(address(this)) - t0Before;
-        uint256 t1Out = t1.balanceOf(address(this)) - t1Before;
-        emit log_named_uint("dust-path token0 out", t0Out);
-        emit log_named_uint("dust-path token1 out", t1Out);
-        // Original Burve pays 31592893821402891329 of each token after a 2 wei token1 transfer.
-        assertEq(t0Out, 31592893821402891329, "2 wei donation changed token0 payout");
-        assertEq(t1Out, 31592893821402891329, "2 wei donation changed token1 payout");
+        uint256 aliceOut = _aliceBurn(e);
+        emit log_named_uint("variant alice token1 out             ", aliceOut);
+        assertGe(aliceOut, aliceControl, "variant: honest LP diluted");
+    }
+
+    /// Alice's token1 out when nobody mints while the fees are stuck (same price path).
+    function _aliceOutWithoutAttacker() internal returns (uint256) {
+        Exploit e = new Exploit();
+        e.pool().setPrice(TickMath.getSqrtRatioAtTick(180));
+        return _aliceBurn(e);
+    }
+
+    function _aliceBurn(Exploit e) internal returns (uint256 out) {
+        MockERC20 t1 = e.t1();
+        Burve burve = e.burve();
+        uint256 aliceShares = burve.balanceOf(ALICE);
+        uint256 aliceBefore = t1.balanceOf(ALICE);
+        vm.prank(ALICE);
+        burve.burn(aliceShares, LO_LIMIT, HI_LIMIT);
+        out = t1.balanceOf(ALICE) - aliceBefore;
     }
 
     function _freshInRange()
@@ -210,7 +180,5 @@ contract Finding56954PatchTest is Test {
 
         burve.mint(address(burve), 1_000e18, LO_LIMIT, HI_LIMIT);
         burve.mint(address(this), 50_000e18, LO_LIMIT, HI_LIMIT);
-        // The 50k mint is the standing LP; later calls mint the second LP from this same tester.
-        // Burn only the second LP's shares in the tests above.
     }
 }

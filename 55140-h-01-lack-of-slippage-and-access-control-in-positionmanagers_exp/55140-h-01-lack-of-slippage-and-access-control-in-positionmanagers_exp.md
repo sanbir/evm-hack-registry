@@ -70,27 +70,53 @@ Restrict `collectFees` to an admin, or pass a caller-supplied `amountOutMin` int
 
 ## Fix
 
-**Set the VOLT swap floor to the fee tokens put in.** `_swapToVolt` sets `amountOutMin` to `amountIn` instead of 0. That is the only change: the storage layout and the `collectFees()` signature stay as they are.
+**Remove the public zero-minimum collectFees and require the owner and an explicit minimum.** The zero-argument public `collectFees()` is replaced by `collectFees(uint256 amountOutMin)`, which only the owner (the deployer) may call, and `_swapToVolt` passes that floor, in VOLT, to the router instead of a constant 0. `collectFixed` gets the same owner check. `owner` is appended after the last state variable; the line numbers of `collectFees`, the `router.swap` call and `run()` stay as they were.
 
 ```diff
-     function _swapToVolt(address tokenIn, uint256 amountIn) internal {
+     Router public router;
++    address public owner; // FIX: the deployer; the only account that may collect
+ 
+     constructor(FeeToken _fee, Volt _volt, Router _router) {
+         fee = _fee;
+         volt = _volt;
+         router = _router;
++        owner = msg.sender;
+     }
+ 
+-    function collectFees() external {
++    function collectFees(uint256 amountOutMin) external {
++        require(msg.sender == owner, "owner"); // FIX: no permissionless trigger
+         uint256 amount = fee.balanceOf(address(this));
+-        _swapToVolt(address(fee), amount);
++        _swapToVolt(address(fee), amount, amountOutMin);
+     }
+ 
+     function collectFixed(uint256 minOut) external {
++        require(msg.sender == owner, "owner"); // FIX: same gate
+         uint256 amount = fee.balanceOf(address(this));
+         fee.approve(address(router), amount);
+         router.swap(address(fee), amount, minOut, msg.sender, volt);
+     }
+ 
+-    function _swapToVolt(address tokenIn, uint256 amountIn) internal {
++    function _swapToVolt(address tokenIn, uint256 amountIn, uint256 amountOutMin) internal {
          if (amountIn == 0) return;
          require(tokenIn != address(0), "Invalid token");
          require(tokenIn != address(volt), "Invalid token");
 -        // There is no slippage control
 -        // @> VULN: amountOutMin is hardcoded to 0, and collectFees is callable by anyone.
 -        uint256 amountOutMin = 0;
-+        // The floor is the fee-token amount put in.
-+        // FIX: amountOutMin equals amountIn, so a 1-wei fill is rejected.
-+        uint256 amountOutMin = amountIn;
++        // FIX: the floor is the caller's amountOutMin in VOLT, not a constant 0.
          fee.approve(address(router), amountIn);
          router.swap(tokenIn, amountIn, amountOutMin, msg.sender, volt);
      }
 ```
 
-**Why it stops the exploit.** `run()` still mints 4 ether of the fee token and calls `collectFees()`. The swap is sent with `amountOutMin` of 4 ether. This router fills only when `amountOutMin` is 1 wei or less, so `require(amountOutMin <= 1, "min")` reverts and the transfer does not run. Profit is 0. With the 4 ether already in the manager, `collectFees` reverts and the manager still holds 4 ether, the caller holds 0, and the manager's VOLT balance stays 0.
+The patched copy of the Exploit changes only its call: `ICollectFees(address(manager)).collectFees()`, through a one-function interface at the end of the file, so it sends the same selector with no arguments.
 
-**Provenance.** Shieldify H-01 ([Surge security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md)) recommends access control on `collectFees`, or a caller-supplied minimum in `_swapToVolt`. The report marks the finding Fixed. The repository link and the fixes-review commit are both N/A, and no patched `PositionManager` was found. The slippage branch is the one that holds in this model: the caller deploys the manager, so an owner set in the constructor would be that caller. The floor is `amountIn`, the same minimum the control passes to `collectFixed(4 ether)`.
+**Why it stops the exploit.** `run()` still mints 4 ether of the fee token to the manager and sends `collectFees()`. The patched manager has no function for that selector and no fallback, so the call reverts with empty data before any swap, and `run()` reverts with it. The mint rolls back: the manager and the caller both end at 0 fee tokens and the manager holds no VOLT. With 4 ether already in the manager, the old selector still reverts, and a non-owner calling `collectFees(0)` or `collectFixed(0)` is refused with `owner`; the 4 ether stay in the manager.
+
+**Provenance.** Shieldify H-01 ([Surge security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md)) recommends access control on `collectFees()`, or removing it and having `_swapToVolt()` enforce a caller-specified minimum amount out. The report marks the finding Fixed, but its repository link and fixes-review commit are N/A, and no patched `PositionManager` was found. The patch combines both branches: a caller-specified minimum alone would not help, because an untrusted caller would pass 0, and an owner check alone would keep the constant 0 floor for the owner's own swaps. The owner is `msg.sender` in the constructor, which is our choice. Limit of this model: the cheatcode-free PoC deploys the manager from the `Exploit`, so the `Exploit` is the owner here. The recorded run is stopped because the permissionless zero-argument entry point is gone; the owner check is what refuses any other caller, as the forge test shows. `collectFixed` is a PoC helper with the same open trigger, so it gets the same check.
 
 **Verified with Foundry.** The patched copy is
 [patch/src/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol](patch/src/test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers.sol);
@@ -105,10 +131,10 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_open_collect_with_zero_min_takes_4` (control, original code) | PASS: caller holds 4 ether, manager holds 0 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `min`; with 4 ether already in the manager, `collectFees` reverts and the manager still holds 4 ether, the caller holds 0, VOLT stays 0 |
-| `test_patched_floorMetSwapStillCollects` (functionality) | PASS: an empty `collectFees` is a no-op; 1 wei meets the router's fill (caller receives 1 wei, manager receives 1 wei of VOLT); 2 wei stay in the manager |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; manager 0, caller 0, VOLT 0. With 4 ether pre-funded, `collectFees()` reverts, a non-owner's `collectFees(0)` and `collectFixed(0)` revert with `owner`, and the manager still holds 4 ether |
+| `test_patched_ownerCollectsWithMinOut` (functionality) | PASS: through a fairly priced router (1 fee token = 2.5 VOLT) the owner collects 4 ether with a floor of 9.9 VOLT; the manager receives 10 VOLT and the router holds the 4 fee tokens. A floor of 10.1 VOLT reverts with `min` and the 4 stay. Against the PoC's 1-wei router, the same floor reverts and the 4 stay |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `router.swap` call that passes `amountOutMin` of 4 ether.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `collectFees()` call in `run()` that now reverts.
 
 ## Sources
 

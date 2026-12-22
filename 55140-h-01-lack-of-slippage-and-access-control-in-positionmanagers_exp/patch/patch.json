@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Set the VOLT swap floor to the fee tokens put in",
-  "summary": "`_swapToVolt` sets `amountOutMin` to `amountIn` instead of 0. The router reverts with `min`, the mint inside `run()` rolls back, and the manager and the caller both end at 0.",
+  "title": "Remove the public zero-minimum collectFees and require the owner and an explicit minimum",
+  "summary": "The zero-argument public `collectFees()` is replaced by an owner-only `collectFees(amountOutMin)`, and `_swapToVolt` passes that VOLT floor to the router instead of a constant 0. `collectFixed` gets the same owner check. The Exploit's `collectFees()` call matches no function, so `run()` reverts and the mint rolls back.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Surge-Security-Review.md",
-    "note": "Shieldify H-01 recommends access control on collectFees, or removing it and passing a caller-supplied minimum into _swapToVolt. The report marks the finding Fixed, but the repository link and the fixes-review commit are both N/A, and no patched PositionManager was found. This synthetic manager is deployed by the caller, so a constructor owner would be the caller; no caller denylist was added. The patch takes the slippage branch and sets amountOutMin to amountIn, the same floor the PoC's collectFixed(4 ether) control already shows the router rejects. Layout and the collectFees() signature are unchanged."
+    "note": "Shieldify H-01 recommends access control on collectFees(), or removing it and having _swapToVolt() enforce a caller-specified minimum amount out. The report marks the finding Fixed, but its repository link and fixes-review commit are N/A, and no patched PositionManager was found. The patch combines both branches: the zero-argument public collectFees() is removed, collection goes through an owner-only collectFees(amountOutMin), and _swapToVolt passes that minimum (in VOLT) to the router. A caller-specified minimum alone would not help, because an untrusted caller would pass 0. The owner is msg.sender in the constructor. In this cheatcode-free model the Exploit deploys the manager and so is its owner; the recorded run is stopped because the permissionless zero-argument entry point no longer exists, and the forge test shows a non-owner is refused by both owner-only functions. collectFixed (a PoC helper with the same open trigger) gets the same owner check. The patched Exploit reaches the old selector through a one-function interface (ICollectFees), with the same calldata. owner is appended after router; line numbers of collectFees, the router.swap call and run() are unchanged."
   },
   "targets": [
     {
@@ -18,51 +18,33 @@
   "test": "test/55140-h-01-lack-of-slippage-and-access-control-in-positionmanagers_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "min",
-    "label": "Reverts with min: the mint rolls back, and the manager and the caller both end at 0"
+    "revertReason": "",
+    "label": "Reverts on the collectFees() call: no swap runs, the mint rolls back, and the caller ends with 0 fee tokens"
   },
   "fix": {
-    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-    "line": 89,
-    "title": "Fix: the swap is sent with a minimum of 4 ether",
-    "text": "router.swap is called with amountOutMin equal to amountIn, 4 ether, instead of 0. The router's 1-wei fill cannot meet that floor. The assignment on the line above is folded into this call by via-IR, so this is the line that passes the floor."
+    "contract": "exploit",
+    "line": 112,
+    "title": "Fix: the public zero-argument collectFees() no longer exists",
+    "text": "The Exploit sends the same `collectFees()` call as before. The patched manager only has the owner-only `collectFees(uint256 amountOutMin)`, so no function matches the selector and there is no fallback. The call reverts with empty data and `run()` reverts with it, before any swap."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 111,
       "title": "The manager is given 4 fee tokens",
-      "text": "run() mints 4 ether of the fee token to the manager, the same balance collectFees is about to swap."
+      "text": "run() mints 4 ether of the fee token to the manager, the balance the vulnerable collectFees swapped away."
     },
     {
       "contract": "exploit",
       "line": 112,
-      "title": "The caller invokes collectFees",
-      "text": "collectFees() is still public. The call is the same one as before."
+      "title": "The caller sends collectFees()",
+      "text": "Same selector and no arguments, as in the vulnerable run. Nothing sets a minimum and nothing checks who is calling."
     },
     {
-      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 71,
-      "title": "collectFees reads the full fee balance",
-      "text": "The amount passed into the swap is the manager's entire balance, 4 ether."
-    },
-    {
-      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 88,
-      "title": "The fee tokens are approved to the router",
-      "text": "The manager approves the full 4 ether. Nothing has moved yet."
-    },
-    {
-      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 89,
-      "title": "Fix: the swap is sent with a minimum of 4 ether",
-      "text": "amountOutMin is amountIn. router.swap is asked for 4 ether of VOLT, not 0. via-IR folds the assignment into this call."
-    },
-    {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 53,
-      "title": "The router rejects the minimum",
-      "text": "require(amountOutMin <= 1) fails. The call reverts with min, the mint rolls back, and the manager and the caller both end at 0."
+      "contract": "exploit",
+      "line": 112,
+      "title": "Fix: the call reverts",
+      "text": "The patched manager has no zero-argument collectFees(). Collecting now needs the owner and an explicit amountOutMin. The call reverts with empty data, the mint rolls back, and the caller holds 0."
     }
   ]
 }

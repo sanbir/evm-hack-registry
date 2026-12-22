@@ -45,6 +45,43 @@ contract Finding66505PatchTest is Test {
         assertEq(pool.reserve1(), 2000 ether, "reserve1");
     }
 
+    /// At the PoC's 1% setting the floor (742.5) is above even the honest, unsandwiched
+    /// output for the whole 1000 index clip (500), because the oracle valuation ignores
+    /// price impact. The PoC's LiquidationSwap has no setter for slippageProtectionBps,
+    /// so set it to 40% with vm.store (slot 2 per forge inspect). Then the floor is
+    /// 750 * 60% = 450, which separates the two cases at the PoC's clip size:
+    /// (a) an honest liquidation with no front-run sells the 1000 index for 500 crvUSD;
+    /// (b) the sandwiched one gets 250 and still reverts, leaving every balance unchanged.
+    function test_patched_floorPassesHonestClipButRejectsSandwich() public {
+        // (a) honest liquidation of the full 1000 index clip, no front-run
+        Exploit honest = new Exploit();
+        LiquidationSwap hLiq = honest.liq();
+        vm.store(address(hLiq), bytes32(uint256(2)), bytes32(uint256(4000)));
+        assertEq(hLiq.slippageProtectionBps(), 4000, "bps set to 40%");
+        assertEq(honest.pool().get_dy(1, 0, 1000 ether), 500 ether, "honest quote 500");
+
+        hLiq.liquidate();
+
+        assertEq(hLiq.crvOut(), 500 ether, "honest sale clears at 500 crvUSD");
+        assertEq(honest.crv().balanceOf(address(hLiq)), 500 ether, "crvUSD received");
+        assertEq(honest.index().balanceOf(address(hLiq)), 0, "index sold");
+
+        // (b) same bps, same attack: the sandwiched output of 250 is below the 450 floor
+        Exploit e = new Exploit();
+        LiquidationSwap liq = e.liq();
+        vm.store(address(liq), bytes32(uint256(2)), bytes32(uint256(4000)));
+
+        vm.expectRevert(bytes("slippage"));
+        e.run();
+
+        assertEq(e.index().balanceOf(address(liq)), 1000 ether, "seized index unsold");
+        assertEq(e.crv().balanceOf(address(liq)), 0, "no crvUSD at the sandwiched price");
+        assertEq(e.index().balanceOf(address(e)), 1000 ether, "attacker index unchanged");
+        assertEq(e.crv().balanceOf(address(e)), 0, "attacker crvUSD unchanged");
+        assertEq(e.pool().reserve0(), 1500 ether, "reserve0");
+        assertEq(e.pool().reserve1(), 2000 ether, "reserve1");
+    }
+
     /// An honest liquidation of a clip that is small against the pool still sells:
     /// 10 index return 7.4626... crvUSD, above the 99% floor of 7.425.
     function test_patched_honestLiquidationStillSells() public {

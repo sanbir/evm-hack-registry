@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Skip deposit and interest bookkeeping in DEToken._update for mint and burn",
-  "summary": "`_update` now adjusts `_userDeposits` and mints interest only for transfers, where both `from` and `to` are non-zero. A mint no longer adds the new tokens to the deposit and then charges a period of interest on them; the pool's `setUserDeposit` keeps the deposit, so the deposit of 1,000 mints exactly the 1,100 the pool computed.",
+  "summary": "`_update` now adjusts `_userDeposits` and mints interest only for transfers, where both `from` and `to` are non-zero, and `StabilityPool.deposit` sets the user's deToken index with `setUserIndex`, as the real pool does. A mint no longer adds the new tokens to the deposit and then charges a period of interest on them, so the deposit of 1,000 mints exactly the 1,100 the pool computed, and a later deposit at the same index credits no interest again.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-06-26.md",
-    "note": "Pashov Audit Group C-01 recommends skipping the mint and burn cases inside _update. The finding is marked Resolved, but the fix commit is in a private repository (RegnumAurumAcquisitionCorp/contracts) and the later public Pashov reports on Regnum Aurum do not show the patched DEToken._update, so the patch follows the recommendation: both branch conditions gain a non-zero check on the other side of the transfer."
+    "note": "Pashov Audit Group C-01 recommends skipping the mint and burn cases inside _update. The finding is marked Resolved, but the fix commit is in a private repository, and the 2025-06-26 report is no longer in the master tree of pashov/audits (checked at commit 481e046: only the 2025-08-12 and later Regnum Aurum reviews remain, and none of them shows DEToken._update). The finding text, including the real StabilityPool._deposit, survives in the AuditVault copy of the finding. The patch follows the recommendation: both branch conditions gain a non-zero check on the other side of the transfer. The synthetic StabilityPool.deposit omitted the real _deposit's deToken.setUserIndex(msg.sender, latestUserIndex) call, because the vulnerable mint branch moved the index; once that branch is skipped, the patch restores the call (and adds the setUserIndex setter to DEToken) so later deposits do not re-credit the old index gap."
   },
   "targets": [
     {
@@ -23,50 +23,50 @@
   },
   "fix": {
     "contract": "0xb3a0afba8cda8989112cc62fae1b713402b7a18b",
-    "line": 122,
+    "line": 127,
     "title": "Fix: a mint skips the deposit and interest bookkeeping",
-    "text": "`from` is address(0) for a mint, so this branch no longer runs. The 1,100 is not added to `_userDeposits` and no interest is computed on it; `_update` only credits the 1,100 tokens. The pool's `setUserDeposit` then books the 2,100 it calculated, and the token balance is also 2,100."
+    "text": "`from` is address(0) for a mint, so this branch no longer runs. The 1,100 is not added to `_userDeposits` and no interest is computed on it; `_update` only credits the 1,100 tokens. The pool's `setUserDeposit` then books the 2,100 it calculated, `setUserIndex` moves the user's index to 1.1e27, and the token balance is also 2,100."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 318,
+      "line": 324,
       "title": "Same setup: the rToken index is already at the pool index",
       "text": "latestUserIndex is 1.1e27 while the deToken index is still 1e27, so the old 1,000 balance has one period of interest (100) due."
     },
     {
       "contract": "exploit",
-      "line": 322,
+      "line": 328,
       "title": "The user is seeded with a 1,000 deposit",
       "text": "Raw balance, _userDeposits and _scaledTotalSupply are all 1,000, as in the vulnerable run."
     },
     {
       "contract": "0x129aa8f98755ec6724392b8b6b87a1931d6ae5c6",
-      "line": 247,
+      "line": 252,
       "title": "The pool mints 1,100: the new 1,000 plus the fair 100 interest",
       "text": "Unchanged. The pool has already computed the interest on the old balance and will book 2,100 with setUserDeposit."
     },
     {
       "contract": "0xb3a0afba8cda8989112cc62fae1b713402b7a18b",
-      "line": 122,
+      "line": 127,
       "title": "Fix: the mint skips the deposit and interest branch",
       "text": "from is address(0), so _userDeposits is not raised to 2,100 and no interest is charged on the tokens being minted. interestMinted stays 0."
     },
     {
       "contract": "0xb3a0afba8cda8989112cc62fae1b713402b7a18b",
-      "line": 143,
+      "line": 148,
       "title": "Only the 1,100 tokens are credited",
       "text": "The deToken balance goes from 1,000 to 2,100, the amount the pool intended."
     },
     {
       "contract": "0x129aa8f98755ec6724392b8b6b87a1931d6ae5c6",
-      "line": 248,
-      "title": "setUserDeposit books 2,100, matching the balance",
-      "text": "The previous deposit is still 1,000, so _scaledTotalSupply also rises by 1,100 to 2,100. Books and balance agree."
+      "line": 254,
+      "title": "setUserDeposit books 2,100 and setUserIndex moves the index",
+      "text": "The previous deposit is still 1,000, so _scaledTotalSupply rises by 1,100 to 2,100. Books and balance agree, and the deToken index is now 1.1e27, so the 100 of interest is not credited again."
     },
     {
       "contract": "exploit",
-      "line": 330,
+      "line": 336,
       "title": "The Exploit's check for 210 extra interest fails",
       "text": "interestMinted is 0, not 210, so run() reverts with \"interest\". The whole run, including the fair 2,100 redemption, is rolled back."
     }

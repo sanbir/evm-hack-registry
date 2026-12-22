@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/*  Surge PositionManager — collectFees is public and _swapToVolt sets
-    amountOutMin equal to amountIn (Shieldify, December 2024, H-01). SYNTHETIC, cheatcode-free.
-    A 1-wei fill is rejected.
-
-    Anyone calls collectFees. amountOutMin equals amountIn, so the router
-    rejects a 1-wei fill. run() reverts with min, the mint rolls back, and
-    the manager and the caller both end at 0. */
+/*  Surge PositionManager (Shieldify, December 2024, H-01). SYNTHETIC, cheatcode-free.
+    PATCHED: the public, zero-argument collectFees() is removed. Collecting needs
+    the owner and an explicit amountOutMin, which _swapToVolt passes to the router.
+    The Exploit still sends collectFees() through ICollectFees (end of file),
+    the same selector with no arguments. */
 
 contract FeeToken {
     mapping(address => uint256) public balanceOf;
@@ -60,31 +58,33 @@ contract PositionManager {
     FeeToken public fee;
     Volt public volt;
     Router public router;
+    address public owner; // FIX: the deployer; the only account that may collect
 
     constructor(FeeToken _fee, Volt _volt, Router _router) {
         fee = _fee;
         volt = _volt;
         router = _router;
+        owner = msg.sender;
     }
 
-    function collectFees() external {
+    function collectFees(uint256 amountOutMin) external {
+        require(msg.sender == owner, "owner"); // FIX: no permissionless trigger
         uint256 amount = fee.balanceOf(address(this));
-        _swapToVolt(address(fee), amount);
+        _swapToVolt(address(fee), amount, amountOutMin);
     }
 
     function collectFixed(uint256 minOut) external {
+        require(msg.sender == owner, "owner"); // FIX: same gate
         uint256 amount = fee.balanceOf(address(this));
         fee.approve(address(router), amount);
         router.swap(address(fee), amount, minOut, msg.sender, volt);
     }
 
-    function _swapToVolt(address tokenIn, uint256 amountIn) internal {
+    function _swapToVolt(address tokenIn, uint256 amountIn, uint256 amountOutMin) internal {
         if (amountIn == 0) return;
         require(tokenIn != address(0), "Invalid token");
         require(tokenIn != address(volt), "Invalid token");
-        // The floor is the fee-token amount put in.
-        // FIX: amountOutMin equals amountIn, so a 1-wei fill is rejected.
-        uint256 amountOutMin = amountIn;
+        // FIX: the floor is the caller's amountOutMin in VOLT, not a constant 0.
         fee.approve(address(router), amountIn);
         router.swap(tokenIn, amountIn, amountOutMin, msg.sender, volt);
     }
@@ -109,7 +109,7 @@ contract Exploit {
 
     function run() external {
         fee.mint(address(manager), AMOUNT);
-        manager.collectFees();
+        ICollectFees(address(manager)).collectFees();
         uint256 held = fee.balanceOf(address(this));
         require(fee.transfer(msg.sender, held), "sweep");
         stolen = fee.balanceOf(msg.sender);
@@ -118,4 +118,11 @@ contract Exploit {
         require(left == 0, "fees remain");
         require(volt.balanceOf(address(manager)) == 1, "manager received dust volt");
     }
+}
+
+// The pre-fix public entry point. The Exploit keeps sending the same calldata (same
+// selector, no arguments) as in the vulnerable run; the patched PositionManager no
+// longer exposes it.
+interface ICollectFees {
+    function collectFees() external;
 }

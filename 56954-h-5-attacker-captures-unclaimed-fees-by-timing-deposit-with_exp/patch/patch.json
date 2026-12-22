@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Reserve uncompounded fees for shares already outstanding",
-  "summary": "Shares minted while uncompoundable fees sit on Burve are marked excluded. Only the snapshotted idle amounts are reserved when they later compound, so a JIT depositor redeeming after range re-entry gets principal only and later fees still go to current shares.",
+  "title": "Price new shares against the fees that did not compound",
+  "summary": "`mint()` now prices new shares against `totalNominalLiq` plus the nominal-liquidity value of the token balances left on Burve after `compoundV3Ranges()`, valued at the current pool price. A JIT depositor pays for the stuck fees already owed to existing shares, so the later compound gives it nothing it did not pay for.",
   "provenance": {
     "type": "derived",
     "url": "https://github.com/sherlock-audit/2025-04-burve-judging/issues/288",
-    "note": "Sherlock H-5 / issue 288 was Sponsor Confirmed and Won't Fix. The finding's mitigation is operational: add a small weighted big range so some Burve range stays in-range. That does not close this PoC: with only one-sided token1 on the contract, collectAndCalcCompound still min-gates to ~0 even if a second range is in-range. Issue 318 suggested tracking uncompounded fees in a reserve. The patch appends that reserve accounting: newly minted shares are excluded from the delayed compound of fees that were already idle."
+    "note": "Sherlock H-5 / issue 288 was acknowledged as Won't Fix; no fix commit exists. The finding's mitigation is operational (add a small weighted wide range so some range stays in range); with only one-sided token1 on the contract, collectAndCalcCompound still min-gates to ~0, so that alone does not close this PoC. The patch removes the root cause in share pricing instead: idle balances are an asset of the current shares, so mint counts their value (amount0 * price + amount1, divided by the value of one compound unit from getCompoundAmountsPerUnitNominalLiqX64 at the same price). Valued at the mint-time price this is never less than the liquidity those balances can later compound into, so a mint cannot buy a share of them below cost. burn, compounding and storage are unchanged."
   },
   "targets": [
     {
@@ -17,66 +17,59 @@
   ],
   "test": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with_patch.sol",
   "outcome": {
-    "type": "revert",
-    "revertReason": "no fee capture",
-    "label": "Reverts with no fee capture: the JIT withdraw pays principal only and the sink receives 0 token1"
+    "type": "no-profit",
+    "maxProfitWei": "25321232968304208828",
+    "label": "Completes without a gain: the 25.32 T1 run() sends to the sink is the attacker's own deposit (its shares cost the idle-fee value), and it ends 0.46 token poorer"
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
     "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-    "line": 4135,
-    "title": "Fix: excluded shares redeem principal, not reserved fees",
-    "text": "burn prices the withdrawal off principalLiq = totalNominalLiq - reservedNominalLiq. The JIT shares are excluded, so they do not receive the delayed compound of the 100 token1 fees."
+    "line": 4028,
+    "title": "Fix: shares are priced against the idle fees too",
+    "text": "The 100 token1 left on Burve are worth about 16,971 nominal liquidity at the current price. Dividing by totalNominalLiq plus that value gives the 40,000 deposit 34,245.94 shares instead of 40,000."
   },
   "story": [
     {
       "contract": "exploit",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 5093,
+      "line": 5034,
       "title": "Same attack: JIT deposit while out of range",
-      "text": "run() still mints 40,000 nominal liquidity while the range is below the pool tick. The deposit-time compound is still gated, so the 100 token1 fees stay idle."
+      "text": "run() still mints 40,000 nominal liquidity while the range is below the pool tick. The deposit-time compound is still gated, so the 100 token1 fees stay idle on Burve."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 3999,
-      "title": "Idle fees open exclusion for the new shares",
-      "text": "After compoundV3Ranges returns, token1 still sits on Burve and cannot compound, so feeExclusionOpen is set and the shares minted next are marked excluded."
+      "line": 3990,
+      "title": "The idle fees are valued",
+      "text": "After compoundV3Ranges returns, idleBalancesNominalLiq values the token balances still on Burve at the current pool price, in units of compound liquidity."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
+      "line": 4028,
+      "title": "Fix: the deposit pays for the idle fees",
+      "text": "shares = mintNominalLiq * totalShares / (totalNominalLiq + idle value): 34,245.94 shares for 40,000 liquidity, so the stuck fees stay with the shares that earned them."
     },
     {
       "contract": "exploit",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 5105,
+      "line": 5046,
       "title": "Price is pushed back through the range",
-      "text": "The attacker still moves the pool price above the range so both tokens can be used to compound."
-    },
-    {
-      "contract": "exploit",
-      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 5109,
-      "title": "Attacker burns the JIT shares",
-      "text": "burn still compounds first, then redeems the shares minted a moment earlier."
+      "text": "The attacker still moves the pool price above the range so the stuck token1 can compound."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 4550,
-      "title": "Fix: delayed compound is reserved",
-      "text": "The withdraw-time compound adds the fee liquidity to totalNominalLiq and, because excluded shares exist, records the snapshotted idle amount in reservedNominalLiq."
-    },
-    {
-      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 4135,
-      "title": "Fix: excluded burn uses principal only",
-      "text": "principalLiq subtracts reservedNominalLiq, so the excluded JIT shares redeem their deposit rather than a slice of the 100 token1 fees."
+      "line": 4503,
+      "title": "The delayed compound fires",
+      "text": "The withdraw-time compound turns the 100 token1 into liquidity. The attacker already paid for its slice of it at mint."
     },
     {
       "contract": "exploit",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 5112,
-      "title": "The fee-capture check reverts",
-      "text": "run() requires token1 withdrawn > fair principal. That check fails with no fee capture, the transfer to the sink never happens, and profit stays 0."
+      "line": 5059,
+      "title": "The 'skim' is the attacker's own money",
+      "text": "run() measures fairness as shares * totalNominalLiq / totalShares, which leaves out what the shares paid for the idle fees. The 25.32 token1 it sends to the sink comes out of the 239.99 token0 it deposited; it withdrew 239.53 token1."
     }
   ]
 }
