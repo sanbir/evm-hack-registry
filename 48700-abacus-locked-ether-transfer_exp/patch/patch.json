@@ -19,7 +19,7 @@
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "Completes without effect: the 100 locked behind the position moves to 0xBEEF with it, so the exploit's ethLocked() reads 0, success stays false and the exploit gains 0"
+    "label": "transferFrom moves the position and the 100 locked behind it to 0xBEEF together, so the exploit's ethLocked() reads 0 and success stays false"
   },
   "fix": {
     "contract": "exploit",

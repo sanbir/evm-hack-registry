@@ -25,7 +25,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "excess profit already used",
-    "label": "Reverts with excess profit already used: the second withdrawal is refused and the whole attack rolls back, 0 withdrawn instead of 200"
+    "label": "Reverts with excess profit already used: the second withdrawal call is refused and the revert rolls back the first, so withdrawn stays 0 instead of 200"
   },
   "fix": {
     "contract": "0x933b2f8d81000f6c1ca0ab0eb1f61d19fd108802",

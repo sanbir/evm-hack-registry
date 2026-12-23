@@ -19,7 +19,7 @@
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "The 1 wei call succeeds: validatePrices keeps the fee, Exploit.success is false, and profit is 0"
+    "label": "The 1 wei call to validatePrices now succeeds: the function is payable, so the victim keeps the fee and Exploit.success stays false"
   },
   "fix": {
     "contract": "exploit",

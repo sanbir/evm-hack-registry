@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "expected take-profit to be wrongly skipped (bug)",
-    "label": "Reverts: the take-profit sell at 130 fills at 140, locking in the +40,000 profit, so the run's check that it was skipped fails"
+    "label": "Reverts with expected take-profit to be wrongly skipped (bug): the sell order at 130 now fills at 140, so the run's check that it was skipped fails"
   },
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",

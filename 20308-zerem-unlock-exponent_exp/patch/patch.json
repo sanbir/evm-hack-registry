@@ -25,7 +25,7 @@
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "Completes with no profit: unlock releases all 100, so locked() == 50 is false, success stays false, and the exploit gains 0"
+    "label": "unlock releases all 100 instead of half: locked() reads 0 rather than 50, so the half-locked check fails and success stays false"
   },
   "fix": {
     "contract": "0x4a8f0fc9fc0fd21b8d9d32c88c21ce28a2312a38",

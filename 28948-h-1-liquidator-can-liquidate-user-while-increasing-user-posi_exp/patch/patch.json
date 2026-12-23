@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "MarketInvalidProtectionError",
-    "label": "Reverts with MarketInvalidProtectionError: the 1,000,000 order does not decrease the settled position of 1, so the position stays 0"
+    "label": "Reverts with MarketInvalidProtectionError: the protected order for 1,000,000 does not lower the user's position of 1, so the increase is rejected"
   },
   "fix": {
     "contract": "exploit",

@@ -23,7 +23,7 @@
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "kill() no longer exists: the call lands in the fallback, no SELFDESTRUCT runs and the library keeps its code (the attack never had a profit: 0 ETH in both runs)"
+    "label": "kill() no longer exists: the call falls through to the fallback, no SELFDESTRUCT runs, the library keeps its code and wallets can still pay out"
   },
   "fix": {
     "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
