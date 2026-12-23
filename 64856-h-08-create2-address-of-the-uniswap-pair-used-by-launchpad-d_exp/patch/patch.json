@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Hash launchpadLp and feeDistributor into the pairFor salt, as the factory does",
-  "summary": "`Launchpad.pairFor` now builds the CREATE2 salt from `(token0, token1, launchpadLp, feeDistributor)`, the salt `GTELaunchpadV2PairFactory.createPair` uses for launchpad pairs. When `createPair` reverts with `PAIR_EXISTS`, the address `graduate` keeps is the live pair, not an empty address.",
+  "title": "Take the existing pair from the factory's registry, and match the factory's salt in pairFor",
+  "summary": "When `createPair` reverts with `PAIR_EXISTS`, `graduate` now reads the pair from `uniV2Factory.getPair`, so it uses the pair the factory registered whoever created it and whatever salt it got. `pairFor` also hashes `(token0, token1, launchpadLp, feeDistributor)`, the salt `createPair` uses for pairs the launchpad creates, so its prediction is the address the launchpad's own `createPair` deploys to.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
-    "note": "Code4rena 2025-08 GTE H-08 recommends refactoring Launchpad::pairFor to return the address the factory uses. The published report shows no sponsor fix commit, and GTE's contracts are not public beyond the audit repo, so the patch implements the recommendation directly: the factory's salt fields launchpadLp and launchpadFeeDistributor (stored in the reduced Launchpad as launchpadLp and feeDistributor) are added to the salt in place. One code line and one comment line change; layout and interface are unchanged. Limit: a pair pre-created by a caller other than the launchpad is salted with zero addresses by the factory, so it sits at another address; matching the salt does not cover that case (it needs a factory-side change)."
+    "note": "Code4rena 2025-08 GTE H-08 recommends refactoring Launchpad::pairFor to return the address the factory uses. The published report shows no sponsor fix commit, and GTE's contracts are not public beyond the audit repo, so the patch implements the recommendation in two lines. (1) The finding's precondition is a pair a user created through the factory before graduation; the factory (GTELaunchpadV2PairFactory@f43e1eed) salts such a pair with zero addresses, so no CREATE2 prediction from the launchpad's salt reaches it. graduate's catch branch therefore takes the pair from uniV2Factory.getPair, the factory's registry. (2) pairFor hashes launchpadLp and feeDistributor (the factory's launchpadLp and launchpadFeeDistributor) into the salt, so a prediction made before graduation is where the launchpad's own createPair deploys. In the full Launchpad, endRewards also passes pairFor to the distributor; it should read getPair the same way. endRewards is not part of this reduction. Line numbers, storage layout and interface are unchanged."
   },
   "targets": [
     {
@@ -25,7 +25,7 @@
     "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
     "line": 103,
     "title": "Fix: the salt includes launchpadLp and feeDistributor",
-    "text": "pairFor hashes (token0, token1, launchpadLp, feeDistributor) into the CREATE2 salt, the same four values the factory hashed when it created the pair. The predicted address is the deployed pair."
+    "text": "pairFor hashes (token0, token1, launchpadLp, feeDistributor) into the CREATE2 salt, the four values the factory hashed when the launchpad (here the Exploit) created the pair. The predicted address is the deployed pair. If the pair had been created by anyone else, graduate's catch branch (line 122) would take it from uniV2Factory.getPair."
   },
   "story": [
     {
@@ -56,7 +56,7 @@
       "contract": "exploit",
       "line": 166,
       "title": "The prediction is the real pair",
-      "text": "The run needs the prediction to differ from the real pair. It is the same address, so require reverts with addresses unexpectedly match and the run is rolled back. graduate never sees an empty pair address; the patch test graduates the same token through the existing pair."
+      "text": "The run needs the prediction to differ from the real pair. It is the same address, so require reverts with addresses unexpectedly match and the run is rolled back. graduate never sees an empty pair address; the patch test graduates the same token through the existing pair, and through a pair a user created."
     }
   ]
 }

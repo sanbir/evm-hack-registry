@@ -107,7 +107,7 @@ contract Launchpad {
                 )
             )
         );
-        // FIX: include launchpadLp + feeDistributor in the salt, matching the factory
+        // the prediction is the address of a pair the launchpad itself creates
     }
 
     function graduate(address token) external {
@@ -119,7 +119,7 @@ contract Launchpad {
         try uniV2Factory.createPair(token, quote) returns (address p) {
             pair = p;
         } catch {
-            // Do nothing, pair exists — pair stays as wrong pairFor prediction
+            pair = uniV2Factory.getPair(token, quote); // FIX: use the pair the factory registered
         }
 
         uint256 size;
