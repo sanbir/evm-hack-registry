@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/63737-level-zero-heartbeat.sol",
-      "patched": "patch/src/test/63737-level-zero-heartbeat.sol"
+      "patched": "patch/src/test/63737-level-zero-heartbeat.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x97ba23f6005e1c1601a708c45384e0809a119cee"
+        }
+      ]
     }
   ],
   "test": "test/63737-level-zero-heartbeat_patch.sol",
@@ -22,11 +28,10 @@
     "label": "Completes without effect: with a 1-hour heartbeat claim() succeeds, so success stays false and the reward is claimed (no ETH moves in this model, profit 0)"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 2,
-    "title": "Fix: the claim goes through with a 1-hour heartbeat",
-    "text": "This call runs the patched `Vulnerable.claim()`. The change is line 7 of this file (marked as changed above): `heartbeat` is declared as `1 hours` instead of 0, so `require(heartbeat != 0, \"zero heartbeat\")` passes, `claimed` is set to true and the call returns `ok = true`. On the original code the same require reverted. `Vulnerable` is created by the exploit's constructor and has no source view of its own, so the step stops on this call."
+    "contract": "0x97ba23f6005e1c1601a708c45384e0809a119cee",
+    "line": 7,
+    "title": "Fix: the heartbeat is a configured 1 hour, so the claim goes through",
+    "text": "`heartbeat` is now declared as `1 hours` instead of being left at 0 (the model of `getAssets()` passing a configured heartbeat instead of a literal 0). `require(heartbeat != 0, \"zero heartbeat\")` passes, `claimed` is set to true and `claim()` returns normally. On the original code the same require reverted."
   },
   "story": [
     {
@@ -42,11 +47,10 @@
       "text": "It encodes a `claim()` call, the model of `RewardsManager.reward()`, which values the vault through `StrategyLib.getAssets()` and the oracle's freshness check."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 2,
+      "contract": "0x97ba23f6005e1c1601a708c45384e0809a119cee",
+      "line": 7,
       "title": "Fix: the freshness check accepts the price",
-      "text": "This call enters the patched `Vulnerable.claim()` (line 7, marked as changed): with `heartbeat` = 3600 the `require(heartbeat != 0)` check passes and the claim is recorded. On the original code the heartbeat was 0 and the same call reverted with \"zero heartbeat\"."
+      "text": "`Vulnerable.claim()` runs with `heartbeat` = 3600, so `require(heartbeat != 0)` passes and the claim is recorded. On the original code the heartbeat was 0 and this require reverted with \"zero heartbeat\"."
     },
     {
       "contract": "exploit",

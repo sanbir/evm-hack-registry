@@ -12,7 +12,17 @@
     {
       "kind": "synthetic",
       "file": "test/63179-ammplify-malicious-pool.sol",
-      "patched": "patch/src/test/63179-ammplify-malicious-pool.sol"
+      "patched": "patch/src/test/63179-ammplify-malicious-pool.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x95e1682d8e9da2c7f0aadba8572136b7419e7b55"
+        },
+        {
+          "contractName": "UniV3FactoryModel",
+          "address": "0xb11806e174fef600bf43282f807d525a78384530"
+        }
+      ]
     }
   ],
   "test": "test/63179-ammplify-malicious-pool_patch.sol",
@@ -22,11 +32,11 @@
     "label": "Reverts with UnrecognizedPool: 0xBEEF is not a factory pool, the protocol keeps its 1000 tokens"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 3,
+    "contract": "0x95e1682d8e9da2c7f0aadba8572136b7419e7b55",
+    "line": 7,
+    "occurrence": 6,
     "title": "Fix: newMaker refuses a pool the factory did not deploy",
-    "text": "The fix itself is line 7 of this file, marked as changed: `Vulnerable.newMaker` now opens with `require(factory.isPool(candidate), \"UnrecognizedPool\")`. `Vulnerable` is created by the exploit's constructor and has no source view of its own in the Playground, so the stop is on the call into it here, `bug.newMaker(target)` on line 19. That call passed 0xBEEF as the pool; the factory never deployed 0xBEEF, so the check on line 7 reverted with `UnrecognizedPool`. No pool is recorded and the protocol's 1000 tokens are not handed over."
+    "text": "`newMaker` now opens with `require(factory.isPool(candidate), \"UnrecognizedPool\")`. The factory has just answered `false` for 0xBEEF, so this line reverts before `pool = candidate; protocolTokens = 0;` can run. No pool is recorded and the protocol keeps its 1000 tokens."
   },
   "story": [
     {
@@ -43,11 +53,32 @@
       "text": "`bug.newMaker(0xBEEF)` is sent exactly as in the vulnerable run. In the original code this is where the pool was recorded and the protocol's token accounting handed to it."
     },
     {
+      "contract": "0x95e1682d8e9da2c7f0aadba8572136b7419e7b55",
+      "line": 7,
+      "occurrence": 3,
+      "title": "newMaker asks the factory first",
+      "text": "Before touching any state, the patched `newMaker` calls `factory.isPool(candidate)` with 0xBEEF."
+    },
+    {
+      "contract": "0xb11806e174fef600bf43282f807d525a78384530",
+      "line": 26,
+      "occurrence": 3,
+      "title": "The factory never deployed 0xBEEF",
+      "text": "`isPool` only holds addresses the factory created through `createPool`. 0xBEEF is not one of them, so it returns `false`."
+    },
+    {
+      "contract": "0x95e1682d8e9da2c7f0aadba8572136b7419e7b55",
+      "line": 7,
+      "occurrence": 6,
+      "title": "Fix: the unrecognised pool is rejected",
+      "text": "The `require` on line 7 fails and `newMaker` reverts with `UnrecognizedPool`. `pool` stays unset and `protocolTokens` stays 1000."
+    },
+    {
       "contract": "exploit",
       "line": 19,
       "occurrence": 3,
-      "title": "Fix: the unrecognised pool is rejected",
-      "text": "Inside `newMaker`, the new check on line 7, `require(factory.isPool(candidate), \"UnrecognizedPool\")`, found that the factory never deployed 0xBEEF and reverted. `Vulnerable` has no source view of its own, so the walkthrough stops on this call. `attack()` is rolled back and `protocolTokens` stays 1000."
+      "title": "The attack is rolled back",
+      "text": "The revert comes back to `bug.newMaker(target)` and unwinds `attack()`. Nothing was taken: the protocol still holds its 1000 tokens."
     }
   ]
 }

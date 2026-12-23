@@ -144,10 +144,9 @@ forge test --offline -vv
 | `test_patched_ownerWithdrawalsWork` (functionality) | PASS: owner withdraws 400 then 600; a non-owner, a zero target and 601 of the remaining 600 are rejected; the ETH `withdraw` still sends 0.25 ETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed Treasury. "Go to the fix" stops on the exploit's `withdrawToken` call,
-which now succeeds; the function it reaches is lines 24-29 of the same file, marked as added, and
-line 28 is the `transfer` that moves the 1000 fee tokens out (the Treasury is created by the run
-and has no source view of its own).
+same run against the fixed Treasury. "Go to the fix" stops inside the added
+`Treasury.withdrawToken`, on line 28, the `transfer` that moves the 1000 fee tokens out after the
+owner, target and balance checks have passed.
 
 ## How to reproduce
 

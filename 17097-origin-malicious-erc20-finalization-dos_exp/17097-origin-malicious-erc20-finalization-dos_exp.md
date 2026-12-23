@@ -123,10 +123,9 @@ forge test --offline -vv
 | `test_patched_maliciousCurrencyOnlyBlocksItsOwnPayout` | PASS: with a malicious offer finalized, only `withdraw(malicious)` reverts; the seller's 50-token payout in an honest currency still goes through |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed marketplace. "Go to the fix" stops on the exploit's
-`marketplace.finalize()` call, which now returns normally: the marketplace is created during the run
-and has no source view of its own, so the patched line that runs there (line 26,
-`owed[currency][msg.sender] += value;`) is shown in the callout and in the same file above.
+same attack against the fixed marketplace. "Go to the fix" opens the patched `OriginMarketplace` at
+line 26, `owed[currency][msg.sender] += value;`, which runs where the token transfer used to be;
+`finalize()` then returns normally and `run()` reverts with `malicious currency did not block finalization`.
 
 ## How to reproduce
 

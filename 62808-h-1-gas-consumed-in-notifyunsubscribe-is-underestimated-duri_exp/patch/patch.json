@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol",
-      "patched": "patch/src/test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol"
+      "patched": "patch/src/test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol",
+      "sourceViews": [
+        {
+          "contractName": "DailyEpochGauge",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri_patch.sol",
@@ -23,9 +29,9 @@
   },
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
-    "occurrence": 3,
+    "line": 51,
     "title": "Fix: this cleanup now only removes liquidity and state",
-    "text": "This is the gauge's `unsubscribeHeavy()` frame, called by the adapter's `notifyUnsubscribe()` (the gauge's first two entries are the exploit's `subscribed()` and `poolLiquidity()` reads). On the patched gauge the 80-day x 8-incentive reward walk is gone: after the FIX comment (lines 48-50) it runs only `poolLiquidity[pid] -= liq;` (line 51) and clears the position (lines 52-53); unclaimed rewards are forfeited, as in Deli's fix. The exploit creates the gauge at run time and the Playground has no source map for it, so the Source pane shows it as bytecode only; the changed lines are 42-53 of the same file (View the fix). The gauge call now costs 21,505 gas (patch test), far below the Notifier's 300k cap."
+    "text": "This is the gauge's `unsubscribeHeavy()`, called by the adapter's `notifyUnsubscribe()`. On the patched gauge the 80-day x 8-incentive reward walk is gone: after the FIX comment it goes straight to `poolLiquidity[pid] -= liq;` and then clears the position (lines 52-53); unclaimed rewards are forfeited, as in Deli's fix. The gauge call now costs 21,505 gas (patch test), far below the Notifier's 300k cap."
   },
   "story": [
     {
@@ -42,9 +48,9 @@
     },
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
-      "occurrence": 3,
       "title": "Fix: the gauge cleanup only removes liquidity and state",
-      "text": "The adapter calls the gauge's unsubscribeHeavy(). On the patched gauge it no longer walks 80 days x 8 incentives; it subtracts the liquidity and clears the position (lines 51-53), so it finishes far below 300k gas."
+      "text": "The adapter calls the gauge's `unsubscribeHeavy()`. On the patched gauge it no longer walks 80 days x 8 incentives; it subtracts the liquidity here and clears the position (lines 52-53), so it finishes far below 300k gas.",
+      "line": 51
     },
     {
       "contract": "exploit",

@@ -128,7 +128,7 @@ forge test --offline -vv
 | `test_patched_liquidityAndSwapsStillWork` (ordinary use) | PASS: a 10-native router swap pays the `calculateSwap` amount (9.803 foreign); a second LP adds 100 native at the pool ratio and withdraws 99.991 native and 98.030 foreign; a user's `mintSynth` call reverts and keeps the user's native |
 | `test_patched_lpOnlyPathIsOutsideThisFix` (exploit steps without synths, patched code) | PASS: nets 82.969 native and 5.972 foreign, the same as on the original code |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the exploit's `mintSynth` call (line 2164) as it returns with empty revert data. In "Watch the exploit fail", the beat before it shows the pool's function dispatch finding no `mintSynth`.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops inside `VaderPoolV2` on its contract line (1351), where solc places the function dispatch: the `mintSynth` selector matches no external function, so the pool reverts with empty data. "Watch the exploit fail" then shows the revert returning to the exploit's `mintSynth` call (line 2164).
 
 ## Reproduction
 

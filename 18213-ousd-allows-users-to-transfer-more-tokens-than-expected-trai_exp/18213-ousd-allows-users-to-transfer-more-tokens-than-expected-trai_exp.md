@@ -111,8 +111,8 @@ forge test --offline -vv
 | `test_patched_transferUpToBalanceWorks` (functionality) | PASS: 200e18 visible at 0.5 credits/token; 50e18 then 150e18 transfer (25e18 and 75e18 credits deducted), one more token reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the three-token transfer that now reverts; the changed `require` is line 19 of the same file (in `OUSD.transfer`), marked in the diff, because the
-`OUSD` that `run()` creates has no source view of its own.
+same attack against the fixed token. "Go to the fix" opens the `OUSD` that `run()` creates and stops
+on line 19 of `OUSD.transfer`, the new `require` that rejects the three-token transfer.
 
 ## How to reproduce
 

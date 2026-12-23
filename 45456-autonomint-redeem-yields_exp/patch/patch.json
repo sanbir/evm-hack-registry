@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/45456-autonomint-redeem-yields.sol",
-      "patched": "patch/src/test/45456-autonomint-redeem-yields.sol"
+      "patched": "patch/src/test/45456-autonomint-redeem-yields.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x69294ad502fb83c89a70fb4bd18b3df721090ba8"
+        }
+      ]
     }
   ],
   "test": "test/45456-autonomint-redeem-yields_patch.sol",
@@ -22,11 +28,11 @@
     "label": "Reverts with caller is not user: no redemption is booked for 0xBEEF and the caller's bond is not debited"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 5,
+    "contract": "0x69294ad502fb83c89a70fb4bd18b3df721090ba8",
+    "line": 7,
+    "occurrence": 4,
     "title": "Fix: redeeming for another user reverts",
-    "text": "The changed line is line 7 of this file: `Vulnerable.redeemYields` now begins with `require(msg.sender == user, \"caller is not user\")` (marked as added). The marker stops here, on the `redeemYields(0xBEEF, 10)` call, because the `Vulnerable` instance that `Exploit` creates has no source view of its own in the Playground. The check fails inside that call: the caller is the Exploit, the `user` is 0xBEEF. The revert bubbles out of attack(), so the Exploit's bond is never debited, nothing is booked for 0xBEEF and `success` stays false."
+    "text": "`redeemYields` now begins with `require(msg.sender == user, \"caller is not user\")`. In this call the caller is the Exploit and `user` is 0xBEEF, so the check fails before `bond[msg.sender] -= amount` runs. The revert bubbles out of attack(): the Exploit's bond is never debited, nothing is booked for 0xBEEF and `success` stays false."
   },
   "story": [
     {
@@ -44,18 +50,25 @@
       "text": "seed(address(this)) returns: the Exploit now holds 100 bond, the position it will spend from. This step is unchanged by the fix."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 4,
+      "contract": "0x69294ad502fb83c89a70fb4bd18b3df721090ba8",
+      "line": 7,
+      "occurrence": 3,
       "title": "Redeem for another user",
       "text": "The Exploit calls redeemYields(0xBEEF, 10). On the original code this debited 10 from the Exploit and booked the redemption for 0xBEEF."
     },
     {
-      "contract": "exploit",
-      "line": 19,
+      "contract": "0x69294ad502fb83c89a70fb4bd18b3df721090ba8",
+      "line": 7,
+      "occurrence": 4,
+      "title": "Fix: the caller is not the user",
+      "text": "The added `require(msg.sender == user, \"caller is not user\")` compares the caller (the Exploit) with `user` (0xBEEF). They differ, so the check fails before `bond[msg.sender] -= amount` runs."
+    },
+    {
+      "contract": "0x69294ad502fb83c89a70fb4bd18b3df721090ba8",
+      "line": 7,
       "occurrence": 5,
-      "title": "Fix: the cross-user redemption reverts",
-      "text": "The require added on line 7 sees msg.sender (the Exploit) differ from user (0xBEEF) and reverts with \"caller is not user\"; the step shows the call that comes back with the revert, since Vulnerable has no source view. The whole attack is rolled back: no debit, no credit, success never set."
+      "title": "redeemYields reverts",
+      "text": "redeemYields reverts with \"caller is not user\". The revert bubbles out of attack(), so the whole attack is rolled back: no debit, no credit, `success` never set."
     }
   ]
 }

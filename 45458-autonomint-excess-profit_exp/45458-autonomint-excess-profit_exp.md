@@ -109,10 +109,9 @@ forge test --offline -vv
 | `test_patched_singleWithdrawPerOwnerStillWorks` (functionality) | PASS: alice and bob each withdraw 100 (total 200); alice's second call reverts and pays nothing |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" stops on the second `withdrawProfit()`
-call in `attack()` (line 19), where the patched check reverts. The changed code is
-`Vulnerable.withdrawProfit()` on line 7 of the same file, marked in the source pane; the step
-stays on the call because `Vulnerable` is created by the exploit and has no source view of its own.
+same attack against the fixed contract. "Go to the fix" opens `Vulnerable.withdrawProfit()` on
+line 7 (marked in the source pane) during the second call, where the new `excessProfitUsed` check
+reverts with `excess profit already used`.
 
 ## How to reproduce
 

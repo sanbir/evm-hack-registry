@@ -112,9 +112,9 @@ forge test --offline -vv
 | `test_patched_withdrawalsKeepTotalInSync` (functionality) | PASS: withdrawals of 30, 25 and 45 take the total 100 → 70 → 45 → 0; withdrawing more than is recorded still reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" stops on the `bug.withdrawUser(10)` call in
-`attack()`; the fixed line it runs is `withdrawUser` on line 7 of the same file (marked +), shown
-through the call because the created `Vulnerable` instance has no source view of its own.
+same attack against the fixed contract. "Go to the fix" opens the `Vulnerable` contract the exploit
+creates and stops inside `withdrawUser` on the changed line 7 (marked +), where the total is stored
+as 90.
 
 ## How to reproduce
 

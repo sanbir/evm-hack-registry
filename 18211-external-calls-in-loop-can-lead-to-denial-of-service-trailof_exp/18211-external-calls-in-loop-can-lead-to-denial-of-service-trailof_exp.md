@@ -134,10 +134,9 @@ forge test --offline -vv
 | `test_patched_governorCanRemoveAssets` (functionality) | PASS: a non-governor and an out-of-range index are rejected; swap-and-pop keeps the other entries; the loop then reports nothing |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed strategy. "Go to the fix" stops on the `safeApproveAllTokens` call,
-which now returns `ok = true`. The Playground has no source view for the `AaveStrategy` the
-exploit creates, so its changed lines (21 and 28-37) are not stepped through; they are shown
-with `+` marks higher up in the same source pane, not on the line "Go to the fix" selects.
+same run against the fixed strategy. "Go to the fix" stops in `AaveStrategy.safeApproveAllTokens`
+on line 21, where the `catch` branch handles the paused asset's `"paused asset"` revert and emits
+`ApprovalFailed`, so the loop finishes and the call returns `ok = true`.
 
 ## How to reproduce
 

@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/2025-02-Venus_ZKSync.sol",
-      "patched": "patch/src/test/2025-02-Venus_ZKSync.sol"
+      "patched": "patch/src/test/2025-02-Venus_ZKSync.sol",
+      "sourceViews": [
+        {
+          "contractName": "MiniDebtMarket",
+          "address": "0x183de3c349fcf546aae925e1c7f364ea6fb4033c"
+        }
+      ]
     }
   ],
   "extraCodeOverrides": {
@@ -25,10 +31,12 @@
     "label": "Reverts with \"liquidate: position healthy\": wUSDM stays priced at $1.00, the market keeps its 5,000 WETH"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 340,
-    "title": "Fix: the capped price makes this self-liquidation revert",
-    "text": "The fix is in MiniDebtMarket._priceWusdm1e18() (lines 230-238 of this file, marked in the diff): it now prices wUSDM at min(live rate, capped rate). The debt market shim at vUSDM has no source view in the Playground, so this highlight is the call into it where the fix takes effect. The donation lifted the vault's live rate to 1.25, but the cap is still 1.00 at the snapshot time, so the attacker's 1,599,000 wUSDM debt is worth $1,599,000 against $1,600,000 of borrowing power. liquidateBorrow reverts with \"liquidate: position healthy\" and the whole flash-loan transaction rolls back."
+    "contract": "0x183de3c349fcf546aae925e1c7f364ea6fb4033c",
+    "file": "test/2025-02-Venus_ZKSync.sol",
+    "line": 238,
+    "occurrence": 2,
+    "title": "Fix: the price is capped at 1.00, not the donated 1.25",
+    "text": "This is the line the fix adds to _priceWusdm1e18(): it returns the lower of the vault's live rate and the snapshot rate grown by at most 15% a year. Here, inside liquidateBorrow(), the donation has lifted the live rate to 1.25, but the cap is still 1.00 at the snapshot time, so the market prices wUSDM at $1.00. The attacker's 1,599,000 wUSDM debt is worth $1,599,000 against $1,600,000 of borrowing power, so the position is still healthy."
   },
   "story": [
     {
@@ -63,10 +71,20 @@
       "text": "The exploit redeems 400,000 wUSDM and transfers the 400,000 USDM into the vault. convertToAssets(1e18) jumps from 1.00 to 1.25, but the capped price stays at 1.00."
     },
     {
-      "contract": "exploit",
-      "line": 340,
+      "contract": "0x183de3c349fcf546aae925e1c7f364ea6fb4033c",
+      "file": "test/2025-02-Venus_ZKSync.sol",
+      "line": 238,
+      "occurrence": 2,
+      "title": "The capped price ignores the donation",
+      "text": "liquidateBorrow() first checks the position's health. _priceWusdm1e18() reads the live rate of 1.25 and the cap of 1.00 and returns the cap, so the 1,599,000 wUSDM debt is still worth $1,599,000."
+    },
+    {
+      "contract": "0x183de3c349fcf546aae925e1c7f364ea6fb4033c",
+      "file": "test/2025-02-Venus_ZKSync.sol",
+      "line": 260,
+      "occurrence": 4,
       "title": "Self-liquidation reverts",
-      "text": "At the capped price the attacker's position is still healthy, so liquidateBorrow reverts with \"liquidate: position healthy\". Nothing is seized; the flash loan, the borrow and the donation all roll back."
+      "text": "$1,599,000 of debt is not above $1,600,000 of borrowing power, so liquidateBorrow() reverts with \"liquidate: position healthy\". Nothing is seized; the flash loan, the borrow and the donation all roll back."
     }
   ]
 }

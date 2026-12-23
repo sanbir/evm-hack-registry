@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol",
-      "patched": "patch/src/test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol"
+      "patched": "patch/src/test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol",
+      "sourceViews": [
+        {
+          "contractName": "OUSD",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai_patch.sol",
@@ -22,10 +28,10 @@
     "label": "Reverts with Transfer greater than balance: 3 tokens cannot leave an account showing 2, and its credit is not deducted"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 33,
-    "title": "Fix: the over-balance transfer reverts",
-    "text": "The exploit sends transfer(0xBEEF, 3) as before. The changed line is line 19 of this same file, inside OUSD.transfer (marked in the diff): require(value <= balanceOf(msg.sender), \"Transfer greater than balance\"). OUSD is created by run() and has no source view of its own, so the run stops here on the call it rejects: 3 > 2, so transfer reverts before creditsDeducted is computed, run() reverts with it and the holder keeps its 1 credit."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 19,
+    "title": "Fix: transfer checks the visible balance first",
+    "text": "transfer(0xBEEF, 3) now meets require(value <= balanceOf(msg.sender), \"Transfer greater than balance\") before any credit arithmetic. balanceOf is 2 and value is 3, so the call reverts here: creditsDeducted is never computed, run() reverts with it and the holder keeps its 1 credit."
   },
   "story": [
     {
@@ -49,8 +55,14 @@
     {
       "contract": "exploit",
       "line": 33,
-      "title": "Fix: transferring 3 reverts",
-      "text": "transfer(0xBEEF, 3) now hits require(value <= balanceOf(msg.sender)): 3 > 2, so it reverts with Transfer greater than balance. The floored deduction of 1 credit never runs and the whole run is rolled back."
+      "title": "The exploit asks to send 3",
+      "text": "run() calls transfer(0xBEEF, before + 1), one token more than balanceOf reported."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 19,
+      "title": "Fix: 3 > 2, transfer reverts",
+      "text": "The new require compares value 3 with balanceOf(msg.sender) 2 and reverts with Transfer greater than balance. The floored deduction of 1 credit never runs and the whole run is rolled back."
     }
   ]
 }

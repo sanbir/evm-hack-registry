@@ -115,10 +115,9 @@ forge test --offline -vv
 | `test_patched_guardUnchangedForZeroHeartbeat` | PASS: with `heartbeat` forced back to 0, `claim()` still reverts with `zero heartbeat` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" stops on the `claim()` call in `attack()`,
-which now returns successfully. The changed line is line 7 of the same file, the `heartbeat`
-declaration in `Vulnerable`, marked a few lines above: the contract the exploit creates in its
-constructor has no source view of its own, so the step stays on the call that runs it.
+same attack against the fixed code. "Go to the fix" stops in `Vulnerable.claim()` on line 7, the
+changed `heartbeat` declaration: the `require(heartbeat != 0)` check passes and the claim is
+recorded.
 
 ## How to reproduce
 

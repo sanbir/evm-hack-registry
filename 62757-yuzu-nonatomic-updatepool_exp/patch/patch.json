@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/62757-yuzu-nonatomic-updatepool.sol",
-      "patched": "patch/src/test/62757-yuzu-nonatomic-updatepool.sol"
+      "patched": "patch/src/test/62757-yuzu-nonatomic-updatepool.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0xedb6adbd342e2fb644057c7d405b0bf7c8990b5c"
+        }
+      ]
     }
   ],
   "test": "test/62757-yuzu-nonatomic-updatepool_patch.sol",
@@ -22,12 +28,12 @@
     "label": "Reverts with ExpectedPause(): the pool update cannot run while user operations are open, so the donation is rolled back and the reserve stays 100"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0xedb6adbd342e2fb644057c7d405b0bf7c8990b5c",
     "file": "test/62757-yuzu-nonatomic-updatepool.sol",
-    "line": 23,
-    "occurrence": 4,
-    "title": "Fix: updatePool() is now whenPaused (lines 7 and 10) and reverts here",
-    "text": "The changed code is in `Vulnerable`, lines 7-11 of this file (marked +): `updatePool()` on line 7 now carries `whenPaused`, and that modifier's check on line 10 reverts with ExpectedPause() while the pool is open. The Playground has no source view for the `Vulnerable` instance the Exploit deploys (0xedb6…0b5c), so the fix is shown where its revert surfaces: this updatePool() call in attack(), right after the donation. The call reverts, attack() passes the revert up, and the whole attack, donation included, is undone."
+    "line": 10,
+    "occurrence": 2,
+    "title": "Fix: updatePool() is whenPaused and reverts with ExpectedPause()",
+    "text": "`updatePool()` (line 7) now carries `whenPaused`. Its check on this line runs before the pool is read: user operations are still open (`paused` is false), so it reverts with `ExpectedPause()` instead of returning 1000 / 200 = 5. The revert passes up through `attack()`, and the whole attack, donation included, is undone."
   },
   "story": [
     {
@@ -39,12 +45,12 @@
       "text": "attack() is entered as before. The Exploit holds the Vulnerable it deployed; the reserve is 100 and the pool is not paused."
     },
     {
-      "contract": "exploit",
+      "contract": "0xedb6adbd342e2fb644057c7d405b0bf7c8990b5c",
       "file": "test/62757-yuzu-nonatomic-updatepool.sol",
-      "line": 23,
+      "line": 10,
       "occurrence": 1,
       "title": "The donation still goes through",
-      "text": "attack() calls donate(100). It is a user operation and the pool is open, so `whenNotPaused` lets it through and the reserve becomes 200."
+      "text": "attack() calls donate(100). It is a user operation and the pool is open, so the `whenNotPaused` check on this line passes and the reserve becomes 200."
     },
     {
       "contract": "exploit",
@@ -55,12 +61,20 @@
       "text": "donate() has returned. attack() now calls updatePool() in the same sequence, expecting it to read the shifted reserve (1000 / 200 = 5)."
     },
     {
+      "contract": "0xedb6adbd342e2fb644057c7d405b0bf7c8990b5c",
+      "file": "test/62757-yuzu-nonatomic-updatepool.sol",
+      "line": 10,
+      "occurrence": 2,
+      "title": "Fix: updatePool() reverts with ExpectedPause()",
+      "text": "The pool update is `whenPaused`. User operations are still open, so this check reverts before the reserve is read."
+    },
+    {
       "contract": "exploit",
       "file": "test/62757-yuzu-nonatomic-updatepool.sol",
       "line": 23,
       "occurrence": 4,
-      "title": "Fix: updatePool() reverts with ExpectedPause()",
-      "text": "The pool update is `whenPaused`. User operations are still open, so it reverts instead of returning 5; attack() reverts with it, the donation is rolled back and the reserve stays 100."
+      "title": "The attack is undone",
+      "text": "attack() reverts with the update. The donation is rolled back, the reserve stays 100 and `success` stays false."
     }
   ]
 }

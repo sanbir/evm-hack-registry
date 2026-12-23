@@ -132,10 +132,9 @@ forge test --offline -vv
 | `test_patched_factoryPoolAccepted` (functionality) | PASS: a pool a maker creates through the factory is accepted and recorded as the position's pool |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. The fix is line 7 of the source pane (marked as changed): the
-`require(factory.isPool(candidate), "UnrecognizedPool")` that now opens `newMaker`. `Vulnerable` is
-created by the exploit and has no source view of its own, so "Go to the fix" stops on the call into
-it, `bug.newMaker(target)` on line 19, which now comes back reverted with `UnrecognizedPool`.
+same attack against the fixed code. "Go to the fix" opens `Vulnerable` at line 7, on the
+`require(factory.isPool(candidate), "UnrecognizedPool")` that now opens `newMaker`, at the moment it
+reverts because the factory has just answered `false` for 0xBEEF.
 
 ## How to reproduce
 

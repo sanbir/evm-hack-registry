@@ -115,9 +115,8 @@ forge test --offline -vv
 | `test_patched_reInsertWithPositiveIcrKeepsTrove` (functionality) | PASS: `reInsert` with ICR 150% and with ICR 1 keeps the trove, `addColl` works, `reInsert` of an unknown id still reverts with `missing` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed list. "Go to the fix" stops on the exploit's `reInsert` call that now
-reverts; the `require` it hits is line 14 of the same file, marked as added (`SortedTroves` is
-created by the exploit and has no source view of its own).
+same run against the fixed list. "Go to the fix" stops in `SortedTroves.reInsert` on the added
+`require(_newICR > 0, ...)` (line 14), where the zero-ICR call reverts.
 
 ## How to reproduce
 

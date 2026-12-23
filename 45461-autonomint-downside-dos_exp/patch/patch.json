@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/45461-autonomint-downside-dos.sol",
-      "patched": "patch/src/test/45461-autonomint-downside-dos.sol"
+      "patched": "patch/src/test/45461-autonomint-downside-dos.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x001d154ac1c67961072ffa9821ad7836942ac2c9"
+        }
+      ]
     }
   ],
   "test": "test/45461-autonomint-downside-dos_patch.sol",
@@ -22,10 +28,11 @@
     "label": "Reverts with CDS_OnlyBorrowCancall(): downsideProtected stays 0 and settlement keeps working"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 23,
-    "title": "Fix: the attacker's setDownside call reverts",
-    "text": "The exploit calls `setDownside(type(uint256).max)` exactly as before. The patched setter first runs `onlyBorrowingContract` (added at lines 7-11 of this file, marked +): the caller is the Exploit, not the borrowing contract, so it reverts with `CDS_OnlyBorrowCancall()`. The highlight sits on this call because the `Vulnerable` contract is created by the Exploit and has no source view of its own in this Playground, so its guard line cannot be stepped to; this call is where the revert surfaces. `downsideProtected` stays 0 and `attack()` reverts before it can probe `settle`."
+    "contract": "0x001d154ac1c67961072ffa9821ad7836942ac2c9",
+    "file": "test/45461-autonomint-downside-dos.sol",
+    "line": 10,
+    "title": "Fix: onlyBorrowingContract rejects the Exploit",
+    "text": "The exploit calls `setDownside(type(uint256).max)` exactly as before. The patched setter first runs the new `onlyBorrowingContract` modifier: `msg.sender` is the Exploit, not the borrowing contract, so it reverts with `CDS_OnlyBorrowCancall()`. `downsideProtected` stays 0 and `attack()` reverts before it can probe `settle`."
   },
   "story": [
     {
@@ -41,10 +48,11 @@
       "text": "It calls `setDownside(type(uint256).max)`, the step that made every later `settle` underflow in the vulnerable run."
     },
     {
-      "contract": "exploit",
-      "line": 23,
+      "contract": "0x001d154ac1c67961072ffa9821ad7836942ac2c9",
+      "file": "test/45461-autonomint-downside-dos.sol",
+      "line": 10,
       "title": "Fix: only the borrowing contract may book downside",
-      "text": "The new `onlyBorrowingContract` check rejects the Exploit with `CDS_OnlyBorrowCancall()`. Nothing is written, `settle` is never reached, and users can still settle (deposit and withdraw in the real CDS)."
+      "text": "The new `onlyBorrowingContract` check sees the Exploit as caller and reverts with `CDS_OnlyBorrowCancall()`. Nothing is written and `settle` is never reached, so honest settlement keeps working."
     }
   ]
 }

@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/61872-resolv-self-transfer-rewards.sol",
-      "patched": "patch/src/test/61872-resolv-self-transfer-rewards.sol"
+      "patched": "patch/src/test/61872-resolv-self-transfer-rewards.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x2649db92100e05cf2169e9b2e09c9709605ead4f"
+        }
+      ]
     }
   ],
   "test": "test/61872-resolv-self-transfer-rewards_patch.sol",
@@ -22,12 +28,12 @@
     "label": "Self-transfer leaves rewards at 0 instead of 2; attack() completes with success false and 0 ETH profit"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0x2649db92100e05cf2169e9b2e09c9709605ead4f",
     "file": "test/61872-resolv-self-transfer-rewards.sol",
-    "line": 19,
-    "occurrence": 1,
+    "line": 7,
+    "occurrence": 2,
     "title": "Fix: transfer() skips both credits when msg.sender == to",
-    "text": "The fix is the `if (msg.sender != to)` guard on line 7 of this file, inside `Vulnerable.transfer` (marked + in the diff). `Vulnerable` is created by the Exploit's constructor and has no source view of its own, so this step stops on the executed call into it: attack() still calls bug.transfer(address(this), 1), the guard sees msg.sender == to and skips both reward credits, and rewards(address(this)) stays 0 rather than 2."
+    "text": "The new `if (msg.sender != to)` guard in `Vulnerable.transfer` (marked + in the diff). attack() calls transfer(address(this), 1), so msg.sender and to are both the Exploit; the condition is false, neither rewards[msg.sender] nor rewards[to] is credited, and rewards(address(this)) stays 0 instead of 2."
   },
   "story": [
     {
@@ -36,15 +42,23 @@
       "line": 18,
       "occurrence": 1,
       "title": "Same attack: attack() starts",
-      "text": "attack() is entered as before. The Exploit already holds the Vulnerable instance deployed in the constructor."
+      "text": "attack() is entered as before. The Exploit already holds the Vulnerable instance deployed in its constructor."
     },
     {
       "contract": "exploit",
       "file": "test/61872-resolv-self-transfer-rewards.sol",
       "line": 19,
       "occurrence": 1,
-      "title": "Fix: line 7's msg.sender != to guard skips both credits",
-      "text": "attack() still calls bug.transfer(address(this), 1). Inside Vulnerable.transfer (line 7 above), the new `if (msg.sender != to)` branch is false for a self-transfer, so neither rewards[msg.sender] nor rewards[to] is credited and rewards stays 0 instead of 2. Vulnerable has no source view, so the step is shown at this call."
+      "title": "Self-transfer of 1",
+      "text": "attack() calls bug.transfer(address(this), 1): the Exploit sends 1 to itself, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x2649db92100e05cf2169e9b2e09c9709605ead4f",
+      "file": "test/61872-resolv-self-transfer-rewards.sol",
+      "line": 7,
+      "occurrence": 2,
+      "title": "Fix: the msg.sender != to guard skips both credits",
+      "text": "Inside transfer, msg.sender == to, so the new branch is not taken. rewards[msg.sender] and rewards[to] are not credited, and the Exploit's reward stays 0 instead of becoming 2."
     },
     {
       "contract": "exploit",

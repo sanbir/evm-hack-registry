@@ -120,7 +120,8 @@ the external interface are unchanged.
 `mintMultiple` holds the lock during that loop, so the nested `mint` fails its check with
 `Reentrant call`. The revert unwinds the callback, the transfer and `mintMultiple`, so `run()`
 reverts: `rebaseCount` stays 0 (it was 1 on the original code) and no re-entrant call ever sees
-the unsettled `temporaryImbalance`. Calls made outside a vault call are unaffected.
+the unsettled `temporaryImbalance`. Ordinary `mintMultiple` and `mint` calls are unaffected:
+the lock is released when each call returns.
 
 **Provenance.** Origin's commit added `nonReentrant` to `mint`, `mintMultiple`, `redeem`,
 `redeemAll`, `allocate` and `rebase`. The same commit made `mintMultiple` revert on unsupported
@@ -145,10 +146,9 @@ forge test --offline -vv
 | `test_patched_mintMultipleAndMintStillWork` (vault still works) | PASS: `mintMultiple` with two honest assets pulls 100 and 250 and settles the imbalance to 0; the lock is released, so two later `mint` calls succeed (`rebaseCount` 2, imbalance 10) |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the guarded vault. "Go to the fix" stops on the `mintMultiple` call in
-`Exploit` (line 76) that now reverts. `VaultCore` is created during the run and has no separate
-source view, so the guard itself sits higher up in the same file: `nonReentrant` on lines 12
-and 24, and the check that reverts on line 42.
+same attack against the guarded vault. "Go to the fix" opens `VaultCore` at line 42, the
+`nonReentrant` check, on its second run: the callback's `mint(1)` finds the lock that
+`mintMultiple` took and reverts with `Reentrant call`.
 
 ## How to reproduce
 

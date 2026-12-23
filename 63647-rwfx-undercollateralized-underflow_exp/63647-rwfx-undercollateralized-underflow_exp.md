@@ -111,10 +111,9 @@ forge test --offline -vv
 | `test_patched_healthyAndBoundaryStates` (functionality) | PASS: collateral 5 / debt 2 returns 3 as before; exactly collateralized (2 / 2) returns 0; 1e30 / 4e29 returns 6e29 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. The changed line is `Vulnerable` line 7 in the same file
-(marked in "View the fix"). The Playground has no source view for the `Vulnerable` instance the
-exploit creates, so "Go to the fix" stops on the `loadSwapState()` call in `attack()`, where that
-check runs: the call now returns 0 instead of reverting.
+same attack against the fixed contract. "Go to the fix" stops on `Vulnerable` line 7, where the new
+`if (collateral <= debt) return 0;` runs with collateral 1 and debt 2: `loadSwapState()` returns 0
+instead of reverting, and `success` stays false.
 
 ## How to reproduce
 

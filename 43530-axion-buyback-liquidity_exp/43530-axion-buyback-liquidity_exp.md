@@ -109,9 +109,8 @@ forge test --offline -vv
 | `test_patched_burnRemovesRequestedAmount` (honest burns) | PASS: `burn(25)` then `burn(75)` leave 975 then 900 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" stops on `attack()`'s `burn(10)` call (line 19): `Vulnerable` is created by
-the exploit and has no source view of its own. The changed line is line 7 of the same file,
-marked in the Source pane, where `burn` now subtracts the requested 10.
+same attack against the fixed code. "Go to the fix" stops inside `Vulnerable.burn` on line 7,
+where `liquidity -= requested` removes the requested 10, so `liquidity` ends at 990.
 
 ## How to reproduce
 

@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/20308-zerem-unlock-exponent.sol",
-      "patched": "patch/src/test/20308-zerem-unlock-exponent.sol"
+      "patched": "patch/src/test/20308-zerem-unlock-exponent.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x4a8f0fc9fc0fd21b8d9d32c88c21ce28a2312a38"
+        }
+      ]
     }
   ],
   "test": "test/20308-zerem-unlock-exponent_patch.sol",
@@ -22,18 +28,19 @@
     "label": "Completes with no profit: unlock releases all 100, so locked() == 50 is false, success stays false, and the exploit gains 0"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 2,
+    "contract": "0x4a8f0fc9fc0fd21b8d9d32c88c21ce28a2312a38",
+    "file": "test/20308-zerem-unlock-exponent.sol",
+    "line": 7,
+    "occurrence": 3,
     "title": "Fix: unlock releases the full 100",
-    "text": "`bug.unlock()` has returned. The changed line is `Vulnerable.unlock` on line 7 of this file (marked in the Source pane): it now subtracts `locked / 1`, so `locked` goes from 100 to 0. `Vulnerable` is created by the exploit and has no step view of its own, so this marker sits on the call into it. The stored `unlockExponent` is still 2 and is not read. On the original code the same call subtracted `locked / 2` and left 50."
+    "text": "`Vulnerable.unlock` runs the patched line 7: `locked -= locked / 1` takes `locked` from 100 to 0. The stored `unlockExponent` is still 2 but is no longer read. On the original code this line subtracted `locked / unlockExponent` = 50 and left 50 locked."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 18,
       "title": "Same attack starts",
-      "text": "`attack()` runs the same calls as in the vulnerable run: `unlock()`, then a check that `locked()` is 50. The contract starts with `locked` at 100 and `unlockExponent` at 2."
+      "text": "`attack()` runs the same calls as in the vulnerable run: `unlock()`, then a check that `locked()` is 50. The `Vulnerable` contract starts with `locked` at 100 and `unlockExponent` at 2."
     },
     {
       "contract": "exploit",
@@ -43,18 +50,27 @@
       "text": "`bug.unlock()` is called with the balance still at 100. The stored exponent is still 2."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 2,
+      "contract": "0x4a8f0fc9fc0fd21b8d9d32c88c21ce28a2312a38",
+      "file": "test/20308-zerem-unlock-exponent.sol",
+      "line": 7,
+      "occurrence": 1,
+      "title": "unlock starts",
+      "text": "Execution enters `Vulnerable.unlock` on line 7 with `locked` at 100."
+    },
+    {
+      "contract": "0x4a8f0fc9fc0fd21b8d9d32c88c21ce28a2312a38",
+      "file": "test/20308-zerem-unlock-exponent.sol",
+      "line": 7,
+      "occurrence": 3,
       "title": "Fix: unlock releases the full 100",
-      "text": "`bug.unlock()` has returned. The patched line 7 of `Vulnerable` subtracts `locked / 1`, so `locked` is 0. The original line subtracted `locked / unlockExponent` and left 50."
+      "text": "The patched line subtracts `locked / 1`, so `locked` is written as 0. The original line subtracted `locked / unlockExponent` and left 50."
     },
     {
       "contract": "exploit",
       "line": 19,
       "occurrence": 4,
       "title": "The half-locked check fails",
-      "text": "`locked()` is 0, so `locked() == 50` is false and `success` stays false. The exploit's ETH balance is unchanged."
+      "text": "`locked()` returns 0, so `locked() == 50` is false and `success` stays false. The exploit's ETH balance is unchanged."
     }
   ]
 }

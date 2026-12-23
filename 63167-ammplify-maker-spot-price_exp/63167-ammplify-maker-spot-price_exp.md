@@ -113,10 +113,9 @@ forge test --offline -vv
 | `test_patched_depositValuedAtFairPrice` (functionality) | PASS: an unmanipulated deposit is valued at the spot price 100; after a real move to 80 settles over a block, the TWAP is 80 and deposits are valued at 80 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. The changed code is `depositMaker` in `Vulnerable`, line 7
-of the same file (marked +). The exploit creates that contract itself and the Playground has no
-separate source view for it, so "Go to the fix" stops on the exploit's `bug.depositMaker(100)`
-call (line 19), where the deposit is now priced at the TWAP instead of the pushed-down spot price.
+same attack against the fixed code. "Go to the fix" opens `Vulnerable` (the contract the exploit
+creates) on line 7, marked +, where `depositMaker` compares the spot price 1 with the TWAP 100
+and values the deposit at the TWAP instead of the pushed-down spot price.
 
 ## How to reproduce
 

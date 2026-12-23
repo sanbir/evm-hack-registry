@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol",
-      "patched": "patch/src/test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol"
+      "patched": "patch/src/test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol",
+      "sourceViews": [
+        {
+          "contractName": "VaultCore",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi_patch.sol",
@@ -22,10 +28,11 @@
     "label": "Reverts with Reentrant call: the callback cannot re-enter mint(), rebaseCount stays 0"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 76,
-    "title": "Fix: mintMultiple reverts when the asset calls back into the vault",
-    "text": "The fix is in VaultCore, higher up in this same file: nonReentrant on mintMultiple (line 12) and mint (line 24), with the check at line 42, require(_reentry_status != _ENTERED, \"Reentrant call\"). run() creates VaultCore during the attack and the Playground has no separate source view for it, so this marker sits on the call into the guarded vault, the last executed line before the revert. mintMultiple() takes the lock before it calls each asset; the malicious asset's transferFrom calls vault.mint(1), whose check at line 42 finds the lock held and reverts with Reentrant call. The revert unwinds the callback, the transfer and this call, so rebaseCount stays 0."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 42,
+    "occurrence": 2,
+    "title": "Fix: the callback's mint() finds the lock held and reverts",
+    "text": "This is the second time the nonReentrant check runs. The first time, mintMultiple() passed it and set the lock to _ENTERED before calling the asset. Now the malicious asset's transferFrom has called vault.mint(1), and mint's nonReentrant check reads _ENTERED and reverts with Reentrant call. The revert unwinds the callback, the transfer and mintMultiple, so rebaseCount stays 0."
   },
   "story": [
     {
@@ -43,8 +50,27 @@
     {
       "contract": "exploit",
       "line": 76,
-      "title": "Fix: the callback hits the lock",
-      "text": "mintMultiple() holds the lock while it calls transferFrom. The callback's mint(1) checks the lock (line 42 of this file, in VaultCore), finds it entered and reverts with Reentrant call. The revert propagates through the asset and mintMultiple, so run() reverts: rebaseCount stays 0 and no temporary imbalance can be observed or used."
+      "title": "Call mintMultiple with the malicious asset",
+      "text": "run() passes the malicious asset with an amount of 1 to mintMultiple(), as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 44,
+      "title": "mintMultiple takes the lock",
+      "text": "mintMultiple's nonReentrant check passes (the slot is not _ENTERED), and the modifier stores _ENTERED before the function body runs."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 19,
+      "title": "The vault calls the untrusted asset",
+      "text": "With the lock held, mintMultiple calls transferFrom on the malicious asset, which calls back into vault.mint(1)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 42,
+      "occurrence": 2,
+      "title": "Fix: the re-entry hits the lock",
+      "text": "mint's nonReentrant check reads _ENTERED and reverts with Reentrant call. The revert propagates through the asset and mintMultiple, so run() reverts: rebaseCount stays 0 and no temporary imbalance can be observed or used."
     }
   ]
 }

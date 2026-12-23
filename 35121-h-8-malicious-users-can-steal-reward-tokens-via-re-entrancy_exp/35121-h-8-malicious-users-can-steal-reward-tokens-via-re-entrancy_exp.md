@@ -137,10 +137,8 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed Rewarder. "Go to the fix" stops in the Rewarder's nested `claim()`
-(the inner call frame that reverts), where the `nonReentrant` check on line 7 refuses the
-re-entrant call. The exploit creates the Rewarder at run time and the Playground has no source map
-for it, so the Source pane keeps the calling line in `onReward()` highlighted; the fix's lines are
-6-8 of the same file.
+(the inner call frame that reverts) and highlights the `nonReentrant` check on line 7 of the
+Rewarder, which refuses the re-entrant call.
 
 ## How to reproduce
 

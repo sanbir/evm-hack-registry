@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/17856-degate-arbitrary-token-balance-check.sol",
-      "patched": "patch/src/test/17856-degate-arbitrary-token-balance-check.sol"
+      "patched": "patch/src/test/17856-degate-arbitrary-token-balance-check.sol",
+      "sourceViews": [
+        {
+          "contractName": "ExchangeV3",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/17856-degate-arbitrary-token-balance-check_patch.sol",
@@ -22,10 +28,10 @@
     "label": "Reverts with deposit was not credited: the 100 deposit is credited at the 90 that arrived, so no unbacked credit is created"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 47,
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 25,
     "title": "Fix: the deposit credits only what arrived",
-    "text": "The fix is ExchangeV3 line 25 in the same file (marked +): deposit credits physicalBalance - beforeBalance, the 90 that arrived after the 10% burn, not the nominal 100. The ExchangeV3 that Exploit's constructor creates has no source view in this Playground, so the locator stops on this call, which runs the patched deposit. Credit and holdings stay equal at 90."
+    "text": "deposit now credits physicalBalance - beforeBalance, the 90 that arrived after the 10% burn, not the nominal 100. The token's checkBalance flag is still off, so line 23 is skipped as before; the credit is correct anyway. Credit and holdings stay equal at 90."
   },
   "story": [
     {
@@ -41,10 +47,16 @@
       "text": "addToken registers the token with checkBalance = false, as in the vulnerable run. The fix does not depend on the owner turning the flag on in time."
     },
     {
-      "contract": "exploit",
-      "line": 47,
-      "title": "Fix: the deposit credits what arrived",
-      "text": "deposit(token, 100): only 90 arrives (the token burns 10%). The patched deposit (ExchangeV3 line 25) credits the measured change, 90, instead of 100, so creditedBalance equals physicalBalance."
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 22,
+      "title": "Balance check still skipped",
+      "text": "deposit(token, 100): only 90 arrives (the token burns 10%). checkBalance is false for this token, so the opt-in check on line 23 does not run, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 25,
+      "title": "Fix: credit the measured change",
+      "text": "The patched line credits physicalBalance - beforeBalance = 90 instead of the nominal 100, so creditedBalance equals physicalBalance."
     },
     {
       "contract": "exploit",

@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/17095-origin-marketplace-repeated-withdraw.sol",
-      "patched": "patch/src/test/17095-origin-marketplace-repeated-withdraw.sol"
+      "patched": "patch/src/test/17095-origin-marketplace-repeated-withdraw.sol",
+      "sourceViews": [
+        {
+          "contractName": "Marketplace",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/17095-origin-marketplace-repeated-withdraw_patch.sol",
@@ -22,11 +28,10 @@
     "label": "Reverts with listing was not withdrawn repeatedly: the six withdrawals pay 20, not 120, and the marketplace keeps its 100 reserve"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 38,
-    "occurrence": 4,
-    "title": "Fix: the second withdrawal pays nothing",
-    "text": "The first withdrawListing call refunded the 20 deposit and set listingDeposit to 0 before moving it. This repeat passes the depositManager check as before, but the deposit it reads is now 0, so it moves 0 out of the marketplace. The Marketplace is created by the exploit and has no source view here; the changed lines are in View the fix."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 20,
+    "title": "Fix: the deposit is zeroed before it is paid out",
+    "text": "The first withdrawListing call has copied the 20 deposit into the local `deposit`. Line 20 sets `listingDeposit` to 0 before any balance moves, so this call refunds the 20 and every later call reads a deposit of 0."
   },
   "story": [
     {
@@ -36,17 +41,24 @@
       "text": "run() starts as before. The listing adds 20 to the marketplace's 100 reserve and names the exploit as deposit manager."
     },
     {
-      "contract": "exploit",
-      "line": 38,
-      "title": "First withdrawal refunds the deposit",
-      "text": "withdrawListing copies the 20 deposit to a local, zeroes listingDeposit, then pays the 20 to the exploit. The reserve is back to 100."
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 20,
+      "title": "Fix: first withdrawal zeroes the deposit",
+      "text": "withdrawListing copies the 20 deposit to a local, sets `listingDeposit` to 0, then credits the 20 to the exploit. The reserve is back to 100."
     },
     {
-      "contract": "exploit",
-      "line": 38,
-      "occurrence": 4,
-      "title": "Fix: the repeat withdrawal pays 0",
-      "text": "The second call passes the depositManager check, but listingDeposit is 0 now, so nothing leaves the marketplace. The remaining four calls are the same."
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 19,
+      "occurrence": 2,
+      "title": "The repeat withdrawal reads a deposit of 0",
+      "text": "The second call passes the `depositManager` check as before, but `listingDeposit` is 0 now, so `deposit` is 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 22,
+      "occurrence": 3,
+      "title": "Nothing more is paid out",
+      "text": "The repeat credits 0 and the reserve stays at 100. The remaining four calls are the same."
     },
     {
       "contract": "exploit",

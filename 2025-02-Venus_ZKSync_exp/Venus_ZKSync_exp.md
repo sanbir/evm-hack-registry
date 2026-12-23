@@ -499,9 +499,9 @@ The PoC's original fork test, `test/Venus_ZKSync_exp.sol`, still fails in `setUp
 **How to reproduce** below).
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the capped price. "Go to the fix" lands on the self-liquidation call that now
-reverts: the fix is inside the debt market, but its shim at vUSDM has no source view in the
-Playground, so the highlight is the call into it. "View the fix" shows the capped `_priceWusdm1e18()`.
+same attack against the capped price. "Go to the fix" lands in the debt market at vUSDM, on the
+`min(live rate, cap)` return of `_priceWusdm1e18()` during `liquidateBorrow()`, where the donated
+1.25 rate is cut back to the 1.00 cap just before the health check reverts.
 
 ---
 

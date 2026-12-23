@@ -103,8 +103,9 @@ for DS, both in [PR 280](https://github.com/Cork-Technology/Depeg-swap/pull/280)
 **Why it stops the exploit.** The attack needs a third party to submit the victim's permit
 with `amountOutMin = 0` after dumping 50 RA. On the original router that swap clears and the
 victim receives 4.166 DS against a fair quote of 9.090 DS. With the fix the Attacker is not
-the permit owner, so `swapRaforDs` reverts with `not permit owner`. The revert unwinds the
-dump as well: the victim keeps 10 RA, the pool stays 100/100, and the attacker extracts no DS.
+the permit owner, so `swapRaforDs` reverts with `not permit owner`. The revert propagates
+through `manipulateAndSwap` and `run()`, so the dump is undone with it: after the transaction the
+victim still has 10 RA, the pool is back at 100/100, and the attacker holds no DS.
 The permit owner can still swap and still set `amountOutMin`.
 
 **Provenance.** Cantina recommended not allowing `amountOutMin` when any party can submit a
@@ -129,6 +130,6 @@ forge test --offline -vv
 | `test_patched_ownerPermitSwapStillWorks` (functionality) | PASS: owner receives the fair 9.090 DS; a min above the quote still reverts `InsufficientOutputAmount` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed router. The router has no source map in the Playground, so "Go to
-the fix" stops on the `run()` call that now reverts; the added `require` on line 158 is marked
-in the same Source pane.
+same attack against the fixed router. "Go to the fix" stops on the added `require` on line 158
+of `FlashSwapRouter.swapRaforDs`. At that step the dump has already run (pool 150 RA / 66.67 DS,
+Attacker 33.33 DS); the `require` fails and the whole transaction reverts, dump included.

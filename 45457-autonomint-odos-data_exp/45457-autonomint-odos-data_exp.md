@@ -114,10 +114,8 @@ forge test --offline -vv
 | `test_patched_otherBorrowerCannotReusePayload` (functionality) | PASS: an account without that position cannot submit the 0.05 ether payload |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" stops on the `bug.execute(999)` call that now
-reverts. The added check itself is line 7 of the same file (`Vulnerable.execute`, marked as
-changed); the step sits on the calling line because the Playground has no source view for the
-`Vulnerable` instance the exploit creates.
+same attack against the fixed code. "Go to the fix" stops inside the patched `Vulnerable.execute`
+on the added `require` (line 7, marked as changed), where the 999-wei payload is rejected.
 
 ## How to reproduce
 

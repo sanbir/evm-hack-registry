@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
-      "patched": "patch/src/test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol"
+      "patched": "patch/src/test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+      "sourceViews": [
+        {
+          "contractName": "Rewarder",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy_patch.sol",
@@ -24,16 +30,34 @@
   },
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+    "line": 7,
     "occurrence": 2,
     "title": "Fix: the lock refuses the nested claim",
-    "text": "This is the Rewarder's second `claim()`, the one the exploit sends from inside `onReward()` while the first claim is still open. The patched modifier (line 7) runs `require(!_entered, \"ReentrancyGuard: reentrant call\")` first; the outer claim still holds the lock, so this frame reverts before the callback or the payout. The exploit creates the Rewarder at run time and the Playground has no source map for it, so the Source pane keeps the calling line in `onReward()` highlighted; the changed lines are 6-8 of the same file. The revert unwinds the whole run: `payouts` stays 0 instead of reaching 200."
+    "text": "This is the Rewarder's second `claim()`, the one the exploit sends from inside `onReward()` while the first claim is still open. The `nonReentrant` modifier runs `require(!_entered, \"ReentrancyGuard: reentrant call\")` first; the outer claim still holds the lock, so this frame reverts before the callback or the payout. The revert unwinds the whole run: `payouts` stays 0 instead of reaching 200."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 14,
       "title": "Same attack: run() claims the reward",
-      "text": "run() calls `rewarder.claim(address(this))` exactly as before. The patched claim takes the lock first, then calls back into the receiver before marking the claim as done, as the original did."
+      "text": "run() calls `rewarder.claim(address(this))` exactly as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+      "line": 7,
+      "occurrence": 1,
+      "title": "The outer claim takes the lock",
+      "text": "The patched `claim()` enters `nonReentrant`: `_entered` is false, so the check passes and the modifier sets `_entered = true` for the rest of the call."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+      "line": 10,
+      "occurrence": 1,
+      "title": "The callback still runs before the claim is booked",
+      "text": "As on the original code, `claim()` calls `onReward()` on the receiver before it sets `claimed` and adds to `payouts`. The fix does not reorder this; the lock is what protects it."
     },
     {
       "contract": "exploit",
@@ -43,9 +67,11 @@
     },
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+      "line": 7,
       "occurrence": 2,
       "title": "Fix: the lock refuses the second claim",
-      "text": "Execution enters the Rewarder's nested `claim()`. The lock taken by the outer claim is still set, so `nonReentrant` (line 7) reverts with `ReentrancyGuard: reentrant call` before the callback or the payout. The Rewarder has no source map here, so the Source pane shows the calling line in `onReward()`."
+      "text": "The nested `claim()` enters `nonReentrant` again. `_entered` is still true from the outer claim, so `require(!_entered, ...)` reverts with `ReentrancyGuard: reentrant call` before the callback or the payout."
     },
     {
       "contract": "exploit",

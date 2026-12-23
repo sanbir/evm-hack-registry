@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/63167-ammplify-maker-spot-price.sol",
-      "patched": "patch/src/test/63167-ammplify-maker-spot-price.sol"
+      "patched": "patch/src/test/63167-ammplify-maker-spot-price.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x11ad8891a4d8f7ea85c9aa3c91e171963c7054a1"
+        }
+      ]
     }
   ],
   "test": "test/63167-ammplify-maker-spot-price_patch.sol",
@@ -22,11 +28,12 @@
     "label": "Completes without effect: the 100-unit deposit is valued at 10000 (fair price 100), not 100, so success stays false"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 4,
+    "contract": "0x11ad8891a4d8f7ea85c9aa3c91e171963c7054a1",
+    "file": "test/63167-ammplify-maker-spot-price.sol",
+    "line": 7,
+    "occurrence": 5,
     "title": "Fix: the deposit is valued at the TWAP, not the pushed-down spot price",
-    "text": "The changed code is `depositMaker` in `Vulnerable`, line 7 of this file (marked +): it now returns `amount * max(spotPrice, twapPrice)`. The exploit creates `Vulnerable` itself and the Playground has no separate source view for that instance, so the marker sits on the exploit line that calls it. The swap just moved the spot price to 1, but the TWAP still holds the pre-swap 100, so `bug.depositMaker(100)` is valued at 100 * 100 = 10000. The check `== 100` is false and `success` stays false."
+    "text": "`depositMaker` now returns `amount * max(spotPrice, twapPrice)`. The swap just moved the spot price to 1, but the TWAP still holds the pre-swap 100, so `spotPrice > twapPrice` is false and the deposit of 100 is valued at 100 * 100 = 10000, the same as without the swap."
   },
   "story": [
     {
@@ -36,18 +43,20 @@
       "text": "`attack()` starts as before. The pool's spot price and its TWAP are both 100."
     },
     {
-      "contract": "exploit",
-      "line": 19,
+      "contract": "0x11ad8891a4d8f7ea85c9aa3c91e171963c7054a1",
+      "file": "test/63167-ammplify-maker-spot-price.sol",
+      "line": 7,
       "occurrence": 2,
       "title": "The swap still moves the spot price to 1",
-      "text": "`bug.manipulate(1)` stands for the attacker's swap. The spot price drops to 1, but this first swap of the block first records the pre-swap price, 100, as the TWAP observation."
+      "text": "`manipulate(1)` stands for the attacker's swap. As the first swap of the block it first records the pre-swap price, 100, as the TWAP observation, then sets the spot price to 1."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 4,
+      "contract": "0x11ad8891a4d8f7ea85c9aa3c91e171963c7054a1",
+      "file": "test/63167-ammplify-maker-spot-price.sol",
+      "line": 7,
+      "occurrence": 5,
       "title": "Fix: the deposit is priced at the larger of spot and TWAP",
-      "text": "`bug.depositMaker(100)` runs the patched line 7 of `Vulnerable` (marked + above): it takes `max(1, 100) = 100` as the price and values the deposit at 10000, the same as without the swap. The marker is on this calling line because the created `Vulnerable` has no source view of its own."
+      "text": "`depositMaker(100)` compares the spot price 1 with the TWAP 100 and takes 100, so the deposit is valued at 10000, not 100."
     },
     {
       "contract": "exploit",

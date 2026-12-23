@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/19123-yield-ninja-withdraw-accounting.sol",
-      "patched": "patch/src/test/19123-yield-ninja-withdraw-accounting.sol"
+      "patched": "patch/src/test/19123-yield-ninja-withdraw-accounting.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x609fc4cc943c6aa90a584ecb84d552bb64a6983f"
+        }
+      ]
     }
   ],
   "test": "test/19123-yield-ninja-withdraw-accounting_patch.sol",
@@ -22,11 +28,11 @@
     "label": "Completes without effect: withdrawing 10 shares lowers assets from 100 to 90 along with shares, so the stale 100 never appears and success stays false"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 2,
+    "contract": "0x609fc4cc943c6aa90a584ecb84d552bb64a6983f",
+    "line": 7,
+    "occurrence": 6,
     "title": "Fix: the withdrawal debits the 10 underlying the shares are worth",
-    "text": "This call runs the patched `Vulnerable.withdraw`, line 7 of this file (marked as changed above): it computes `r = 10 * 100 / 100 = 10` before burning, burns the 10 shares and subtracts `r` from `assets`, so both drop from 100 to 90. On the original code only the shares were burned and `assets` stayed at 100. `Vulnerable` is created by the exploit's constructor and has no source view of its own, so the step stops on this call."
+    "text": "This is `assets -= r` in the patched `withdraw(10)`: `r = 10 * 100 / 100 = 10` was computed before the burn, the 10 shares are already burned, and now the 10 underlying they are worth leave the record too, so `assets` drops from 100 to 90 along with `shares`. On the original code only the shares were burned and `assets` stayed at 100."
   },
   "story": [
     {
@@ -36,11 +42,18 @@
       "text": "`attack()` runs the same steps as in the vulnerable run: withdraw 10 shares, then read shares and assets back. The vault starts at 100 shares and 100 underlying."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 2,
+      "contract": "0x609fc4cc943c6aa90a584ecb84d552bb64a6983f",
+      "line": 7,
+      "occurrence": 4,
+      "title": "The burned shares are valued first",
+      "text": "`withdraw(10)` computes `r = amount * assets / shares = 10 * 100 / 100 = 10` while the vault still holds 100 shares and 100 underlying."
+    },
+    {
+      "contract": "0x609fc4cc943c6aa90a584ecb84d552bb64a6983f",
+      "line": 7,
+      "occurrence": 6,
       "title": "Fix: the burned shares' underlying is debited",
-      "text": "`bug.withdraw(10)` burns 10 shares and subtracts the 10 underlying they are worth from `assets`. The record of underlying now matches what is still in the vault."
+      "text": "After burning the 10 shares, `assets -= r` subtracts the 10 underlying they are worth. Both records now read 90, matching what is still in the vault."
     },
     {
       "contract": "exploit",

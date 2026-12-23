@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/17097-origin-malicious-erc20-finalization-dos.sol",
-      "patched": "patch/src/test/17097-origin-malicious-erc20-finalization-dos.sol"
+      "patched": "patch/src/test/17097-origin-malicious-erc20-finalization-dos.sol",
+      "sourceViews": [
+        {
+          "contractName": "OriginMarketplace",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/17097-origin-malicious-erc20-finalization-dos_patch.sol",
@@ -22,10 +28,10 @@
     "label": "Reverts with \"malicious currency did not block finalization\": the offer finalizes despite the malicious currency, so the settlement DoS never happens"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 64,
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 26,
     "title": "Fix: finalize() settles without calling the currency",
-    "text": "The exploit calls marketplace.finalize() exactly as before, and the call now returns. In the patched finalize() (lines 24-28 of this file) the line that runs in place of the token transfer is line 26, owed[currency][msg.sender] += value: it credits the 100-unit payout and sets finalized = true without calling the malicious token. The marketplace is created by the Exploit's constructor during the run, so the Playground has no separate source view for it; the fix is therefore shown at this call into it, the last line the exploit runs before the patched code."
+    "text": "The exploit calls marketplace.finalize() exactly as before. In the patched finalize() this line runs where the token transfer used to be: it credits the 100-unit payout to owed[currency][msg.sender], and the next line sets finalized = true. No call reaches the malicious token, so finalize() returns normally."
   },
   "story": [
     {
@@ -41,10 +47,10 @@
       "text": "The exploit tries to settle the offer through this.finalize(), expecting the malicious transfer to make it fail."
     },
     {
-      "contract": "exploit",
-      "line": 64,
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 26,
       "title": "Fix: finalize() makes no currency call",
-      "text": "This call enters the patched finalize(), which runs line 26 (owed[currency][msg.sender] += value) and sets finalized without touching the token. The created marketplace has no source view of its own, so the step is shown at the exploit's call. The payout is pulled later with withdraw(token), the only place the token's transfer can still revert."
+      "text": "The patched finalize() credits the 100-unit payout to owed[currency][msg.sender] and sets finalized without touching the token. The payout is pulled later with withdraw(token), the only place the token's transfer can still revert."
     },
     {
       "contract": "exploit",

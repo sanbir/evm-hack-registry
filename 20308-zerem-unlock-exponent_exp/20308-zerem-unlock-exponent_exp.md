@@ -91,7 +91,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `locked` is 0, `success` is 0, `unlockExponent` stays 2 |
 | `test_patched_linearUnlockReleasesAll` (functionality) | PASS: one `unlock` takes `locked` from 100 to 0; a second call stays at 0 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the return from `bug.unlock()` in `attack()`, after which `locked` is 0 instead of 50; the changed line itself, `Vulnerable.unlock` on line 7, is marked in the Source pane, because the `Vulnerable` instance the exploit creates has no step view of its own.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" opens the `Vulnerable` contract the exploit creates and stops on line 7 inside `unlock()`, where the patched `locked -= locked / 1` stores 0 instead of 50.
 
 ## How to reproduce
 

@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/63647-rwfx-undercollateralized-underflow.sol",
-      "patched": "patch/src/test/63647-rwfx-undercollateralized-underflow.sol"
+      "patched": "patch/src/test/63647-rwfx-undercollateralized-underflow.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x918eec8f5c40a3285e0fbcaf25bd157b8d6177d5"
+        }
+      ]
     }
   ],
   "test": "test/63647-rwfx-undercollateralized-underflow_patch.sol",
@@ -22,11 +28,10 @@
     "label": "Completes without effect: with collateral 1 and debt 2, loadSwapState returns 0 instead of reverting, so success stays false (no ETH moves in this model, profit 0)"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
+    "contract": "0x918eec8f5c40a3285e0fbcaf25bd157b8d6177d5",
+    "line": 7,
     "title": "Fix: loadSwapState answers 0 instead of reverting",
-    "text": "The changed line is `Vulnerable` line 7, higher up in this file (marked + in View the fix): `if (collateral <= debt) return 0;` before the subtraction. The Playground has no source view for the `Vulnerable` instance that the exploit creates, so the marker sits on this call in `attack()`, the moment that check runs with `collateral` 1 and `debt` 2. It returns 0, so `1 - 2` is never evaluated and the call no longer reverts.",
-    "occurrence": 2
+    "text": "`loadSwapState()` now checks `if (collateral <= debt) return 0;` before the subtraction. With `collateral` 1 and `debt` 2 the check is true, so the function returns 0, `1 - 2` is never evaluated, and the call no longer reverts."
   },
   "story": [
     {
@@ -39,14 +44,13 @@
       "contract": "exploit",
       "line": 19,
       "title": "The exploit asks for the swap state",
-      "text": "It encodes a `loadSwapState()` call, the model of `Treasury._loadSwapState()`, which Market operations such as `mintXToken` and `addBaseToken` run first."
+      "text": "It calls `loadSwapState()`, the model of `Treasury._loadSwapState()`, which Market operations such as `mintXToken` and `addBaseToken` run first."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 2,
-      "title": "The call reaches the patched check",
-      "text": "`attack()` issues `loadSwapState()` here while `debt` (2) exceeds `collateral` (1). In the callee, `Vulnerable` line 7 of this file, `if (collateral <= debt) return 0;` now runs before the subtraction (no source view for the created instance, so the step is shown at the call)."
+      "contract": "0x918eec8f5c40a3285e0fbcaf25bd157b8d6177d5",
+      "line": 7,
+      "title": "The patched check runs",
+      "text": "In `Vulnerable`, `if (collateral <= debt) return 0;` runs before the subtraction. `debt` (2) exceeds `collateral` (1), so it returns 0 instead of underflowing."
     },
     {
       "contract": "exploit",

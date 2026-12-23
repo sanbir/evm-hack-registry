@@ -129,10 +129,9 @@ forge test --offline -vv
 | `test_patched_subscribeAndUnsubscribeStillWork` (gauge still works) | PASS: two positions subscribe (12e21 booked); unsubscribing one removes exactly its 5e21; re-subscribing works |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed gauge. "Go to the fix" stops in the gauge's `unsubscribeHeavy()` frame
-under the adapter's `notifyUnsubscribe`, which now only removes the liquidity and position state. The
-exploit creates the gauge at run time and the Playground has no source map for it, so that frame shows
-as bytecode only; the changed lines are in "View the fix".
+same attack against the fixed gauge. "Go to the fix" stops on `poolLiquidity[pid] -= liq;` in the
+gauge's `unsubscribeHeavy()`, called from the adapter's `notifyUnsubscribe`: the reward walk is gone,
+and the cleanup only removes the liquidity and the position state.
 
 ## Taxonomy
 

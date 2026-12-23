@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/38492-karak-increase-balance-shares.sol",
-      "patched": "patch/src/test/38492-karak-increase-balance-shares.sol"
+      "patched": "patch/src/test/38492-karak-increase-balance-shares.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x3301c1c7e2210f1ce1953657e99c21f40fd4225e"
+        }
+      ]
     }
   ],
   "test": "test/38492-karak-increase-balance-shares_patch.sol",
@@ -22,11 +28,11 @@
     "label": "Completes without effect: the 100-unit balance increase mints 100 shares instead of the halved 50, so success stays false (no ETH moves in this model, profit 0)"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 2,
+    "contract": "0x3301c1c7e2210f1ce1953657e99c21f40fd4225e",
+    "line": 7,
+    "occurrence": 3,
     "title": "Fix: the full 100 shares are minted",
-    "text": "The changed line is line 7 above, `Vulnerable.increaseBalance`: `shares += amount / 2` became `shares += amount`. The Playground has no source view for the `Vulnerable` instance that the exploit creates in its constructor (it shows this file only as the exploit's source), so the fix marker stops on the call that runs it. `bug.increaseBalance(100)` now mints 100 shares for 100 assets, the rate before the deposit; the original code minted `100 / 2 = 50`, because in the real vault the deposit was already counted in totalAssets when the shares were priced."
+    "text": "`increaseBalance` now runs `shares += amount`, so `bug.increaseBalance(100)` mints 100 shares for 100 assets, the rate before the deposit. The original line minted `100 / 2 = 50`, because in the real vault the deposit was already counted in totalAssets when the shares were priced."
   },
   "story": [
     {
@@ -36,18 +42,18 @@
       "text": "`attack()` runs the same steps as in the vulnerable run: increase the node owner's balance by 100, then read the shares back."
     },
     {
-      "contract": "exploit",
-      "line": 19,
-      "occurrence": 2,
+      "contract": "0x3301c1c7e2210f1ce1953657e99c21f40fd4225e",
+      "line": 7,
+      "occurrence": 3,
       "title": "Fix: the increase is priced before it counts",
-      "text": "`bug.increaseBalance(100)` runs the patched line 7, `shares += amount`, and mints 100 shares. In the real `_increaseBalance` this is converting the assets to shares and minting them before `totalAssets += assets`."
+      "text": "The patched line 7, `shares += amount`, mints 100 shares. In the real `_increaseBalance` this is converting the assets to shares and minting them before `totalAssets += assets`."
     },
     {
-      "contract": "exploit",
-      "line": 19,
+      "contract": "0x3301c1c7e2210f1ce1953657e99c21f40fd4225e",
+      "line": 7,
       "occurrence": 4,
       "title": "The shares are read back",
-      "text": "The exploit calls `bug.shares()`. It returns 100, not the 50 the original code minted."
+      "text": "The exploit calls `bug.shares()`. The getter returns 100, not the 50 the original code minted."
     },
     {
       "contract": "exploit",

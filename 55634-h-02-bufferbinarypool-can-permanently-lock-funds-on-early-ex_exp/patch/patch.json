@@ -13,7 +13,13 @@
       "kind": "synthetic",
       "file": "src/core/BufferBinaryOptions.sol",
       "patched": "patch/src/src/core/BufferBinaryOptions.sol",
-      "exploitContractName": "BufferBinaryOptions"
+      "exploitContractName": "BufferBinaryOptions",
+      "sourceViews": [
+        {
+          "contractName": "BufferBinaryOptions",
+          "address": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e"
+        }
+      ]
     },
     {
       "kind": "synthetic",
@@ -28,12 +34,12 @@
     "label": "Reverts with no funds locked: lockedAmount returns to 0 after the partial early exercise, so the Playground check that 50.14 USDC stayed locked fails"
   },
   "fix": {
-    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-    "file": "src/core/BufferBinaryPool.sol",
-    "line": 206,
-    "occurrence": 2,
-    "title": "Fix: send() unlocks the full 100 USDC option size",
-    "text": "The changed code is in BufferBinaryOptions._exercise (lines 395-399): it now calls pool.send(optionID, address(this), option.lockedAmount) instead of pool.send(optionID, user, profit). This Playground has no source view for the options contract (only the pool is mapped), so the locator stops here, on the pool line where the fix takes effect. send() still subtracts the amount sent, which is now the full 100 USDC, so lockedAmount returns to 0. The options contract then pays the 49.86 USDC profit to the user and returns the rest to the pool."
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "src/core/BufferBinaryOptions.sol",
+    "line": 395,
+    "title": "Fix: _exercise redeems the full 100 USDC option size",
+    "text": "`_exercise` now calls `pool.send(optionID, address(this), option.lockedAmount)` instead of `pool.send(optionID, user, profit)`. The pool's `send()` subtracts the amount it sends, which is now the full 100 USDC, so `lockedAmount` returns to 0. The options contract then pays the 49.86 USDC `profit` to the user and returns the remainder to the pool.",
+    "occurrence": 2
   },
   "story": [
     {
@@ -51,12 +57,36 @@
       "text": "unlock still takes the early-exercise path, so the Black-Scholes payout is a partial 49.86 USDC, below the 100 USDC locked size."
     },
     {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "src/core/BufferBinaryOptions.sol",
+      "line": 395,
+      "title": "Fix: redeem the full locked amount",
+      "text": "`_exercise` asks the pool to send the whole `option.lockedAmount` (100 USDC) to the options contract, not just the `profit`.",
+      "occurrence": 2
+    },
+    {
       "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
       "file": "src/core/BufferBinaryPool.sol",
       "line": 206,
       "occurrence": 2,
-      "title": "Fix: lockedAmount falls by the full 100 USDC",
-      "text": "send() still subtracts the amount sent. That amount is now 100 USDC, so lockedAmount returns to 0 even though the user received only 49.86 USDC."
+      "title": "lockedAmount falls by the full 100 USDC",
+      "text": "`send()` still subtracts the amount sent. That amount is now 100 USDC, so `lockedAmount` returns to 0."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "src/core/BufferBinaryOptions.sol",
+      "line": 396,
+      "title": "The user gets the 49.86 USDC profit",
+      "text": "The options contract forwards `profit` to the option holder.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "src/core/BufferBinaryOptions.sol",
+      "line": 398,
+      "title": "The remainder goes back to the pool",
+      "text": "The 50.14 USDC difference is transferred back to the pool, where it counts as free LP liquidity again.",
+      "occurrence": 3
     },
     {
       "contract": "exploit",

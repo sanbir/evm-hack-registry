@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/45460-autonomint-withdraw-accounting.sol",
-      "patched": "patch/src/test/45460-autonomint-withdraw-accounting.sol"
+      "patched": "patch/src/test/45460-autonomint-withdraw-accounting.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0x20a9bebb76bb07146fcb3a8748fab0cc0e6e5280"
+        }
+      ]
     }
   ],
   "test": "test/45460-autonomint-withdraw-accounting_patch.sol",
@@ -22,11 +28,11 @@
     "label": "Completes without effect: withdrawing the 10-unit deposit lowers the total from 100 to 90, not to the buggy 99, so success stays false"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
-    "occurrence": 2,
+    "contract": "0x20a9bebb76bb07146fcb3a8748fab0cc0e6e5280",
+    "line": 7,
+    "occurrence": 3,
     "title": "Fix: the whole 10-unit deposit is deducted from the total",
-    "text": "The fixed line is `Vulnerable.withdrawUser` on line 7 of this same file (marked +): `totalCdsDepositedAmount -= amount`. The `Vulnerable` instance the exploit creates has no source view of its own in this Playground, so the marker sits on the executed `bug.withdrawUser(10)` call that runs line 7. The total now drops from 100 to 90, by exactly the deposit that leaves; on the original code it dropped by only `10 / 10 = 1`, to 99."
+    "text": "`withdrawUser` now runs `totalCdsDepositedAmount -= amount` and stores the result. The total drops from 100 to 90, by exactly the deposit that leaves; on the original code it dropped by only `10 / 10 = 1`, to 99."
   },
   "story": [
     {
@@ -39,8 +45,15 @@
       "contract": "exploit",
       "line": 19,
       "occurrence": 2,
+      "title": "The exploit withdraws a 10-unit deposit",
+      "text": "The exploit calls `bug.withdrawUser(10)` on the `Vulnerable` pool it created."
+    },
+    {
+      "contract": "0x20a9bebb76bb07146fcb3a8748fab0cc0e6e5280",
+      "line": 7,
+      "occurrence": 3,
       "title": "Fix: the withdrawal deducts the full deposit",
-      "text": "`bug.withdrawUser(10)` runs the patched line 7 above (`totalCdsDepositedAmount -= amount`), which subtracts the whole remaining deposit, 10, so the total becomes 90 and matches the deposits still in the pool. The step is shown on this call because the created `Vulnerable` instance has no source view here."
+      "text": "Inside `withdrawUser`, the patched `totalCdsDepositedAmount -= amount` subtracts the whole remaining deposit, 10, and stores 90. That matches the deposits still in the pool."
     },
     {
       "contract": "exploit",

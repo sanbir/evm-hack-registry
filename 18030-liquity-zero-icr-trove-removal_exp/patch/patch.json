@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/18030-liquity-zero-icr-trove-removal.sol",
-      "patched": "patch/src/test/18030-liquity-zero-icr-trove-removal.sol"
+      "patched": "patch/src/test/18030-liquity-zero-icr-trove-removal.sol",
+      "sourceViews": [
+        {
+          "contractName": "SortedTroves",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/18030-liquity-zero-icr-trove-removal_patch.sol",
@@ -22,15 +28,15 @@
     "label": "Reverts with SortedTroves: ICR must be positive: the trove is never dropped from the list, so its collateral stays reachable"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 38,
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 14,
     "title": "Fix: the zero-ICR reInsert reverts",
-    "text": "This is the exploit's reInsert(trove, 0, ...) call, which now reverts. The fixed code is SortedTroves.reInsert in this same file: line 14, require(_newICR > 0, \"SortedTroves: ICR must be positive\"), marked as added further up. SortedTroves is created by the exploit's constructor and has no source view of its own in the Playground, so execution can only be anchored on this calling line. The revert also rolls back the removal reInsert had just done: the trove stays in the list and later collateral operations still find it."
+    "text": "reInsert now requires _newICR > 0 before reinserting the node. With ICR = 0 it reverts with SortedTroves: ICR must be positive, which also rolls back the removal on the line above: the trove stays in the list and later collateral operations still find it."
   },
   "story": [
     {
-      "contract": "exploit",
-      "line": 36,
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 8,
       "title": "Same run: open a trove in the sorted list",
       "text": "run() starts exactly as in the vulnerable run: SortedTroves records the trove (contains = true)."
     },
@@ -47,10 +53,16 @@
       "text": "The same call as in the vulnerable run: the trove's ICR has dropped to zero and the list is asked to move it."
     },
     {
-      "contract": "exploit",
-      "line": 38,
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 13,
+      "title": "reInsert removes the node first",
+      "text": "As before, reInsert clears contains for the trove before deciding where to put it back."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 14,
       "title": "Fix: the call reverts instead of dropping the trove",
-      "text": "reInsert now requires _newICR > 0 and reverts with SortedTroves: ICR must be positive. The whole run is rolled back: the trove is never left out of the list, addCollateral is never blocked, and confirmed stays false."
+      "text": "The new require(_newICR > 0) fails and reverts with SortedTroves: ICR must be positive. The whole run is rolled back: the trove is never left out of the list, addCollateral is never blocked, and confirmed stays false."
     }
   ]
 }

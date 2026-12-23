@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/45457-autonomint-odos-data.sol",
-      "patched": "patch/src/test/45457-autonomint-odos-data.sol"
+      "patched": "patch/src/test/45457-autonomint-odos-data.sol",
+      "sourceViews": [
+        {
+          "contractName": "Vulnerable",
+          "address": "0xece4412b3fef867b98e81988d04c508199c6b4c2"
+        }
+      ]
     }
   ],
   "test": "test/45457-autonomint-odos-data_patch.sol",
@@ -22,10 +28,11 @@
     "label": "Reverts with \"execute: payload not built for this position\": the 999-wei payload is refused and no partial swap is recorded"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 19,
+    "contract": "0xece4412b3fef867b98e81988d04c508199c6b4c2",
+    "file": "test/45457-autonomint-odos-data.sol",
+    "line": 7,
     "title": "Fix: execute() refuses a payload built for another position",
-    "text": "The added check is line 7 of this same file, in the patched `Vulnerable.execute` (marked +): `require(assembledAmount == positionAmountToSwap[msg.sender], ...)`. The exploit's position has 0.05 ether of collateral to swap, but this call passes a payload for 999 wei, so `execute` reverts with \"execute: payload not built for this position\" and `output` stays 0. The step stops on this calling line because the Playground has no source view for the `Vulnerable` instance the exploit creates in its constructor, so execution inside it cannot be shown line by line."
+    "text": "The added `require(assembledAmount == positionAmountToSwap[msg.sender], ...)` in the patched `Vulnerable.execute`. The exploit's position has 0.05 ether of collateral to swap, but this call passes a payload for 999 wei, so `execute` reverts with \"execute: payload not built for this position\" and `output` stays 0."
   },
   "story": [
     {
@@ -37,8 +44,15 @@
     {
       "contract": "exploit",
       "line": 19,
+      "title": "The payload goes to execute()",
+      "text": "`bug.execute(999)` calls the patched `Vulnerable` with the foreign 999-wei payload."
+    },
+    {
+      "contract": "0xece4412b3fef867b98e81988d04c508199c6b4c2",
+      "file": "test/45457-autonomint-odos-data.sol",
+      "line": 7,
       "title": "Fix: the foreign payload is rejected",
-      "text": "`bug.execute(999)` enters the patched `execute` (line 7 above) and hits the position check: 999 is not the 0.05 ether this position must swap, so it reverts with \"execute: payload not built for this position\". The step stays on this call because the created `Vulnerable` has no source view. The whole `attack()` is rolled back: no partial swap is recorded and no collateral is left stranded."
+      "text": "The position check fails: 999 is not the 0.05 ether this position must swap, so `execute` reverts with \"execute: payload not built for this position\". The whole `attack()` is rolled back: no partial swap is recorded and no collateral is left stranded."
     }
   ]
 }

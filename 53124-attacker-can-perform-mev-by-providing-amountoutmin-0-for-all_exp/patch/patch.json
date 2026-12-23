@@ -12,21 +12,26 @@
     {
       "kind": "synthetic",
       "file": "test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol",
-      "patched": "patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol"
+      "patched": "patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol",
+      "sourceViews": [
+        {
+          "contractName": "FlashSwapRouter",
+          "address": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e"
+        }
+      ]
     }
   ],
   "test": "test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "not permit owner",
-    "label": "Reverts with not permit owner: victim keeps 10 RA, the pool stays 100/100, attacker extracts no DS"
+    "label": "Reverts with not permit owner: the whole attack transaction is rolled back, so the victim keeps its 10 RA and the attacker keeps no DS"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 242,
-    "occurrence": 4,
-    "title": "Fix: the router's require(msg.sender == user) reverts the swap",
-    "text": "FlashSwapRouter.swapRaforDs now starts with require(msg.sender == user, \"not permit owner\") (line 158, marked as added). The Attacker is not the permit owner, so this require reverts and unwinds the dump: the victim still holds 10 RA, the pool stays 100/100, and the attacker extracts no DS. The router has no source map in this Playground (only the Exploit and MockAMM are mapped), so the fix is shown where the reverted call returns to run()."
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 158,
+    "title": "Fix: swapRaforDs rejects a caller who is not the permit owner",
+    "text": "The new require(msg.sender == user, \"not permit owner\") runs before the permit is used. msg.sender is the Attacker contract and user is the Victim, so it reverts. At this step the dump has already gone through (the pool holds 150 RA and 66.67 DS, the Attacker holds 33.33 DS). The revert propagates through manipulateAndSwap and run(), so the whole transaction reverts and the dump is undone with it: the victim keeps 10 RA and the attacker keeps no DS."
   },
   "story": [
     {
@@ -56,15 +61,14 @@
     {
       "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
       "line": 133,
-      "title": "Dump pays the attacker DS, then the swap is attempted",
-      "text": "dumpRa sends the attacker 33.333 DS. The Attacker then calls swapRaforDs as a third party."
+      "title": "Dump pays the attacker DS, then the permit swap is tried",
+      "text": "dumpRa sends the Attacker 33.33 DS and leaves the pool at 150 RA / 66.67 DS. The Attacker then calls the router's swapRaforDs with the victim's permit and amountOutMin = 0."
     },
     {
-      "contract": "exploit",
-      "line": 242,
-      "occurrence": 4,
-      "title": "Fix: the call reverts, victim keeps 10 RA",
-      "text": "The router's require(msg.sender == user) on line 158 fails: the Attacker is not the permit owner, so the swap reverts with not permit owner. The dump is rolled back with it: victim RA stays 10, pool stays 100/100, attacker holds no DS."
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 158,
+      "title": "Fix: only the permit owner may submit the swap",
+      "text": "require(msg.sender == user) fails because the caller is the Attacker, not the Victim. The swap reverts with not permit owner, the revert unwinds the whole transaction including the dump, and the victim's 10 RA never leave its balance."
     }
   ]
 }

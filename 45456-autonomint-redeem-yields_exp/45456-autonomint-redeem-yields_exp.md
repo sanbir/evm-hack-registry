@@ -110,10 +110,9 @@ forge test --offline -vv
 | `test_patched_selfRedeemStillWorks` (functionality) | PASS: a user redeeming for itself succeeds, other accounts untouched, over-redeeming still reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. The changed line is line 7 of the same file (the new
-`require` in `Vulnerable.redeemYields`, marked as added). "Go to the fix" stops on the
-`redeemYields(0xBEEF, 10)` call in `attack()` as its revert comes back, because the `Vulnerable`
-instance the `Exploit` creates has no source view of its own in the Playground.
+same attack against the fixed contract. "Go to the fix" opens `Vulnerable.redeemYields` on line 7,
+where the added `require` compares the caller (the `Exploit`) with `0xBEEF` and fails, before any
+bond is debited.
 
 ## How to reproduce
 

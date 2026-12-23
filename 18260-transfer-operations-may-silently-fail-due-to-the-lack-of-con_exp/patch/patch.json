@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol",
-      "patched": "patch/src/test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol"
+      "patched": "patch/src/test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol",
+      "sourceViews": [
+        {
+          "contractName": "Pool",
+          "address": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4"
+        }
+      ]
     }
   ],
   "test": "test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con_patch.sol",
@@ -22,10 +28,10 @@
     "label": "Reverts with Token has no code: the swap is rolled back, the 1000 input tokens never reach the pool"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 41,
-    "title": "Fix: the swap into a token with no code reverts",
-    "text": "The added checks are lines 16 and 21 above (Transfers.safeTransfer and safeTransferFrom). They run inside the Pool that run() creates, and that Pool has no source view in this Playground, so the fix stops on the pool.swap call that reaches them. Inside swap(), safeTransferFrom passes the new check (the input token has code) and takes the 1000 input tokens. safeTransfer on 0xBEEF, which has no code, then fails require(token.code.length > 0) with \"Token has no code\" instead of the call returning success. The revert unwinds the input transfer too, so the swapper is not charged for an output that never arrives."
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 16,
+    "title": "Fix: the transfer to a token with no code reverts",
+    "text": "`safeTransfer` now checks `token.code.length > 0` before the low-level call. In `swap()`, `safeTransferFrom` has already passed the same check on line 21 (the input token has code) and taken the 1000 input tokens. The output token is `0xBEEF`, which has no code, so this `require` fails with \"Token has no code\" instead of the call returning success. The revert unwinds the input transfer too, so the swapper is not charged for an output that never arrives."
   },
   "story": [
     {
@@ -38,7 +44,7 @@
       "contract": "exploit",
       "line": 39,
       "title": "Deploy the pool",
-      "text": "The Pool is deployed with the patched Transfers library linked in."
+      "text": "The Pool is deployed with the patched Transfers library inlined."
     },
     {
       "contract": "exploit",
@@ -49,8 +55,20 @@
     {
       "contract": "exploit",
       "line": 41,
-      "title": "Fix: the swap to 0xBEEF reverts",
-      "text": "swap(input, 0xBEEF, 1000) pulls the input, then the output transfer checks 0xBEEF for code. There is none, so it reverts with \"Token has no code\" and the input transfer is rolled back: the pool holds 0 input tokens and no Proof event is emitted."
+      "title": "Swap 1000 input tokens for 0xBEEF",
+      "text": "The exploit calls `swap(input, 0xBEEF, 1000)`, the same call as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 21,
+      "title": "The input token passes the new check",
+      "text": "`safeTransferFrom` checks the input token for code. It has code, so the check passes and the 1000 input tokens move to the pool."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 16,
+      "title": "Fix: the output transfer to 0xBEEF reverts",
+      "text": "`safeTransfer` checks `0xBEEF` for code. There is none, so it reverts with \"Token has no code\". The input transfer is rolled back with it: the pool ends with 0 input tokens and no Proof event is emitted."
     }
   ]
 }

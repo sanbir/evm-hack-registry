@@ -134,9 +134,8 @@ forge test --offline -vv
 | `test_patched_supplyChangesAboveFixedBalancesStillWork` (functionality) | PASS: supply raised to 300 with no opted-out accounts; opt-out records 100 and a second opt-out reverts; a mint of 20 to the opted-out account brings the fixed total to 120; the supply can be cut to exactly 120 but not to 119, then raised to 500 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed token. "Go to the fix" stops on the `changeSupply(1)` call that now reverts. The token that `run()`
-creates has no source view of its own, so the new check is the `require` on line 25 of the same file,
-marked as added in the Source pane above that call.
+same run against the fixed token. "Go to the fix" stops inside the token that `run()` creates, on the
+new `require(newSupply >= nonRebasingSupply)` in `changeSupply`, where `changeSupply(1)` now reverts.
 
 ## How to reproduce
 

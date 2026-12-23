@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
-      "patched": "patch/src/test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol"
+      "patched": "patch/src/test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
+      "sourceViews": [
+        {
+          "contractName": "Treasury",
+          "address": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623"
+        }
+      ]
     }
   ],
   "test": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra_patch.sol",
@@ -22,38 +28,58 @@
     "label": "Reverts with ERC20 was recoverable: withdrawToken moved all 1000 fee tokens out of the Treasury, so nothing stayed locked"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 39,
-    "title": "Fix: withdrawToken now exists and succeeds",
-    "text": "This is the run's withdrawToken(token, caller, 1000) call into the Treasury. The fixed code is Treasury.withdrawToken in this same file, lines 24-29, marked as added further up: it checks that the caller is the owner (line 25; the owner immutable on line 16 is the deployer, here the Exploit), that the target is not zero and that the Treasury holds 1000, then line 28 transfers the 1000 fee tokens out. The Treasury is created by run() and has no source view of its own in the Playground, so execution can only be anchored on this calling line. The call now returns ok = true instead of failing on a missing function."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
+    "line": 28,
+    "title": "Fix: withdrawToken moves the fee tokens out",
+    "text": "This is the added Treasury.withdrawToken, reached by the run's withdrawToken(token, caller, 1000) call. The owner check (line 25; the owner is the deployer, here the Exploit), the zero-target check and the balance check have passed, and this line transfers the 1000 fee tokens to the target with a checked call. The call returns ok = true instead of failing on a missing function."
   },
   "story": [
     {
       "contract": "exploit",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
       "line": 36,
       "title": "Same run: deploy the Treasury",
       "text": "run() deploys the Treasury as before. The deployer, the Exploit, is now its owner."
     },
     {
       "contract": "exploit",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
       "line": 38,
       "title": "1000 fee tokens reach the Treasury",
       "text": "The fee token is minted straight to the Treasury, as fees paid in an ERC-20 would be."
     },
     {
       "contract": "exploit",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
       "line": 39,
-      "title": "Fix: withdrawToken exists and succeeds",
-      "text": "The same withdrawToken(token, caller, 1000) call now reaches the owner-only ERC-20 withdrawal, Treasury lines 24-29 of this file (marked as added). It checks the caller, the target and the balance, and line 28 transfers the 1000 tokens out: ok = true."
+      "title": "The recovery call",
+      "text": "The same withdrawToken(token, caller, 1000) call goes to the Treasury, which now has that function."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
+      "line": 25,
+      "title": "Owner check passes",
+      "text": "withdrawToken first requires msg.sender == owner. The caller is the Exploit, which deployed the Treasury, so the check passes."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
+      "line": 28,
+      "title": "Fix: the tokens are transferred out",
+      "text": "After the target and balance checks, the Treasury transfers the 1000 fee tokens to the target. The call returns ok = true."
     },
     {
       "contract": "exploit",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
       "line": 42,
       "title": "Proof: 0 locked, call succeeded",
       "text": "The Proof event reads the Treasury's token balance: 0 tokens left, tokenWithdrawalCallSucceeded = true."
     },
     {
       "contract": "exploit",
+      "file": "test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol",
       "line": 43,
       "title": "Nothing stayed locked",
       "text": "The run requires the withdrawal to fail and all 1000 tokens to remain. Both are false, so it reverts with ERC20 was recoverable."

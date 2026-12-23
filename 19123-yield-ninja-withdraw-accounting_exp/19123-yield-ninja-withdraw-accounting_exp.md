@@ -111,10 +111,9 @@ forge test --offline -vv
 | `test_patched_withdrawalsKeepAccountingInSync` (functionality) | PASS: withdrawals of 30, 25 and 45 take shares and assets together 100 → 70 → 45 → 0; withdrawing more shares than exist still reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" stops on the `bug.withdraw(10)` call in
-`attack()`, which now debits the underlying along with the shares. The changed line is line 7 of
-the same file, in `Vulnerable.withdraw`, marked a few lines above: the contract the exploit
-creates has no source view of its own, so the step stays on the call into it.
+same attack against the fixed contract. "Go to the fix" opens `Vulnerable.withdraw` (line 7, the
+changed line) at `assets -= r`, where the 10 underlying the burned shares are worth leave the
+record and `assets` drops from 100 to 90 along with `shares`.
 
 ## How to reproduce
 

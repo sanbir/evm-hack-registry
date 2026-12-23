@@ -107,8 +107,8 @@ forge test --offline -vv
 | `test_patched_priceUpdatesStayInSync` (functionality) | PASS: updates to 3500, 4000, 3000, 3000 are each recorded, and both chains agree after every one |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" stops on the `setA(200)` call, which now
-updates both chains.
+same attack against the fixed contract. "Go to the fix" stops inside `setA` in the `Vulnerable`
+contract, on the line that now writes the new price to both chains.
 
 ## How to reproduce
 

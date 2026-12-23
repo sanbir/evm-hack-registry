@@ -12,7 +12,13 @@
     {
       "kind": "synthetic",
       "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
-      "patched": "patch/src/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol"
+      "patched": "patch/src/test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "sourceViews": [
+        {
+          "contractName": "VaultEscrow",
+          "address": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5"
+        }
+      ]
     }
   ],
   "test": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a_patch.sol",
@@ -22,12 +28,12 @@
     "label": "Reverts with share price not inflated by donation: totalAssets stays 100 after the 100-token donation, the honest user is never trapped, and the sink is not marked"
   },
   "fix": {
-    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
-    "line": 284,
-    "occurrence": 8,
-    "title": "Fix: total assets no longer count the donated tokens",
-    "text": "The edited line is VaultEscrow.tvl() (line 181), which now reads internal assetBalance instead of balanceOf(escrow); the escrow has no source view in this replay, so the locator stops where the vault calls it. After the 100-token donation, this sum adds tvl() = L1 equity 100 + assetBalance 0, so totalAssets stays 100 instead of 200."
+    "line": 181,
+    "occurrence": 3,
+    "title": "Fix: tvl() reads internal assetBalance, not the token balance",
+    "text": "`VaultEscrow.tvl()` now takes `assetBalance` from its own storage instead of `balanceOf(escrow)`. The 100-token donation never incremented that value, so after the donation `tvl()` returns L1 equity 100 + 0 = 100 instead of 200, and `totalAssets` stays 100."
   },
   "story": [
     {
@@ -57,8 +63,16 @@
       "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
       "line": 284,
       "occurrence": 8,
+      "title": "The vault asks the escrow for its TVL",
+      "text": "`_totalEscrowValue` sums `escrow.tvl()` for each escrow, as before. The call goes to the patched escrow."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/61470-h-02-donated-tokens-are-never-deposited-into-vaults-pashov-a.sol",
+      "line": 181,
+      "occurrence": 3,
       "title": "Fix: tvl() ignores the donated balance",
-      "text": "The sum still asks escrow.tvl(), but the patched tvl() adds internal assetBalance, which the donation did not increase, so the escrow contributes 100 rather than 200."
+      "text": "The patched `tvl()` reads internal `assetBalance`, which the donation did not increase, so the escrow reports 100 (L1 equity) rather than 200."
     },
     {
       "contract": "exploit",
