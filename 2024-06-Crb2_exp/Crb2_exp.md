@@ -466,10 +466,7 @@ _shared/run_poc.sh 2024-06-Crb2_exp --disable-block-gas-limit --gas-limit 200000
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; EOA 0 USDT, pair keeps 48,246.81 USDT and its CRB2, CRB2's USDT unchanged |
 | `test_patched_dividendsPaidAfterHoldingPeriod` (dividends still work) | PASS: a holder who just bought is skipped in that block, then paid 0.0215 USDT by a round 61 s later |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed CRB2. "Go to the fix" jumps to the first dividend round that reaches
-the attacker's EOA after its CRB2 buy, where the 60-second check skips it; the replay then reverts
-at the 50,025 USDT flash-loan repayment.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

@@ -457,9 +457,7 @@ forked BSC block's gas limit is about 140M (without the flag both attack runs st
 | `test_patched_lpHandoffGivesNoShare` (patched code) | PASS: the same helper's share is 39,115 wei (its own dust LP) |
 | `test_patched_addAndRemoveLiquidityTracksShare` (functionality) | PASS: an honest LP adds 6,950.64 LP, removes half, receives its tokens and keeps a share equal to the 3,475.32 LP it still holds |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed OSN token. "Go to the fix" jumps to the cap in `_transfer`'s
-LP-remove branch, the first time a helper removes its sliver of the borrowed LP.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

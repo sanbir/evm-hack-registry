@@ -141,9 +141,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `nonce did not wrap`; with the counter at `type(uint256).max` a request still gets a nonzero holder id owned by the manager |
 | `test_patched_requestIdsStayUnique` (functionality) | PASS: 300 requests in a row get 300 distinct, nonzero holder ids; no counter is consumed |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed code. "Go to the fix" stops where `initiateWithdraw()` deploys the
-request's holder instead of incrementing the counter.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ## How to reproduce
 

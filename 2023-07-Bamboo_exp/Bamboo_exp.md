@@ -423,9 +423,7 @@ _shared/run_poc.sh 2023-07-Bamboo_exp --gas-limit 3000000000 -vv
 | `test_patched_transferAndTradeStillWork` (functionality) | PASS: buy 1 WBNB of BAMBOO, send half to another wallet (exact amount arrives, pair balance and reserves unchanged), sell the rest for 0.4986 WBNB |
 | `testExploit` (the original PoC) | PASS: profit 226.133480422706752470 WBNB |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" jumps to the first loop transfer, where
-`_transfer()` now runs without the removed hook.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

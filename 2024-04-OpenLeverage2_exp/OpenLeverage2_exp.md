@@ -400,9 +400,7 @@ The functionality test restores `twaLiquidity[24]` to its on-chain value (8,135.
 4,962,110.07 BUSDT at block 37,470,328) because the offline state snapshot only holds the slots the
 PoC itself reads.
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `borrow()`. "Go to the fix" jumps to the new `require` in
-`OPBorrowing.sol`, where the callback's `borrow()` now reverts.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

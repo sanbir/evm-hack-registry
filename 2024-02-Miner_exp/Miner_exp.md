@@ -546,9 +546,7 @@ _shared/run_poc.sh 2024-02-Miner_exp --disable-block-gas-limit -vv
 | `test_patched_transferBetweenHolders` (functionality) | PASS: 3 MINER to alice mints her 3 NFTs; alice sends bob 1.5 MINER, she keeps 1.5 and 1 NFT, he gets 1.5 and 1 NFT |
 | `testExploit` (original PoC, original code) | PASS: 27077994095269408515 wei WETH |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `_update()`. "Go to the fix" stops on the first self-transfer,
-where the re-read balance makes the credit a no-op.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 
