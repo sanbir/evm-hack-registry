@@ -24,16 +24,16 @@
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
-    "line": 1623,
+    "line": 1641,
     "title": "Fix: mintFungible pulls the deposits from msg.sender",
-    "text": "The attacker still calls mintFungible with from = victim and to = itself. The patched transfer spends the caller's own VADER, not the victim's. The exploit never approved the pool and holds 0 VADER, so safeTransferFrom reverts with ERC20: insufficient allowance and the victim keeps 100 of each token."
+    "text": "The attacker still calls mintFungible with from = victim and to = itself. The patched native transfer spends the caller's own VADER, not the victim's. The exploit never approved the pool and holds 0 VADER, so safeTransferFrom reverts with ERC20: insufficient allowance and the victim keeps 100 of each token."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 2159,
       "title": "Same attack: run() still calls mintFungible",
-      "text": "The exploit starts as before. The victim still holds 100 VADER and 100 USDC and has approved the pool."
+      "text": "The exploit starts as before, passing from = victim and to = itself. The victim still holds 100 VADER and 100 USDC and has approved the pool."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
@@ -51,10 +51,17 @@
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
-      "line": 34,
+      "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
+      "line": 1641,
       "title": "Fix: the native pull spends msg.sender",
-      "text": "safeTransferFrom now spends the exploit's VADER. The exploit has no allowance, so the token reverts with ERC20: insufficient allowance. The victim still holds 100 VADER and 100 USDC."
+      "text": "nativeAsset.safeTransferFrom now names msg.sender, the exploit, as the payer. The exploit has no VADER and gave the pool no allowance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/utils/Address.sol",
+      "line": 238,
+      "title": "The token's revert bubbles up",
+      "text": "The VADER transferFrom reverts with ERC20: insufficient allowance and SafeERC20 re-throws it. Nothing is minted; the victim still holds 100 VADER and 100 USDC."
     }
   ]
 }

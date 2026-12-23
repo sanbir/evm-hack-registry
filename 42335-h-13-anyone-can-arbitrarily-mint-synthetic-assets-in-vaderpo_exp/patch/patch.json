@@ -23,31 +23,42 @@
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-    "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
-    "line": 34,
-    "title": "Fix: safeTransferFrom spends msg.sender, not the victim",
-    "text": "The edited call is mintSynth's nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit) (line 1477, see View the fix); this is where that call enters SafeERC20. The attacker still passed from = victim, but the pull is from the Exploit, which holds 0 VADER, so the token reverts and the victim keeps 10 VADER."
+    "line": 1477,
+    "title": "Fix: the native deposit is pulled from msg.sender",
+    "text": "mintSynth now calls nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit). The attacker still passed from = victim, but that argument is ignored: the pull is from the Exploit, which holds 0 VADER, so the transfer reverts and the victim keeps 10 VADER."
   },
   "story": [
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 1319,
+      "line": 1465,
       "title": "Same attack: the Exploit calls mintSynth on VaderPoolV2",
-      "text": "The attacker still calls mintSynth(USDC, 10e18, victim, attacker). USDC is supported, so execution continues into the native pull."
+      "text": "The attacker still calls mintSynth(USDC, 10e18, victim, attacker), naming the victim as from and itself as to."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
-      "line": 34,
-      "title": "Fix: the pull is from the attacker",
-      "text": "mintSynth's patched line 1477 calls safeTransferFrom with msg.sender, so SafeERC20 is entered with from = the Exploit, not the victim. The Exploit has 0 VADER after seeding, so the token reverts with ERC20: transfer amount exceeds balance."
+      "line": 1316,
+      "title": "USDC is a supported token",
+      "text": "The supportedToken modifier passes, so execution reaches the native pull as before."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
-      "line": 35,
-      "title": "The failed pull unwinds mintSynth",
-      "text": "transferFrom reverts. No synth is minted, the pool still holds the 100 VADER seed, and the victim still has 10 VADER."
+      "line": 1477,
+      "title": "Fix: the pull is from msg.sender",
+      "text": "The patched line transfers from msg.sender instead of the caller-supplied from. Here msg.sender is the Exploit, not the victim."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/utils/Address.sol",
+      "line": 135,
+      "title": "VADER transferFrom is called on the Exploit balance",
+      "text": "SafeERC20 calls VADER transferFrom(Exploit, pool, 10e18). The Exploit has 0 VADER after seeding, so the token reverts with ERC20: transfer amount exceeds balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/utils/Address.sol",
+      "line": 238,
+      "title": "The revert unwinds mintSynth",
+      "text": "The revert reason is bubbled up. No synth is minted, the pool still holds the 100 VADER seed, and the victim still has 10 VADER."
     }
   ]
 }

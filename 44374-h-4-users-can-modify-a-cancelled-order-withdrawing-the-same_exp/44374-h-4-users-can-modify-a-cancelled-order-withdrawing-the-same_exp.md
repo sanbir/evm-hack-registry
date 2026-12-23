@@ -129,8 +129,8 @@ forge test --offline -vv
 | `test_patched_modifyPendingOrderStillWorks` (functionality) | PASS: a live order is decreased (`0.5e18` refunded), increased (`1e18` pulled), then cancelled for the remaining `2.5e18` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `OracleLess`. "Go to the fix" stops on the `modifyOrder` call that now
-reverts inside `_modifyOrder`.
+same attack against the fixed `OracleLess`. "Go to the fix" stops on the new `require(_isPending(orderId), ...)`
+line in `_modifyOrder`, where the cancelled order is rejected.
 
 ## Reproduce
 

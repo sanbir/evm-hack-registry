@@ -23,20 +23,20 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 1717,
+    "line": 1719,
     "title": "Fix: the order is funded by its creator",
     "text": "createOrder() now passes msg.sender, here the attacker's contract, to procureTokens() as the address to pull tokenIn from. The victim is still named as the order's recipient, but its balance and its leftover allowance are no longer touched."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 2022,
+      "line": 2024,
       "title": "Same attack: an order in the victim's name",
       "text": "run() calls createOrder(VAL, WORTH, 100e18, minAmountOut = 1, recipient = victim, ...) exactly as before. The victim still holds 100 VAL and a leftover 100 VAL approval to OracleLess."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 1717,
+      "line": 1719,
       "title": "Fix: the order is funded by its creator",
       "text": "createOrder() hands msg.sender (the attacker's contract) to procureTokens() as the owner of the tokens. On the original code this argument was the recipient, the victim."
     },
@@ -48,9 +48,9 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 435,
-      "title": "The token call reverts and the revert bubbles up",
-      "text": "VAL's allowance check underflows (0 - 100e18) and reverts with Panic(0x11); SafeERC20 re-throws it. The whole run() is rolled back: no order exists, nothing is filled, and the victim keeps its 100 VAL and its approval."
+      "line": 439,
+      "title": "The token's revert bubbles up through SafeERC20",
+      "text": "VAL's transferFrom computes allowance 0 - 100e18, which underflows and reverts with Panic(0x11). Address._revert re-throws that revert data here, so the whole run() is rolled back: no order exists, nothing is filled, and the victim keeps its 100 VAL and its approval."
     }
   ]
 }

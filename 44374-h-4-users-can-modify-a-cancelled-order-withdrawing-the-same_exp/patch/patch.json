@@ -23,10 +23,10 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 1850,
+    "line": 1853,
     "occurrence": 3,
     "title": "Fix: a cancelled order cannot be modified",
-    "text": "_modifyOrder() now starts with require(_isPending(orderId), \"order doesn't exist\") (the marked line just below). cancelOrder removed the id from pendingOrderIds a moment ago, so the check fails before any refund. The revert unwinds the whole run(), including the cancel, so the attacker ends with the 1e18 ORD it started with and the honest depositor's 1e18 ORD escrow is untouched."
+    "text": "_modifyOrder() now runs require(_isPending(orderId), \"order doesn't exist\") right after loading the order. cancelOrder removed the id from pendingOrderIds a moment ago, so the check fails before any refund. The revert unwinds the whole run(), including the cancel, so the attacker ends with the 1e18 ORD it started with and the honest depositor's 1e18 ORD escrow is untouched."
   },
   "story": [
     {
@@ -43,7 +43,7 @@
     },
     {
       "contract": "exploit",
-      "line": 2047,
+      "line": 2049,
       "title": "The attacker tries to shrink the cancelled order",
       "text": "run() calls modifyOrder(id, ..., amountInDelta = 1e18 - 1, increasePosition = false), the call that paid out a second time on the vulnerable contract."
     },
@@ -55,7 +55,7 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 1850,
+      "line": 1853,
       "occurrence": 3,
       "title": "Fix: the order is not pending, so modifyOrder reverts",
       "text": "require(_isPending(orderId), \"order doesn't exist\") fails before the refund line is reached. The revert rolls back the whole run(): no second withdrawal, and OracleLess still holds the honest depositor's 1e18 ORD."

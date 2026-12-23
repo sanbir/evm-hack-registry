@@ -80,7 +80,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ERC20: insufficient allowance`; victim still holds 100 VADER and 100 USDC; exploit holds 0 of each |
 | `test_patched_honestMintAndBurnStillWork` (functionality) | PASS: an honest LP mints 100 LP from 100+100 and burns them back for 100 VADER and 100 USDC |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on line 1623, the `mintFungible` entry.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on line 1641, the native `safeTransferFrom` that now pulls from `msg.sender` and reverts.
 
 ## Reproduction
 
