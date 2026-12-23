@@ -15,7 +15,7 @@ contract SquidMulticall is ISquidMulticall, IERC721Receiver, IERC1155Receiver {
     bytes4 private constant ERC1155_TOKENRECEIVER_INTERFACE_ID = 0x4e2312e0;
     // FIX: the Squid router (same address on every chain) is the only caller that builds run() calls.
     address private constant SQUID_ROUTER = 0xce16F69375520ab01377ce7B88f5BA8C48F8D666;
-    // FIX: a forwarded transferFrom may spend only this contract's own balance.
+    // FIX: a forwarded token transfer may move only this contract's own tokens.
     bytes4 private constant TRANSFER_FROM_SELECTOR = 0x23b872dd;
 
     /// @inheritdoc ISquidMulticall
@@ -61,7 +61,14 @@ contract SquidMulticall is ISquidMulticall, IERC721Receiver, IERC1155Receiver {
             selector := mload(add(callData, 32))
             from := mload(add(callData, 36))
         }
-        if (selector == TRANSFER_FROM_SELECTOR) {
+        // FIX: the standard token spend calls all take `from` as their first argument.
+        if (
+            selector == TRANSFER_FROM_SELECTOR || // ERC20 / ERC721 transferFrom
+            selector == 0x42842e0e || // ERC721 safeTransferFrom(address,address,uint256)
+            selector == 0xb88d4fde || // ERC721 safeTransferFrom(address,address,uint256,bytes)
+            selector == 0xf242432a || // ERC1155 safeTransferFrom
+            selector == 0x2eb2c2d6 // ERC1155 safeBatchTransferFrom
+        ) {
             require(from == address(this), "SquidMulticall: transferFrom source"); // FIX
         }
     }

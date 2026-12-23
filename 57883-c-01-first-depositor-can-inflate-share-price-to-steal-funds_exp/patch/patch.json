@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
-    "note": "Shieldify recommended minting 10**3 shares to the zero address after deployment; Harmonix answered 'Fixed' (fix-review commit 9fd411c), but harmonixfi/core-contracts is not public (GitHub 404), so the shipped code could not be checked. The patch implements the recommendation inside deposit(), Uniswap V2 MINIMUM_LIQUIDITY style: the first deposit funds the 1,000 dead shares, because in this PoC the attacker deploys the fund and no separate deployer seed deposit exists."
+    "note": "Shieldify recommended minting 10**3 shares to the zero address after deployment; Harmonix answered 'Fixed' (fix-review commit 9fd411c), but harmonixfi/core-contracts is not public (GitHub 404), so the shipped code could not be checked. The patch implements the recommendation inside deposit(), Uniswap V2 MINIMUM_LIQUIDITY style: the first deposit funds the 1,000 dead shares, because in this PoC the attacker deploys the fund and no separate deployer seed deposit exists. Pricing a later deposit against the balance before the transfer is our addition, not part of Shieldify's recommendation: the original deposit() prices a deposit against a balance that already includes it, which shortchanges each later depositor once the dead shares exist. The non-empty branch no longer calls _updateNav(), so pricePerShare is refreshed only by the first deposit and by withdraw(), which still calls _updateNav() before paying out."
   },
   "targets": [
     {

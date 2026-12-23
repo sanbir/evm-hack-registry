@@ -6,7 +6,7 @@
   "provenance": {
     "type": "postmortem",
     "url": "https://paragraph.com/@baseline-protocol/jimbo-v2-exploit-post-mortem",
-    "note": "The post-mortem names the cause: shift() places anchor ETH 1\u20135 bins below an active bin the attacker set with external liquidity far above maxBin. The team published no patched controller (the response was an investigation and a planned relaunch), so this guard is the code change that removes that cause. pair.getPriceFromId is a pure function of the bin id; the trace's first shift (active 8387716, still <= maxBin 8387766) leaves the floor at 8387711, and the draining BinsSet (anchor 8388602) is the later shift at active 8388607."
+    "note": "The post-mortem names the cause: shift() places anchor ETH 1\u20135 bins below an active bin the attacker set with external liquidity far above maxBin. The team published no patched controller (the response was an investigation and a planned relaunch), so this guard is the code change that removes that cause. pair.getPriceFromId is a pure function of the bin id; the trace's first shift (active 8387716, still <= maxBin 8387760) moves the floor from 8387710 to 8387711, and the draining BinsSet (anchor 8388602) is the later shift at active 8388607."
   },
   "targets": [
     {
@@ -44,7 +44,7 @@
       "contract": "exploit",
       "line": 196,
       "title": "JIMBO is parked at the LB ceiling",
-      "text": "The exploit buys a fraction of a JIMBO and adds it as one-sided liquidity at bin 8,388,607 (2^23-1), 841 bins above the protocol's maxBin of 8,387,766."
+      "text": "The exploit buys a fraction of a JIMBO and adds it as one-sided liquidity at bin 8,388,607 (2^23-1), 847 bins above the protocol's current maxBin of 8,387,760."
     },
     {
       "contract": "exploit",
@@ -56,7 +56,7 @@
       "contract": "exploit",
       "line": 215,
       "title": "The in-range shift still runs",
-      "text": "shift() sees active 8,387,716 <= maxBin 8,387,766, passes the new check, and rebalances in place: floor stays 8,387,711 and the anchors stay next to that price. This is the shift the protocol is supposed to allow."
+      "text": "shift() sees active 8,387,716 <= maxBin 8,387,760, passes the new check, and rebalances in place: floor moves from 8,387,710 to 8,387,711, maxBin from 8,387,760 to 8,387,766, and the anchors stay next to that price. This is the shift the protocol is supposed to allow."
     },
     {
       "contract": "exploit",

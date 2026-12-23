@@ -427,24 +427,27 @@ unchanged; no function signature changes.
 contract's fee balance: `_swapAndLiquify` sells that balance to `_marketAddress`, and the caller
 only gets 95% of the USDT from its own dust. It comes from the holder dividends. The 70 wash sells
 make `_checkHodlerSell` sell CRB2 from the `maxHodler` reserve into the pair and book 65% of the
-USDT as holder dividends, so the unpaid pot grows from 4,146 to 41,076 USDT. The attacker then buys
-737.7B CRB2 (74% of the 1T supply) onto its EOA, a holder already in `HolderUser`, and the dust
-`transfer(CRB2, x)` calls run dividend rounds that pay that EOA pro rata to its spot balance:
-34,593.78 + 6,340.67 = 40,934.45 USDT in the vulnerable run. With the fix the EOA's balance is
-seconds old, so every round in the transaction skips it and it receives 0 USDT. The attack contract
-is left with 24,189.84 USDT, cannot repay the 50,025 USDT flash loan, and the whole transaction
-reverts with `BEP20: transfer amount exceeds balance`; the pair keeps its 48,246.81 USDT.
+USDT as holder dividends: 36,988.50 USDT is booked during the attack on top of the 4,146.21 USDT
+already unpaid, and 41,075.97 USDT of dividends is paid out. The attacker then spends 6,635.86 USDT
+buying CRB2 onto its EOA, a holder already in `HolderUser`, and the dust `transfer(CRB2, x)` calls
+run dividend rounds that pay that EOA pro rata to its spot balance. With the fix the EOA's balance
+arrived in the same block, so every round in the transaction skips it. Without those dividends the
+attack contract cannot repay the 50,025 USDT flash loan, and the whole transaction reverts with
+`BEP20: transfer amount exceeds balance`; the EOA gets 0 USDT and the pair keeps its 48,246.81 USDT.
 
 **Provenance.** No post-mortem, fix commit or fixed redeploy of CRB2 was found (the
 [DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240616-crb2---business-logic-flaw)
 has no analysis links), so this fix is ours. It re-enables the holding timer the developers left
 commented out (`_recipientTime`, with the 60-second window of the commented-out check in
-`sellToken`) and applies it to dividend eligibility, the step that pays the attacker. It stops
-same-transaction (flash-loan) dividend capture; a time-weighted dividend tracker would also stop an
-attacker who holds across blocks, but that is a rewrite, not a minimal patch. Any receipt of CRB2
-restarts a holder's 60-second window. Note that the TL;DR and Root cause above attribute the profit
-to `sellToken` paying 95% of the contract's accumulated CRB2 to the caller; the source and the
-measured run show it is the holder dividends.
+`sellToken`) and applies it to dividend eligibility, the step that pays the attacker. Limits: it
+stops only same-transaction (flash-loan) dividend capture. An attacker who funds the position with
+its own capital, waits 60 seconds and then triggers dividend rounds is still paid pro rata to its
+balance; a time-weighted dividend tracker would stop that, but it is a rewrite, not a minimal patch.
+Every receipt of CRB2 restarts a holder's 60-second window, and `_transfer` only requires
+`amount > 0`, so anyone can send a holder 1 wei of CRB2 just before a round to make that round skip
+it; the skipped share stays in the pot for later rounds. Note that the TL;DR and Root cause above
+attribute the profit to `sellToken` paying 95% of the contract's accumulated CRB2 to the caller; the
+source and the measured run show it is the holder dividends.
 
 **Verified with Foundry.** The patched source ([patch/src/ATOKEN.sol](patch/src/ATOKEN.sol)) is
 compiled with the on-chain contract's exact compiler settings and etched over the live CRB2 at the
@@ -459,14 +462,14 @@ _shared/run_poc.sh 2024-06-Crb2_exp --disable-block-gas-limit --gas-limit 200000
 
 | Test | Result |
 |---|---|
-| `test_vulnerable_dividendDrain` (control, original code) | PASS: attacker EOA ends with 15,099.29 USDT; 41,075.97 USDT of holder dividends paid out; pair USDT 48,246.81 → 2,662.68 |
+| `test_vulnerable_dividendDrain` (control, original code) | PASS: attacker EOA ends with 15,099.29 USDT; 4,146.21 USDT of dividends unpaid before the attack, 36,988.50 USDT booked and 41,075.97 USDT paid out during it; pair USDT 48,246.81 → 2,662.68 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; EOA 0 USDT, pair keeps 48,246.81 USDT and its CRB2, CRB2's USDT unchanged |
 | `test_patched_dividendsPaidAfterHoldingPeriod` (dividends still work) | PASS: a holder who just bought is skipped in that block, then paid 0.0215 USDT by a round 61 s later |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed CRB2. "Go to the fix" jumps to the first dividend round that reaches
-the attacker's EOA after its 737.7B CRB2 buy, where the 60-second check skips it; the replay then
-reverts at the 50,025 USDT flash-loan repayment.
+the attacker's EOA after its CRB2 buy, where the 60-second check skips it; the replay then reverts
+at the 50,025 USDT flash-loan repayment.
 
 ---
 

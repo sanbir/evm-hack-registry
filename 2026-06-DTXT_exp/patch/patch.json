@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Stop treating transfers into the pair as fee-free liquidity adds",
-  "summary": "`_transfer()` no longer forwards a transfer into the pair untaxed when `_isLiquidity()` reports an add. That check only means the pair's USDT balance is above its reserve, which a 1-wei USDT donation fakes. Every transfer into the pair from a non-excluded holder now goes through the sell path, so the 5% sell fee and the `startSwapTime` trading-start check apply. DTXT never opened trading, so the attack now reverts with `not start`.",
+  "summary": "`_transfer()` no longer forwards a transfer into the pair untaxed when `_isLiquidity()` reports an add. That check only means the pair's USDT balance is above its reserve, which a 1-wei USDT donation fakes. Every transfer into the pair from a non-excluded holder now goes through the sell path, so the 5% sell fee and the `startSwapTime` trading-start check apply; only the internal fee swap is skipped for an add-shaped transfer, so honest USDT-first adds still mint LP. DTXT never opened trading, so the attack now reverts with `not start`.",
   "provenance": {
     "type": "postmortem",
     "url": "https://x.com/audit_911/status/2063793931138347015",
-    "note": "audit_911, PeckShield and SlowMist (via news coverage, e.g. https://coinfomania.com/dtxt-drained-of-35041-usdt-due-to-spoofable-liquidity-logic/) name the cause: a sell misclassified as a liquidity add by DTXT's balance-vs-reserve heuristic. No fix, redeploy or project post-mortem was published, and DTXT still has trading closed (startSwapTime = type(uint256).max on BSC). The code fix is ours and follows remediation item 1 of the write-up: drop the add-liquidity exemption. A tighter heuristic (for example requiring the USDT surplus to match the DTXT amount at the pool price) is not enough. An attacker can donate both sides and then call swap() directly, which counts both donations as swap input and returns the USDT. The isAdd check therefore cannot be trusted at all. Fee-excluded addresses (owner, receiveAddress) still add liquidity untaxed, and non-excluded holders can add liquidity only after launch, paying the sell fee on the DTXT side. The isDel branch has the same balance-vs-reserve weakness on the buy side; it is not used by this exploit and is left unchanged. storageOverrides: the Playground's sparse pre-state only holds the DTXT slots the original attack read (0x7, 0xe, 0x13 and some mapping entries). The patched code routes the attack into the sell path, whose trading-start check reads startSwapTime (slot 9), a slot the original path never touched; read as 0 it would show trading open. The overrides set DTXT's slots 5 (_owner), 6 (uniswapV2Router), 8 (_usdtDistributor), 9 (startSwapTime = type(uint256).max), 10 (receiveAddress), 11 (marketAddress), 12 (liqudityLpReciever), 15-18 (buy/sell fees 20, 10, 40, 10), 20 (addPersent 485) and 24 (USDT) to their real values, read with `cast storage 0xac9bf7c320d4ce2d0ac978b83955dd67351897d2 <slot> --block 102432239` against a BSC archive RPC (bsc-mainnet.public.blastapi.io) and unchanged at the latest block. The forge test writes the same values with vm.store."
+    "note": "audit_911, PeckShield and SlowMist (via news coverage, e.g. https://coinfomania.com/dtxt-drained-of-35041-usdt-due-to-spoofable-liquidity-logic/) name the cause: a sell misclassified as a liquidity add by DTXT's balance-vs-reserve heuristic. No fix, redeploy or project post-mortem was published, and DTXT still has trading closed (startSwapTime = type(uint256).max on BSC). The code fix is ours and follows remediation item 1 of the write-up: drop the add-liquidity exemption. A tighter heuristic (for example requiring the USDT surplus to match the DTXT amount at the pool price) is not enough. An attacker can donate both sides and then call swap() directly, which counts both donations as swap input and returns the USDT. The isAdd check therefore cannot be trusted at all. Fee-excluded addresses (owner, receiveAddress) still add liquidity untaxed. Non-excluded holders can add liquidity after launch; the DTXT side of the deposit is taxed like a sell. When `_isLiquidity()` reports an add, `_transfer()` skips `swapFee()`/`swapDelFee()` (the original code skipped them too, by returning early): with `swapTokensAtAmount` = 0, any accrued fee would otherwise be swapped through the pair while it already holds the adder's USDT, the pair would count that USDT as swap input, and the router's mint would revert with INSUFFICIENT_LIQUIDITY_MINTED. Skipping that swap does not reopen the exploit: the fee and the trading-start check still apply. The isDel branch has the same balance-vs-reserve weakness on the buy side; it is not used by this exploit and is left unchanged. storageOverrides: the Playground's sparse pre-state only holds the DTXT slots the original attack read (0x7, 0xe, 0x13 and some mapping entries). The patched code routes the attack into the sell path, whose trading-start check reads startSwapTime (slot 9), a slot the original path never touched; read as 0 it would show trading open. The overrides set DTXT's slots 5 (_owner), 6 (uniswapV2Router), 8 (_usdtDistributor), 9 (startSwapTime = type(uint256).max), 10 (receiveAddress), 11 (marketAddress), 12 (liqudityLpReciever), 15-18 (buy/sell fees 20, 10, 40, 10), 20 (addPersent 485) and 24 (USDT) to their real values, read with `cast storage 0xac9bf7c320d4ce2d0ac978b83955dd67351897d2 <slot> --block 102432239` against a BSC archive RPC (bsc-mainnet.public.blastapi.io) and unchanged at the latest block. The forge test writes the same values with vm.store."
   },
   "targets": [
     {
@@ -45,7 +45,7 @@
   "fix": {
     "contract": "0xac9bf7c320d4ce2d0ac978b83955dd67351897d2",
     "file": "DTXT.sol",
-    "line": 910,
+    "line": 913,
     "title": "Fix: a transfer into the pair is a sell, and trading never opened",
     "text": "With the add-liquidity exemption gone, the helper's DTXT transfer into the pair (USDT sent first, so `_isLiquidity()` still reports an add) falls through to the sell path. `startSwapTime` is still `type(uint256).max`, so `require(block.timestamp >= startSwapTime, \"not start\")` reverts before any DTXT reaches the pair, and the whole flash-loan transaction unwinds."
   },
@@ -67,12 +67,12 @@
       "file": "DTXT.sol",
       "line": 885,
       "title": "DTXT still sees an \"add\"",
-      "text": "The pair's USDT balance is above its reserve, so `_isLiquidity()` still reports an add. The patched `_transfer()` no longer has a branch that forwards such a transfer fee-free."
+      "text": "The pair's USDT balance is above its reserve, so `_isLiquidity()` still reports an add. The patched `_transfer()` no longer has a branch that forwards such a transfer fee-free; the add only skips the internal fee swap."
     },
     {
       "contract": "0xac9bf7c320d4ce2d0ac978b83955dd67351897d2",
       "file": "DTXT.sol",
-      "line": 910,
+      "line": 913,
       "title": "The sell path reverts with not start",
       "text": "The transfer takes the sell path. DTXT never opened trading (`startSwapTime` is `type(uint256).max`), so it reverts with `not start`; the router re-throws it as `TransferHelper: TRANSFER_FROM_FAILED` and the attack ends with no USDT taken."
     }

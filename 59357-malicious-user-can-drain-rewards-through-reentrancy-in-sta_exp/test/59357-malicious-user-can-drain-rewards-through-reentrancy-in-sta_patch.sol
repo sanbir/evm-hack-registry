@@ -2,10 +2,11 @@
 pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
-// The PATCHED copy of the PoC's contracts (patch/fix.diff): StakingERC721.stake() carries
-// an OpenZeppelin-style nonReentrant guard, the fix Zero shipped in zModules commit
-// 0a9a94b ("ZS-1 remove reentrancy for stake() and unstake()"). Everything else is
-// byte-for-byte the vulnerable file, including the Exploit and MaliciousStaker.
+// The PATCHED copy of the PoC's contracts (patch/fix.diff): StakingERC721.stake() and
+// claim() carry an OpenZeppelin-style nonReentrant guard. The guard on stake() follows
+// zModules commit 0a9a94b ("ZS-1 remove reentrancy for stake() and unstake()"); the guard
+// on claim() is added only in this model (Zero left claim() unguarded). Everything else is
+// unchanged from the vulnerable file, including the Exploit and MaliciousStaker.
 import {
     Exploit,
     MiniToken,

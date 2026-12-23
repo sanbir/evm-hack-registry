@@ -414,23 +414,60 @@ flowchart LR
 
 ## Fix
 
-**Let only the Squid router call run().** `run()` now opens with
-`require(msg.sender == SQUID_ROUTER, ...)`. `SQUID_ROUTER` is a new constant holding the Squid
-router `0xce16F69375520ab01377ce7B88f5BA8C48F8D666`, the contract whose `squidMulticall()`
-returns this multicall. Nothing else changes: the call types, the loop and the external
-interface stay the same, and the contract has no storage to disturb. This is Remediation item 4
-above.
+**Let only the Squid router call run(), and only for this contract's own tokens.** The patch adds
+two checks to `run()`. First, `run()` now opens with `require(msg.sender == SQUID_ROUTER, ...)`.
+`SQUID_ROUTER` is a new constant holding the Squid router
+`0xce16F69375520ab01377ce7B88f5BA8C48F8D666`, the contract whose `squidMulticall()` returns this
+multicall. Second, inside the loop, a new helper `_rejectForeignTransferFrom` runs before every
+external call. It rejects a token transfer whose `from` argument is not this contract. The covered
+calls are `transferFrom` (ERC20 and ERC721), ERC721 `safeTransferFrom` and ERC1155
+`safeTransferFrom` / `safeBatchTransferFrom`. The router address and the selectors are constants.
+Storage and the external interface stay the same, and the contract has no storage to disturb. The
+first check is Remediation item 4 above. The second follows Remediation item 2, with one
+difference: the allowed source is the multicall itself, not the caller.
 
 ```diff
      bytes4 private constant ERC1155_TOKENRECEIVER_INTERFACE_ID = 0x4e2312e0;
 +    // FIX: the Squid router (same address on every chain) is the only caller that builds run() calls.
 +    address private constant SQUID_ROUTER = 0xce16F69375520ab01377ce7B88f5BA8C48F8D666;
++    // FIX: a forwarded token transfer may move only this contract's own tokens.
++    bytes4 private constant TRANSFER_FROM_SELECTOR = 0x23b872dd;
  
      /// @inheritdoc ISquidMulticall
      function run(Call[] calldata calls) external payable {
 +        require(msg.sender == SQUID_ROUTER, "SquidMulticall: caller is not the router"); // FIX
          for (uint256 i = 0; i < calls.length; i++) {
              Call memory call = calls[i];
+     ...
+                 continue;
+             }
+ 
++            _rejectForeignTransferFrom(call.callData); // FIX
+             (bool success, bytes memory data) = call.target.call{value: call.value}(call.callData);
+             if (!success) revert CallFailed(i, data);
+         }
+     }
+ 
++    function _rejectForeignTransferFrom(bytes memory callData) private view {
++        if (callData.length < 36) return;
++        bytes4 selector;
++        address from;
++        assembly {
++            selector := mload(add(callData, 32))
++            from := mload(add(callData, 36))
++        }
++        // FIX: the standard token spend calls all take `from` as their first argument.
++        if (
++            selector == TRANSFER_FROM_SELECTOR || // ERC20 / ERC721 transferFrom
++            selector == 0x42842e0e || // ERC721 safeTransferFrom(address,address,uint256)
++            selector == 0xb88d4fde || // ERC721 safeTransferFrom(address,address,uint256,bytes)
++            selector == 0xf242432a || // ERC1155 safeTransferFrom
++            selector == 0x2eb2c2d6 // ERC1155 safeBatchTransferFrom
++        ) {
++            require(from == address(this), "SquidMulticall: transferFrom source"); // FIX
++        }
++    }
++
 ```
 
 **Why it stops the exploit.** The attack only works because anyone can steer the multicall, the
@@ -439,9 +476,12 @@ the attacker's EOA is rejected by the first statement of `run()`, before any cal
 transaction reverts with `SquidMulticall: caller is not the router`. The victim keeps its
 1.507274710552108619 ETH, its `type(uint256).max` allowance is untouched and the attacker
 receives nothing. A call that arrives through the router's public entry is a different path:
-`msg.sender` is then the router, so that first check passes. Before the external call, `run()`
-rejects `transferFrom` unless the source is this contract. The approved balance stays
-1.507274710552108619 ETH. Routes that pay out this contract's own tokens still run.
+`msg.sender` is then the router, so the first check passes. The second check then rejects the
+forwarded `transferFrom`, because its `from` is the victim, not the multicall. That call reverts
+with `SquidMulticall: transferFrom source`, and the approved balance stays
+1.507274710552108619 ETH. Routes that pay out this contract's own tokens still run. The second
+check matches selectors, so it does not cover token-specific spend functions such as `burnFrom`,
+or Permit2. An approval of such a token to the multicall is still exposed through the router.
 
 **Provenance.** No fix commit, statement or patched redeploy from Squid was found, and the
 multicall on BSC is unchanged. BlockSec's analysis
@@ -449,14 +489,14 @@ multicall on BSC is unchanged. BlockSec's analysis
 says the loss was not caused by a contract bug. It came from a user who approved `SquidMulticall`
 instead of the Squid Router, combined with `run()` taking arbitrary targets and calldata from any
 caller. It notes that in normal use the multicall runs as a helper inside the Router's flow, and
-recommends restricting who can call such helpers. The code fix is ours and follows that
-recommendation. The router address is a constant, not an immutable, so the patched runtime can
-be placed over the deployed contract. The pair was checked on BSC, Arbitrum and Base: on each,
-the router's `squidMulticall()` returns `0xaD6C…2F4`. A direct caller still fails the router check.
-A call forwarded by the router fails the `transferFrom` source check unless the tokens already
-belong to this contract. BlockSec
-puts the user's total loss at about $517K across five chains. The Key info's "~$512K rescued"
-and Remediation item 5's account of a rescue are not confirmed there.
+recommends restricting who can call such helpers or which targets they may call. The code fix is
+ours and follows that recommendation. The router check alone is not enough: the router's public
+entry forwards the calls it is given into `run()`, so the source check is needed as well. The
+router address is a constant, not an immutable, so the patched runtime can be placed over the
+deployed contract. The pair was checked on BSC, Arbitrum and Base: on each, the router's
+`squidMulticall()` returns `0xaD6C…2F4`. BlockSec puts the user's total loss at about $517K
+across five chains. The Key info's "~$512K rescued" and Remediation item 5's account of a rescue
+are not confirmed there.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/router/SquidMulticall.sol](patch/src/contracts/router/SquidMulticall.sol)) is
@@ -464,7 +504,9 @@ compiled with the on-chain contract's exact compiler settings and etched over th
 `SquidMulticall` at the fork block
 ([patch/runtime/](patch/runtime/0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4.hex)).
 [test/SquidMulticallAllowanceDrain_patch.sol](test/SquidMulticallAllowanceDrain_patch.sol) runs the
-exploit transaction's call against both versions:
+exploit transaction's call against both versions. The fork dump has no code at the router, so the
+router-path tests place a small forwarder there that calls `run()` with the supplied calls, as the
+router's public entry does for the native token:
 
 ```bash
 _shared/run_poc.sh 2026-04-SquidMulticallAllowanceDrain_exp -vv
@@ -474,8 +516,9 @@ _shared/run_poc.sh 2026-04-SquidMulticallAllowanceDrain_exp -vv
 |---|---|
 | `test_vulnerable_drainsApprovedVictim` (control, original code) | PASS: attacker gains 1.0 ETH, victim loses 1.0 ETH |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the router`; victim keeps 1.507274710552108619 ETH, attacker 0, allowance unchanged |
+| `test_patched_routerForwardedTransferFromBlocked` | PASS: `fundAndRunMulticall` forwarding the same `transferFrom` reverts with `transferFrom source`; the approved balance stays 1.507274710552108619 ETH and the allowance stays `type(uint256).max` |
+| `test_patched_routerForwardedNftTransfersBlocked` | PASS: forwarded ERC721 `safeTransferFrom` (both forms) and ERC1155 `safeTransferFrom` / `safeBatchTransferFrom` from the victim each revert with `transferFrom source` |
 | `test_patched_routerRouteStillWorks` (router flow) | PASS: called by the router, a `Default` call pays alice 0.5 ETH and a `FullTokenBalance` call pays bob the remaining 1.499999999999999999 ETH (1 wei hot balance kept) |
-| `test_patched_routerForwardedTransferFromBlocked` | PASS: `fundAndRunMulticall` forwarding the same `transferFrom` reverts `transferFrom source`; the approved balance stays 1.507274710552108619 ETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same `run()` call against the fixed contract. "Go to the fix" stops on the `require` that rejects

@@ -92,17 +92,19 @@ refused. `fees` and `paidTo` stay where they are; the DAO constant is appended.
 ```diff
 -contract DaosLocker { uint256 public fees=1000; address public paidTo; function collect(address dao) external { IDao d=IDao(dao);
 -        // @> address token = daosLive.token(); tokenId = daosLive.lpTokenId(); recipient = OwnableUpgradeable(dao).owner()
+-        paidTo=d.owner(); fees=0; } }
 +contract DaosLocker {
 +    uint256 public fees = 1000;
 +    address public paidTo;
-+    address public constant dao = address(0xD40); // FIX: these fees belong to this DAO
++    // FIX: these fees belong to this DAO. The address is fixed in the source, not chosen by the deployer.
++    address public constant dao = address(0xD40);
 +    function collect() external {
 +        require(msg.sender == dao, "not the dao"); // FIX: a fake caller is refused
 +        IDao d = IDao(msg.sender);
-         paidTo = d.owner();
-         fees = 0;
++        paidTo = d.owner();
++        fees = 0;
 +    }
- }
++}
 ```
 
 The patched copy of the PoC's `Exploit` still sends the same `collect(address)` calldata. It
@@ -112,6 +114,11 @@ function:
 ```diff
 -    function run() external { DaosLocker locker=new DaosLocker(); FakeDao fake=new FakeDao(address(this)); locker.collect(address(fake)); harmed=locker.fees()==0&&locker.paidTo()==address(this); emit Proof(locker.paidTo()); require(harmed,"DAO authenticated"); }
 +    function run() external { DaosLocker locker=new DaosLocker(); FakeDao fake=new FakeDao(address(this)); IDaosLockerV1(address(locker)).collect(address(fake)); harmed=locker.fees()==0&&locker.paidTo()==address(this); emit Proof(locker.paidTo()); require(harmed,"DAO authenticated"); }
+ }
++
++// The pre-fix entry point. The attacker keeps sending the same calldata (same selector
++// and argument) as in the vulnerable run; the patched DaosLocker no longer exposes it.
++interface IDaosLockerV1 { function collect(address dao) external; }
 ```
 
 **Why it stops the exploit.** The attack works because the caller chooses which contract the
@@ -125,7 +132,9 @@ stays 1000 and nothing is paid to the attacker.
 lists a fixes-review commit (`f65c39d`), but the `daoslive-sc` repository is not public and no
 verified `DaosLocker` source was found, so the shipped code could not be compared. This reduced
 model records the DAO that owns the single fee balance as a constant, so a fake caller is refused.
-The constant is not the deployer, because `Exploit.run` deploys the locker.
+The constant stands in for the real locker's per-position record of the DAO that locked the LP
+NFT; it is not an allowlist of one address. It is not the deployer, because `Exploit.run` deploys
+the locker.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57871-h-04-fee-theft-via-arbitrary-contract-impersonation-in-colle.sol](patch/src/test/57871-h-04-fee-theft-via-arbitrary-contract-impersonation-in-colle.sol);

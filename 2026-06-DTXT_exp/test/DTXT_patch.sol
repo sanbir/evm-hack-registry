@@ -19,7 +19,9 @@ import {
 // fee-free when _isLiquidity() reports an "add". That report only means "the pair's USDT
 // balance is above its reserve", which a 1-wei USDT donation fakes. Every transfer into the
 // pair by a non-excluded holder now takes the sell path: the trading-start check
-// (`require(block.timestamp >= startSwapTime, "not start")`) and the 5% sell fee.
+// (`require(block.timestamp >= startSwapTime, "not start")`) and the 5% sell fee. For an
+// add-shaped transfer it only skips the internal fee swap (swapFee/swapDelFee), as the original
+// early return did, so that swap cannot absorb an honest adder's USDT already in the pair.
 // The patched runtime in patch/runtime/<address>.hex is patch/src/DTXT.sol compiled with the
 // on-chain compiler settings (0.8.18, optimizer 200, london) by crypto-training's
 // scripts/build-poc-patch.mjs; it reproduces the deployed bytecode when built from the
@@ -59,17 +61,27 @@ interface IRouterP {
         address to,
         uint256 deadline
     ) external returns (uint256, uint256, uint256);
+    function swapExactTokensForTokensSupportingFeeOnTransferTokens(
+        uint256 amountIn,
+        uint256 amountOutMin,
+        address[] calldata path,
+        address to,
+        uint256 deadline
+    ) external;
 }
 
 interface IDTXTP {
     function startTrade() external;
     function startSwapTime() external view returns (uint256);
     function owner() external view returns (address);
+    function excludeFromFees(address account, bool excluded) external;
 }
 
 contract DTXTPatchTest is Test {
     string constant PATCHED_RUNTIME = "patch/runtime/0xac9bf7c320d4ce2d0ac978b83955dd67351897d2.hex";
     address constant DEAD = 0x000000000000000000000000000000000000dEaD;
+    address constant USDT_DISTRIBUTOR = 0xcf7288FBFaB2eF7ec55939BdaE8CDA8D4673c8F1; // DTXT._usdtDistributor
+    address constant MARKET_ADDRESS = 0x4c7EaaC3E40e2E831c336B7b86591aFFbcfe18af; // DTXT.marketAddress
 
     function setUp() public {
         vm.createSelectFork("http://127.0.0.1:8546", 102_432_239);
@@ -189,12 +201,51 @@ contract DTXTPatchTest is Test {
         assertEq(IERC20P(DTXT_TOKEN).balanceOf(DTXT_TOKEN) - tokenBefore, amount * 10 / 1000, "1% dividend to the token");
     }
 
-    /// Liquidity still works after launch: adding through the router mints LP (the DTXT side
-    /// now pays the sell fee, like any other transfer into the pair).
+    /// DTXT state its constructor set that the fee swap reads, missing from anvil_state.json:
+    /// the approvals DTXT -> router, DTXT's USDT -> router and the token distributor's USDT ->
+    /// DTXT (all type(uint256).max on BSC at block 102432239, `cast call ... allowance`), and
+    /// the token contract's own fee exclusion (`isExcludedFromFees(DTXT)` is true there).
+    function _restoreConstructorState() internal {
+        vm.prank(IDTXTP(DTXT_TOKEN).owner());
+        IDTXTP(DTXT_TOKEN).excludeFromFees(DTXT_TOKEN, true);
+        vm.prank(DTXT_TOKEN);
+        IERC20P(DTXT_TOKEN).approve(PANCAKE_ROUTER, type(uint256).max);
+        vm.prank(DTXT_TOKEN);
+        IERC20P(USDT_TOKEN).approve(PANCAKE_ROUTER, type(uint256).max);
+        vm.prank(USDT_DISTRIBUTOR);
+        IERC20P(USDT_TOKEN).approve(DTXT_TOKEN, type(uint256).max);
+    }
+
+    function _sell(address seller, uint256 amount) internal {
+        address[] memory path = new address[](2);
+        path[0] = DTXT_TOKEN;
+        path[1] = USDT_TOKEN;
+        deal(DTXT_TOKEN, seller, amount * 2); // _transfer caps a transfer at 99.9999% of the balance
+        vm.startPrank(seller);
+        IERC20P(DTXT_TOKEN).approve(PANCAKE_ROUTER, type(uint256).max);
+        IRouterP(PANCAKE_ROUTER).swapExactTokensForTokensSupportingFeeOnTransferTokens(
+            amount, 0, path, seller, block.timestamp
+        );
+        vm.stopPrank();
+    }
+
+    /// Liquidity still works after launch, with sell fees already pending in the token contract
+    /// (swapTokensAtAmount is 0, so any pending fee makes swapFee() swap through the pair).
+    /// A router add with USDT as tokenA puts the USDT into the pair before DTXT's transfer runs;
+    /// the patched _transfer() skips the fee swap for that add-shaped transfer, so the pair does
+    /// not absorb the adder's USDT and LP is minted. The DTXT side pays the 5% sell fee.
+    /// A later ordinary sell still swaps the pending fees out.
     function test_patched_addLiquidityAfterLaunch() public {
         _applyPatch();
+        _restoreConstructorState();
         vm.prank(IDTXTP(DTXT_TOKEN).owner());
         IDTXTP(DTXT_TOKEN).startTrade();
+
+        // A taxed sell first: its 1% dividend stays in the token contract as a pending fee.
+        _sell(makeAddr("seller"), 100_000 ether);
+        uint256 pendingFee = IERC20P(DTXT_TOKEN).balanceOf(DTXT_TOKEN);
+        emit log_named_decimal_uint("patched: DTXT fee pending in the token before the add", pendingFee, 18);
+        assertEq(pendingFee, 100_000 ether * 10 / 1000, "1% sell dividend pending");
 
         address lp = makeAddr("lp");
         (uint112 r0, uint112 r1,) = IPairP(DTXT_USDT_PAIR).getReserves();
@@ -211,10 +262,22 @@ contract DTXTPatchTest is Test {
         vm.stopPrank();
 
         (uint112 r0After, uint112 r1After,) = IPairP(DTXT_USDT_PAIR).getReserves();
-        emit log_named_decimal_uint("patched: LP minted", liquidity, 18);
+        emit log_named_decimal_uint("patched: LP minted (USDT-first add, fees pending)", liquidity, 18);
         assertGt(liquidity, 0, "LP minted");
         assertEq(IPairP(DTXT_USDT_PAIR).balanceOf(lp), liquidity, "LP credited to the provider");
-        assertEq(uint256(r0After) - r0, usedUsdt, "USDT reserve grows by the deposit");
+        assertEq(uint256(r0After) - r0, usedUsdt, "USDT reserve grows by the whole deposit");
         assertEq(uint256(r1After) - r1, usedDtxt - usedDtxt * 40 / 1000 - usedDtxt * 10 / 1000, "DTXT reserve grows by the deposit minus the 5% sell fee");
+        assertEq(
+            IERC20P(DTXT_TOKEN).balanceOf(DTXT_TOKEN),
+            pendingFee + usedDtxt * 10 / 1000,
+            "no fee swap during the add; its own 1% dividend is added"
+        );
+
+        // The next ordinary sell swaps the pending fees to USDT for the market wallet.
+        uint256 marketBefore = _usdt(MARKET_ADDRESS);
+        _sell(makeAddr("seller2"), 100_000 ether);
+        emit log_named_decimal_uint("patched: USDT to the market wallet from the fee swap", _usdt(MARKET_ADDRESS) - marketBefore, 18);
+        assertGt(_usdt(MARKET_ADDRESS), marketBefore, "pending fees swapped on the next sell");
+        assertEq(IERC20P(DTXT_TOKEN).balanceOf(DTXT_TOKEN), 100_000 ether * 10 / 1000, "only the new sell's dividend remains");
     }
 }

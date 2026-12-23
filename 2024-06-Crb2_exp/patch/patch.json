@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240616-crb2---business-logic-flaw",
-    "note": "No post-mortem, fix commit or fixed redeploy of CRB2 was found (the DeFiHackLabs entry has no analysis links). A run with balance logging shows where the profit comes from. The 70 wash sells make _checkHodlerSell sell CRB2 from the maxHodler reserve (943B CRB2, 94% of supply at the fork block) into the pair, and 65% of the USDT it raises is booked as holder dividends: the pending pot grows from 4,146 to 41,076 USDT. The attacker then buys 737.7B CRB2 (74% of supply) onto its EOA for 6,635 USDT. The dust transfer(token, x) calls trigger dividend rounds that pay that EOA 34,593.78 + 6,340.67 USDT, pro rata to its spot balance; the USDT that sellToken realises from the contract's own CRB2 goes to _marketAddress, not to the caller. The fix re-enables the holding timer the developers left commented out (`_recipientTime`, with the 60-second window of the commented-out sellToken check) and applies it to dividend eligibility. The mapping is declared at the end of the contract so the storage layout is unchanged. Limits: this stops same-transaction (flash-loan) dividend capture; a time-weighted or per-share dividend tracker would also stop an attacker who holds across blocks, but that is a rewrite, not a minimal patch. Any CRB2 transfer to a holder restarts its 60-second window."
+    "note": "No post-mortem, fix commit or fixed redeploy of CRB2 was found (the DeFiHackLabs entry has no analysis links). The source shows where the profit comes from: the 70 wash sells make _checkHodlerSell sell CRB2 from the maxHodler reserve into the pair and book 65% of the USDT it raises as holder dividends (the forge control logs 36,988.50 USDT booked during the attack on top of 4,146.21 USDT already unpaid, and 41,075.97 USDT paid out). The attacker then buys CRB2 with 6,635.86 USDT onto its EOA, a registered holder, and the dust transfer(token, x) calls trigger dividend rounds that pay that EOA pro rata to its spot balance; the USDT that sellToken realises from the contract's own CRB2 goes to _marketAddress, not to the caller. The fix re-enables the holding timer the developers left commented out (`_recipientTime`, with the 60-second window of the commented-out sellToken check) and applies it to dividend eligibility. The mapping is declared at the end of the contract so the storage layout is unchanged. Limits: this stops only same-transaction (flash-loan) dividend capture; an attacker who funds the position with its own capital, waits 60 seconds and then triggers rounds is still paid, which only a time-weighted or per-share dividend tracker (a rewrite) would stop. Every CRB2 receipt restarts the recipient's 60-second window and transfers only require amount > 0, so a 1-wei transfer to a holder just before a round makes that round skip it; the skipped share stays in the pot."
   },
   "targets": [
     {
@@ -34,7 +34,7 @@
     "line": 1361,
     "occurrence": 4653,
     "title": "Fix: the freshly bought balance earns no dividend",
-    "text": "The first dividend round to reach the attacker's EOA after its buy: the EOA holds 737.7B CRB2 bought earlier in this same transaction, so `_recipientTime[user].add(60) <= block.timestamp` is false and the loop moves on without paying it. In the vulnerable run these rounds paid the EOA 40,934 USDT in total."
+    "text": "The first dividend round to reach the attacker's EOA after its buy: the EOA holds CRB2 it received earlier in this same transaction, so `_recipientTime[user].add(60) <= block.timestamp` is false and the loop moves on without paying it. In the vulnerable run these rounds paid the EOA its pro-rata share of the dividend pot."
   },
   "story": [
     {
@@ -47,13 +47,13 @@
       "contract": "exploit",
       "line": 78,
       "title": "Wash trades still fill the dividend pot",
-      "text": "The 70 buy/sell round-trips run unchanged. The sells make CRB2 sell part of its maxHodler reserve into the pair, and 65% of the USDT that raises is booked as holder dividends. In the vulnerable run this pot paid out 41,076 USDT."
+      "text": "The 70 buy/sell round-trips run unchanged. The sells make CRB2 sell part of its maxHodler reserve into the pair, and 65% of the USDT that raises is booked as holder dividends. In the vulnerable run the attack books 36,988.50 USDT of holder dividends and pays out 41,075.97 USDT."
     },
     {
       "contract": "exploit",
       "line": 89,
       "title": "Buy 74% of the supply onto the EOA",
-      "text": "With the pool full of CRB2, 6,635 USDT buys 737.7B CRB2 (74% of supply) for the attacker's EOA, already a registered holder."
+      "text": "With the pool full of CRB2, 6,635.86 USDT buys CRB2 for the attacker's EOA, already a registered holder."
     },
     {
       "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
@@ -61,7 +61,7 @@
       "line": 1083,
       "occurrence": 281,
       "title": "Fix: the EOA's receipt is time-stamped",
-      "text": "As the 737.7B CRB2 arrive, the patched `_transfer` records `_recipientTime[to] = block.timestamp` for the EOA. Every receipt of CRB2 is stamped this way; the dividend loop compares against it."
+      "text": "As the CRB2 arrives, the patched `_transfer` records `_recipientTime[to] = block.timestamp` for the EOA. Every receipt of CRB2 is stamped this way; the dividend loop compares against it."
     },
     {
       "contract": "exploit",

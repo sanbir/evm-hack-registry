@@ -445,9 +445,11 @@ flowchart LR
 forwards a transfer into the pair untaxed when `_isLiquidity()` reports an "add". That report only
 means "the pair's USDT balance is above its cached reserve", which a 1-wei USDT donation fakes. A
 transfer into the pair from a non-excluded holder now always takes the sell path, so the trading-start
-check (`require(block.timestamp >= startSwapTime, "not start")`) and the 5% sell fee apply. Nothing
-else changes: no storage layout change, no interface change, and the remove-liquidity branch is left
-as it is.
+check (`require(block.timestamp >= startSwapTime, "not start")`) and the 5% sell fee apply. The one
+thing an add-shaped transfer still skips is the internal fee swap (`swapFee()` / `swapDelFee()`), which
+the old early return skipped too: at that point the pair already holds the adder's USDT, and a swap
+through the pair would absorb it. There is no storage layout change and no interface change, and the
+remove-liquidity branch is left as it is.
 
 ```diff
                  return;
@@ -463,6 +465,19 @@ as it is.
 +            // into the pair is therefore always a sell below (sell fee + startSwapTime check).
  
              if(isDelLiquidity){
+                 ...
+                 return ;
+             }
+ 
+-            swapFee(from);
+-            swapDelFee(from);
++            // No internal fee swap while the pair holds an adder's USDT: it would absorb it.
++            if(!isAddLiquidity){
++                swapFee(from);
++                swapDelFee(from);
++            }
+ 
+             require(block.timestamp >= startSwapTime, "not start");
 ```
 
 **Why it stops the exploit.** DTXT never opened trading: `startSwapTime` is still
@@ -483,8 +498,13 @@ above: remove the add-liquidity waiver. A tighter heuristic would not be enough.
 the USDT surplus to match the DTXT amount at the pool price can still be gamed. By Pancake's `swap()`
 math, an attacker can donate both sides and then call `swap()` directly, and both donations count as
 swap input. The `isAdd` flag cannot be trusted at all. Fee-excluded addresses (the owner and
-`receiveAddress`) still add liquidity untaxed. Other holders can add liquidity only after launch, and
-the DTXT side of their deposit pays the sell fee. The remove-liquidity branch (`isDelLiquidity`) has
+`receiveAddress`) still add liquidity untaxed. Other holders can add liquidity after launch, and the
+DTXT side of their deposit is taxed like a sell. Removing the waiver alone would also have run the
+fee swap during adds: `swapTokensAtAmount` is 0, so with any fee pending in the token contract a router
+add that sends USDT first would swap the fee through the pair while it holds that USDT, the pair would
+count the USDT as swap input, and the mint would revert with `INSUFFICIENT_LIQUIDITY_MINTED`. The patch
+therefore keeps the original behaviour of not swapping fees during an add-shaped transfer. That skip
+does not help an attacker: the fee and the trading-start check still apply. The remove-liquidity branch (`isDelLiquidity`) has
 the same balance-vs-reserve weakness on the buy side. This exploit does not use it, and the patch
 leaves it unchanged.
 
@@ -500,7 +520,9 @@ distributor, fees, `USDT` and the wallet addresses, read with `cast storage` at 
 (102,432,239). The router, distributor, fees, `USDT` and wallet addresses have no setter.
 `startSwapTime` is written only by `startTrade()` and is still `type(uint256).max` on BSC. It also
 restores `owner` (still `receiveAddress` on BSC), which the functionality tests use to call
-`startTrade()`.
+`startTrade()`. The liquidity test also restores the constructor state the fee swap needs: DTXT's
+router approvals, the fee distributor's USDT approval to DTXT (all `type(uint256).max` on BSC at the
+fork block) and DTXT's own fee exclusion (`isExcludedFromFees(DTXT)` is true there).
 
 ```bash
 _shared/run_poc.sh 2026-06-DTXT_exp --match-path test/DTXT_patch.sol -vv
@@ -511,7 +533,7 @@ _shared/run_poc.sh 2026-06-DTXT_exp --match-path test/DTXT_patch.sol -vv
 | `test_vulnerable_pairUsdtDrained` (control, original code) | PASS: attacker profit 35,041.106 USDT; pair USDT 35,637 → 595.89 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts (`not start` inside DTXT); attacker profit 0, pair keeps 35,637 USDT and both reserves |
 | `test_patched_donatedSellIsTaxedAfterLaunch` (the 1-wei trick) | PASS: reverts `not start` before launch; after `startTrade()` 1,000,000 DTXT sent → pair receives 950,000 (4% burned, 1% to the token) |
-| `test_patched_addLiquidityAfterLaunch` (liquidity still works) | PASS: router `addLiquidity` mints 12,264.45 LP; DTXT reserve grows by the deposit minus the 5% fee |
+| `test_patched_addLiquidityAfterLaunch` (liquidity still works) | PASS: after launch a taxed sell leaves 1,000 DTXT of fees pending; router `addLiquidity` with USDT first then mints 12,460.20 LP, the USDT reserve grows by the whole deposit and the DTXT reserve by the deposit minus the 5% fee; the next sell swaps the pending fees (15.79 USDT to the market wallet) |
 
 The PoC's own `testExploit()` now fails before the attack runs. `anvil_state.json` already has code at
 the test contract's first CREATE address (`CreateCollision`), and this happens without the patch

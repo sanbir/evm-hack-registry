@@ -7,7 +7,10 @@ import "forge-std/Test.sol";
 //
 // The fix (patch/fix.diff): run() starts with require(msg.sender == SQUID_ROUTER), where
 // SQUID_ROUTER is a constant holding the Squid router (0xce16...D666, whose squidMulticall()
-// is this contract). The patched runtime in patch/runtime/<address>.hex is the patched source
+// is this contract). Before each external call, run() also rejects a token transfer whose
+// `from` is not the multicall: transferFrom (0x23b872dd, ERC20 and ERC721), ERC721
+// safeTransferFrom (0x42842e0e, 0xb88d4fde) and ERC1155 safeTransferFrom / safeBatchTransferFrom
+// (0xf242432a, 0x2eb2c2d6). The patched runtime in patch/runtime/<address>.hex is the patched source
 // (patch/src/...) compiled with the on-chain contract's exact compiler settings; it is built
 // by crypto-training's scripts/build-poc-patch.mjs and is the same code the EVM Playground
 // runs in "Patched" mode.
@@ -176,5 +179,38 @@ contract SquidMulticallPatchTest is Test {
 
         assertEq(ETH_TOKEN.balanceOf(VICTIM), victimBefore, "approved balance unchanged");
         assertEq(ETH_TOKEN.allowance(VICTIM, SQUID_MULTICALL), type(uint256).max, "allowance not spent");
+    }
+
+    /// The same source check covers the NFT spend calls an approval to the multicall would allow.
+    /// The check runs before the external call, so the target needs no code.
+    function test_patched_routerForwardedNftTransfersBlocked() public {
+        _applyPatch();
+        RouterForwarder deployed = new RouterForwarder();
+        vm.etch(SQUID_ROUTER, address(deployed).code);
+        address nft = makeAddr("nft");
+
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = 1;
+        bytes[] memory spends = new bytes[](4);
+        spends[0] = abi.encodeWithSelector(bytes4(0x42842e0e), VICTIM, ATTACKER, uint256(1));
+        spends[1] = abi.encodeWithSelector(bytes4(0xb88d4fde), VICTIM, ATTACKER, uint256(1), bytes(""));
+        spends[2] = abi.encodeWithSelector(bytes4(0xf242432a), VICTIM, ATTACKER, uint256(1), uint256(1), bytes(""));
+        spends[3] = abi.encodeWithSelector(bytes4(0x2eb2c2d6), VICTIM, ATTACKER, ids, ids, bytes(""));
+
+        for (uint256 i = 0; i < spends.length; i++) {
+            ISquidMulticallP.Call[] memory calls = new ISquidMulticallP.Call[](1);
+            calls[0] = ISquidMulticallP.Call({
+                callType: ISquidMulticallP.CallType.Default,
+                target: nft,
+                value: 0,
+                callData: spends[i],
+                payload: bytes("")
+            });
+            vm.prank(ATTACKER, ATTACKER);
+            vm.expectRevert(bytes("SquidMulticall: transferFrom source"));
+            RouterForwarder(SQUID_ROUTER).fundAndRunMulticall(
+                0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE, 0, calls
+            );
+        }
     }
 }

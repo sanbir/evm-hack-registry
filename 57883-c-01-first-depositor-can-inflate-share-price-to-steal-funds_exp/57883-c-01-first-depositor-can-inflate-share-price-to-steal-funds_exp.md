@@ -86,9 +86,8 @@ external interface are unchanged; `MINIMUM_SHARES` is an internal constant.
 ```diff
      function deposit(uint256 _amount, address _receiver) public returns (uint256 shares) {
 -        asset.transferFrom(msg.sender, balanceContract, _amount);
--        if (_totalSupply == 0) {
+         if (_totalSupply == 0) {
 -            shares = _amount;
-+        if (_totalSupply == 0) {
 +            asset.transferFrom(msg.sender, balanceContract, _amount);
 +            require(_amount > MINIMUM_SHARES, "first deposit too small"); // FIX
 +            shares = _amount - MINIMUM_SHARES;
@@ -98,9 +97,16 @@ external interface are unchanged; `MINIMUM_SHARES` is an internal constant.
          } else {
 -            _updateNav();
 -            shares = (_amount * 10 ** decimals()) / pricePerShare;
-+            uint256 navBefore = asset.balanceOf(balanceContract); // plus the other nav terms
-+            shares = (_amount * _totalSupply) / navBefore; // FIX: price before the transfer
++            // FIX: price against the balance before these assets arrive, or the deposit mints against itself.
++            uint256 navBefore = getFundNavValue() +
++                asset.balanceOf(balanceContract) +
++                withdrawPoolAmount -
++                excludedTradingFee;
++            shares = (_amount * _totalSupply) / navBefore;
 +            asset.transferFrom(msg.sender, balanceContract, _amount);
+         }
+         _totalSupply += shares;
+         balanceOf[_receiver] += shares;
 ```
 
 **Why it stops the exploit.** The attack needs the whole supply to shrink to 1 share before the
@@ -120,6 +126,12 @@ checked. The patch implements the recommendation inside `deposit()`, in the styl
 `MINIMUM_LIQUIDITY`: the first deposit pays for the dead shares, because in this PoC the attacker
 deploys the fund and there is no separate deployer seed deposit. This is a dead-share mint, not
 the virtual offset that the PoC's control contract `FundOffset` uses; both stop the attack.
+Pricing a later deposit against the balance before the transfer is our addition, not part of
+Shieldify's recommendation. The original `deposit()` prices a deposit against a balance that
+already includes it, which shortchanges each later depositor once the dead shares exist. Because
+the non-empty branch no longer calls `_updateNav()`, the public `pricePerShare` is now refreshed
+only by the first deposit and by `withdraw()`; `withdraw()` still calls `_updateNav()` before
+paying out, so redemptions are unaffected.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol](patch/src/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol);

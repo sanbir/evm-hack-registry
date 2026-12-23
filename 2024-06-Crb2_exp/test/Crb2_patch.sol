@@ -134,7 +134,12 @@ contract Crb2PatchTest is Test {
         Crb2Attacker attacker = _deployAttacker();
         uint256 pairBefore = USDT.balanceOf(PAIR);
         uint256 paidBefore = CRB2.holderUsdtOverAmount();
+        uint256 bookedBefore = CRB2.holderUsdtAmount();
+        emit log_named_decimal_uint("vulnerable: unpaid holder dividends before the attack", bookedBefore - paidBefore, 18);
         attacker.run();
+        emit log_named_decimal_uint(
+            "vulnerable: holder dividends booked during the attack", CRB2.holderUsdtAmount() - bookedBefore, 18
+        );
         emit log_named_decimal_uint("vulnerable: attacker EOA USDT", USDT.balanceOf(USER), 18);
         emit log_named_decimal_uint("vulnerable: pair USDT before", pairBefore, 18);
         emit log_named_decimal_uint("vulnerable: pair USDT after", USDT.balanceOf(PAIR), 18);

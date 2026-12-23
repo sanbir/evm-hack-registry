@@ -2,8 +2,8 @@
 pragma solidity =0.8.9;
 
 import "forge-std/Test.sol";
-// PATCHED copy of the PoC's contracts: mintSynth / burnSynth price from a
-// 30-minute TWAP of the pair's priceCumulative values.
+// PATCHED copy of the PoC's contracts: VaderPoolV2 has no external mintSynth /
+// burnSynth (Vader commit 05634e2 removed synths from the pool).
 import "../patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol";
 
 // Patch verification for finding 42333 (H-02). The control (the attack succeeds
@@ -11,192 +11,158 @@ import "../patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulat
 // test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_exp.sol.
 //
 // Run offline: forge test --offline -vv
-contract VaderSynthOraclePatchTest is Test {
-    uint32 constant TWAP_PERIOD = 30 minutes;
-
-    TestToken nativeAsset;
-    TestToken foreignAsset;
-    VaderPoolV2 pool;
-    SynthFactory factory;
-    VaderRouterV2 router;
-
-    /// Same recorded call, patched pool: mintSynth cannot price the same-block
-    /// reserve move. A later timestamp with the moved reserves left in place
-    /// still cannot mint from that spot.
+contract VaderSynthRemovalPatchTest is Test {
+    /// Same recorded call, patched pool: the exploit's mintSynth call matches
+    /// no external function, so run() reverts with empty data and nothing moves.
     function test_patched_exploitBlocked() public {
         Exploit exploit = new Exploit();
-        VaderPoolV2 xpool = exploit.pool();
-        TestToken xnative = exploit.nativeAsset();
-        TestToken xforeign = exploit.foreignAsset();
-
-        uint256 poolNativeBefore = xnative.balanceOf(address(xpool));
-        uint256 attackerNativeBefore = xnative.balanceOf(address(exploit));
-        uint256 attackerForeignBefore = xforeign.balanceOf(address(exploit));
-
-        vm.expectRevert(bytes("VaderPoolV2: Synth TWAP not ready"));
-        exploit.run();
-
-        assertEq(poolNativeBefore, 1_000 ether, "setup pool native");
-        assertEq(xnative.balanceOf(address(xpool)), poolNativeBefore, "pool native moved");
-        assertEq(xnative.balanceOf(address(exploit)), attackerNativeBefore, "attacker native moved");
-        assertEq(xforeign.balanceOf(address(exploit)), attackerForeignBefore, "attacker foreign moved");
-        assertEq(exploit.netNative(), 0, "exploit recorded native profit");
-        assertEq(exploit.netForeign(), 0, "exploit recorded foreign profit");
-
-        vm.prank(address(exploit));
-        uint256 attackerLP = xpool.mintFungible(
-            IERC20(address(xforeign)),
-            1 ether,
-            8_000 ether,
-            address(exploit),
-            address(exploit)
-        );
-        assertGt(attackerLP, 0, "lopsided lp");
-
-        // Leave the moved reserves in place across later timestamps, still
-        // inside the first TWAP window, and try to mint from that spot.
-        vm.warp(block.timestamp + 10 minutes);
-        vm.roll(block.number + 1);
-
-        vm.prank(address(exploit));
-        vm.expectRevert(bytes("VaderPoolV2: Synth TWAP not ready"));
-        xpool.mintSynth(IERC20(address(xforeign)), 100 ether, address(exploit), address(exploit));
-
-        assertEq(
-            address(exploit.factory().synths(IERC20(address(xforeign)))),
-            address(0),
-            "delayed mint priced lopsided spot"
-        );
-        assertEq(xnative.balanceOf(address(xpool)), poolNativeBefore + 1 ether, "pool native after delayed mint");
+        _assertRunBlocked(exploit);
     }
 
-    /// The same four pool calls as the exploit (lopsided LP, mintSynth,
-    /// burnFungible, burnSynth) in one block on a pool whose TWAP is warm. The
-    /// synth leg prices from the pre-manipulation average, so the synths redeem
-    /// for less native than was deposited.
-    function test_patched_warmTwapIgnoresSameBlockReserveMove() public {
-        _deployPool(1_000 ether);
-        vm.warp(block.timestamp + TWAP_PERIOD);
+    /// The same Exploit.run() on a pool that is 30 minutes old and has seen a
+    /// swap: the result does not depend on the pool's age or history.
+    function test_patched_exploitBlockedOnWarmPool() public {
+        Exploit exploit = new Exploit();
+        vm.warp(block.timestamp + 30 minutes);
         vm.roll(block.number + 1);
-        _dustSwap(address(0xD057)); // closes the first window, stores its average
+        _swapNativeForForeign(exploit, address(0xD057), 1e9);
+        _assertRunBlocked(exploit);
+    }
 
-        address attacker = address(0xA77);
-        nativeAsset.mint(attacker, 1_000 ether);
-        foreignAsset.mint(attacker, 8_000 ether);
-        vm.startPrank(attacker);
+    /// Ordinary use of the pool still works: a second LP adds and removes
+    /// balanced liquidity pro rata, and a router swap pays the calculateSwap
+    /// amount. Nobody can mint synths any more.
+    function test_patched_liquidityAndSwapsStillWork() public {
+        Exploit exploit = new Exploit();
+        VaderPoolV2 pool = exploit.pool();
+        TestToken nativeAsset = exploit.nativeAsset();
+        TestToken foreignAsset = exploit.foreignAsset();
+        IERC20 foreign = IERC20(address(foreignAsset));
+
+        // A trader swaps 10 native for foreign through the router.
+        (uint112 rNative, uint112 rForeign, ) = pool.getReserves(foreign);
+        uint256 expectedOut = VaderMath.calculateSwap(10 ether, rNative, rForeign);
+        uint256 got = _swapNativeForForeign(exploit, address(0x7EAD), 10 ether);
+        emit log_named_uint("swap: foreign out for 10 native", got);
+        assertEq(got, expectedOut, "swap amount");
+        assertGt(got, 9 ether, "swap paid too little");
+
+        // A second LP adds 100 native at the current pool ratio and removes it.
+        address lp2 = address(0x1D2);
+        (rNative, rForeign, ) = pool.getReserves(foreign);
+        uint256 foreignIn = (100 ether * uint256(rForeign)) / uint256(rNative);
+        nativeAsset.mint(lp2, 100 ether);
+        foreignAsset.mint(lp2, foreignIn);
+        vm.startPrank(lp2);
         nativeAsset.approve(address(pool), type(uint256).max);
         foreignAsset.approve(address(pool), type(uint256).max);
-
-        uint256 attackerLP = pool.mintFungible(IERC20(address(foreignAsset)), 1 ether, 8_000 ether, attacker, attacker);
-        uint256 minted = pool.mintSynth(IERC20(address(foreignAsset)), 100 ether, attacker, attacker);
-        Synth synth = Synth(address(factory.synths(IERC20(address(foreignAsset)))));
-        IERC20(address(LPWrapper(address(pool.wrapper())).tokens(IERC20(address(foreignAsset))))).approve(
-            address(pool),
-            type(uint256).max
-        );
-        pool.burnFungible(IERC20(address(foreignAsset)), attackerLP, attacker);
-        uint256 nativeBeforeBurn = nativeAsset.balanceOf(attacker);
-        IERC20(address(synth)).approve(address(pool), type(uint256).max);
-        uint256 redeemed = pool.burnSynth(IERC20(address(foreignAsset)), minted, attacker);
+        uint256 units = pool.mintFungible(foreign, 100 ether, foreignIn, lp2, lp2);
+        IERC20(address(exploit.wrapper().tokens(foreign))).approve(address(pool), type(uint256).max);
+        (uint256 outNative, uint256 outForeign) = pool.burnFungible(foreign, units, lp2);
         vm.stopPrank();
+        emit log_named_uint("lp2 native back of 100", outNative);
+        emit log_named_uint("lp2 foreign back", outForeign);
+        assertApproxEqRel(outNative, 100 ether, 1e15, "lp2 native not returned pro rata");
+        assertApproxEqRel(outForeign, foreignIn, 1e15, "lp2 foreign not returned pro rata");
 
-        emit log_named_uint("synths minted for 100 native", minted);
-        emit log_named_uint("native redeemed after reserve move", redeemed);
-        // At the 1:1 TWAP, 100 native mints fewer than 100 synths.
-        assertLt(minted, 100 ether, "mint priced from moved spot");
-        assertLt(redeemed, 100 ether, "synth round trip returned more native than deposited");
-        assertEq(nativeAsset.balanceOf(attacker), nativeBeforeBurn + redeemed, "redeem transfer");
-    }
-
-    /// Ordinary use: once the pool is 30 minutes old, back-to-back synth
-    /// operations in the same window work, and a dust swap sent just before a
-    /// redemption does not block it.
-    function test_patched_mintAndBurnSynthStillWork() public {
-        _deployPool(1_000 ether);
-        vm.warp(block.timestamp + TWAP_PERIOD);
-        vm.roll(block.number + 1);
-
-        (uint112 rNative, uint112 rForeign, ) = pool.getReserves(IERC20(address(foreignAsset)));
-        uint256 expectedFirst = VaderMath.calculateSwap(100 ether, rNative, rForeign);
-
+        // The synth entry points are gone for every caller.
         address user = address(0xB0B);
-        address user2 = address(0xCAFE);
-        uint256 minted = _mintSynth(user, 100 ether);
-        emit log_named_uint("first synth mint", minted);
-        assertEq(minted, expectedFirst, "first mint not at the 1:1 average");
-
-        // A second user one minute later, inside the new window.
-        vm.warp(block.timestamp + 1 minutes);
-        vm.roll(block.number + 1);
-        uint256 minted2 = _mintSynth(user2, 50 ether);
-        emit log_named_uint("second synth mint, 1 minute later", minted2);
-        assertGt(minted2, 0, "second mint");
-        assertLt(minted2, 50 ether, "second mint above the 1:1 average");
-
-        // The first user redeems half in the same block.
-        Synth synth = Synth(address(factory.synths(IERC20(address(foreignAsset)))));
-        uint256 r1 = _burnSynth(user, minted / 2);
-        emit log_named_uint("immediate redemption of half", r1);
-        assertGt(r1, (minted / 2) * 8 / 10, "immediate redemption too small");
-        assertLt(r1, minted / 2, "immediate redemption above the 1:1 average");
-
-        // A dust swap right before each redemption, over five 30-minute windows.
-        uint256 left = synth.balanceOf(user2);
-        for (uint256 i = 0; i < 5; i++) {
-            vm.warp(block.timestamp + TWAP_PERIOD);
-            vm.roll(block.number + 1);
-            _dustSwap(address(uint160(0xD000 + i)));
-            uint256 r = _burnSynth(user2, left / 10);
-            assertGt(r, 0, "redemption after dust swap");
-        }
-        emit log_named_uint("user2 synths left after 5 redemptions", synth.balanceOf(user2));
-
-        uint256 rest = synth.balanceOf(user);
-        uint256 r2 = _burnSynth(user, rest);
-        emit log_named_uint("user redeems the rest", r2);
-        assertEq(synth.balanceOf(user), 0, "synths burned");
-        assertGt(nativeAsset.balanceOf(address(pool)), 0, "pool still holds native");
-    }
-
-    function _deployPool(uint256 seed) internal {
-        nativeAsset = new TestToken("Vader", "VADER");
-        foreignAsset = new TestToken("USD Coin", "USDC");
-        pool = new VaderPoolV2(false, IERC20(address(nativeAsset)));
-        factory = new SynthFactory(address(pool));
-        LPWrapper wrapper = new LPWrapper(address(pool));
-        router = new VaderRouterV2(IVaderPoolV2(address(pool)));
-        pool.initialize(ILPWrapper(address(wrapper)), ISynthFactory(address(factory)), address(router));
-        pool.setTokenSupport(IERC20(address(foreignAsset)), true);
-        pool.setFungibleTokenSupport(IERC20(address(foreignAsset)));
-        new LPProvider(pool, nativeAsset, foreignAsset, seed);
-    }
-
-    function _mintSynth(address who, uint256 amount) internal returns (uint256 minted) {
-        nativeAsset.mint(who, amount);
-        vm.startPrank(who);
+        nativeAsset.mint(user, 100 ether);
+        vm.startPrank(user);
         nativeAsset.approve(address(pool), type(uint256).max);
-        minted = pool.mintSynth(IERC20(address(foreignAsset)), amount, who, who);
+        vm.expectRevert(bytes(""));
+        IVaderPoolV2Synths(address(pool)).mintSynth(foreign, 100 ether, user, user);
         vm.stopPrank();
+        assertEq(address(exploit.factory().synths(foreign)), address(0), "synth created");
+        assertEq(nativeAsset.balanceOf(user), 100 ether, "user native taken");
     }
 
-    function _burnSynth(address who, uint256 amount) internal returns (uint256 redeemed) {
-        Synth synth = Synth(address(factory.synths(IERC20(address(foreignAsset)))));
-        uint256 before = nativeAsset.balanceOf(who);
-        vm.startPrank(who);
-        IERC20(address(synth)).approve(address(pool), type(uint256).max);
-        redeemed = pool.burnSynth(IERC20(address(foreignAsset)), amount, who);
+    /// Not part of H-02 and not changed by this patch: the exploit's
+    /// lopsided mintFungible / burnFungible plus the router rebalance, with no
+    /// synth calls, nets the same amounts on the patched pool as on the
+    /// original code (82.969 native, 5.972 foreign). The synth leg that this
+    /// patch removes added the rest of the recorded profit (14.489 native,
+    /// 1.712 foreign).
+    function test_patched_lpOnlyPathIsOutsideThisFix() public {
+        Exploit exploit = new Exploit();
+        VaderPoolV2 pool = exploit.pool();
+        TestToken nativeAsset = exploit.nativeAsset();
+        TestToken foreignAsset = exploit.foreignAsset();
+        IERC20 foreign = IERC20(address(foreignAsset));
+
+        int256 nat0 = int256(nativeAsset.balanceOf(address(exploit)));
+        int256 for0 = int256(foreignAsset.balanceOf(address(exploit)));
+        vm.startPrank(address(exploit));
+        uint256 lp = pool.mintFungible(foreign, 1 ether, 8_000 ether, address(exploit), address(exploit));
+        IERC20(address(exploit.wrapper().tokens(foreign))).approve(address(pool), type(uint256).max);
+        pool.burnFungible(foreign, lp, address(exploit));
         vm.stopPrank();
-        assertEq(nativeAsset.balanceOf(who), before + redeemed, "native returned");
+        _rebalance(exploit, for0);
+
+        int256 netNative = int256(nativeAsset.balanceOf(address(exploit))) - nat0;
+        int256 netForeign = int256(foreignAsset.balanceOf(address(exploit))) - for0;
+        emit log_named_int("lp-only net native", netNative);
+        emit log_named_int("lp-only net foreign", netForeign);
+        assertEq(netNative, 82968607320437080767, "lp-only native differs from original code");
+        assertEq(netForeign, 5972144000707329917, "lp-only foreign differs from original code");
     }
 
-    function _dustSwap(address who) internal {
-        nativeAsset.mint(who, 1e9);
+    function _assertRunBlocked(Exploit exploit) internal {
+        VaderPoolV2 pool = exploit.pool();
+        TestToken nativeAsset = exploit.nativeAsset();
+        TestToken foreignAsset = exploit.foreignAsset();
+
+        uint256 poolNativeBefore = nativeAsset.balanceOf(address(pool));
+        uint256 poolForeignBefore = foreignAsset.balanceOf(address(pool));
+        uint256 attackerNativeBefore = nativeAsset.balanceOf(address(exploit));
+        uint256 attackerForeignBefore = foreignAsset.balanceOf(address(exploit));
+
+        vm.expectRevert(bytes(""));
+        exploit.run();
+
+        emit log_named_uint("pool native after blocked run", nativeAsset.balanceOf(address(pool)));
+        assertGe(poolNativeBefore, 1_000 ether, "setup pool native");
+        assertEq(nativeAsset.balanceOf(address(pool)), poolNativeBefore, "pool native moved");
+        assertEq(foreignAsset.balanceOf(address(pool)), poolForeignBefore, "pool foreign moved");
+        assertEq(nativeAsset.balanceOf(address(exploit)), attackerNativeBefore, "attacker native moved");
+        assertEq(foreignAsset.balanceOf(address(exploit)), attackerForeignBefore, "attacker foreign moved");
+        assertEq(exploit.netNative(), 0, "exploit recorded native profit");
+        assertEq(exploit.netForeign(), 0, "exploit recorded foreign profit");
+        assertEq(address(exploit.factory().synths(IERC20(address(foreignAsset)))), address(0), "synth created");
+    }
+
+    function _swapNativeForForeign(Exploit exploit, address who, uint256 amount) internal returns (uint256 out) {
+        TestToken nativeAsset = exploit.nativeAsset();
+        TestToken foreignAsset = exploit.foreignAsset();
+        nativeAsset.mint(who, amount);
         IERC20[] memory path = new IERC20[](2);
         path[0] = IERC20(address(nativeAsset));
         path[1] = IERC20(address(foreignAsset));
+        uint256 before = foreignAsset.balanceOf(who);
         vm.startPrank(who);
-        nativeAsset.approve(address(router), type(uint256).max);
-        router.swapExactTokensForTokens(1e9, 0, path, who, block.timestamp + 1);
+        nativeAsset.approve(address(exploit.router()), type(uint256).max);
+        exploit.router().swapExactTokensForTokens(amount, 0, path, who, block.timestamp + 1);
+        vm.stopPrank();
+        out = foreignAsset.balanceOf(who) - before;
+    }
+
+    // Step 5 of Exploit.run(), copied: buy back the foreign shortfall.
+    function _rebalance(Exploit exploit, int256 for0) internal {
+        TestToken nativeAsset = exploit.nativeAsset();
+        TestToken foreignAsset = exploit.foreignAsset();
+        IERC20[] memory path = new IERC20[](2);
+        path[0] = IERC20(address(nativeAsset));
+        path[1] = IERC20(address(foreignAsset));
+        vm.startPrank(address(exploit));
+        for (uint256 i = 0; i < 30; i++) {
+            int256 nf = int256(foreignAsset.balanceOf(address(exploit))) - for0;
+            if (nf >= 0) break;
+            (, uint112 rF, ) = exploit.pool().getReserves(IERC20(address(foreignAsset)));
+            uint256 want = uint256(-nf);
+            if (want > uint256(rF) / 5) want = uint256(rF) / 5;
+            if (want == 0) break;
+            exploit.router().swapExactTokensForTokens(want, 0, path, address(exploit), block.timestamp + 1);
+        }
         vm.stopPrank();
     }
 }

@@ -89,9 +89,10 @@ Equivalently, add OpenZeppelin's `nonReentrant` modifier to `stake()` and `unsta
 **Put a reentrancy guard on stake() and claim().** `stake()` and `claim()` share a `nonReentrant` modifier: an inlined copy
 of OpenZeppelin 5's `ReentrancyGuard` (same `ReentrancyGuardReentrantCall()` error, same 1/2
 status values) whose status slot is appended after `stakers`, so the existing storage layout and
-the external interface are unchanged. This is the fix Zero shipped
+the external interface are unchanged. The guard on `stake()` is the fix Zero shipped
 ([zModules commit 0a9a94b](https://github.com/zer0-os/zModules/commit/0a9a94bb49ec54fce5e6bd8859be3f981fbbac4a),
-"ZS-1 remove reentrancy for stake() and unstake() on both contracts").
+"ZS-1 remove reentrancy for stake() and unstake() on both contracts"); the guard on `claim()` is
+an addition in this model (see Provenance).
 
 ```diff
 -    function stake(uint256 amount) external {
@@ -132,7 +133,7 @@ guard, the outer call holds the status at `ENTERED` across `_safeMint`, so the f
 `stake(0)` reverts with `ReentrancyGuardReentrantCall()` before `_checkRewards` runs. The revert
 unwinds the callback, the mint and the outer stake, so the PoC's `run()` reverts as a whole and the
 pool keeps all 1,000,000 RWD. Replaying the same calls step by step, the attacker's `owedRewards`
-stays 0 after the blocked cascade and a later `claim()` pays the fair 1,000 RWD instead of 5,000. A `claim()` from that same callback shares the guard and reverts before the stale window is paid, so a 2,000 RWD transfer rolls back and the pool still holds 1,000,000 RWD.
+stays 0 after the blocked cascade and a later `claim()` pays the fair 1,000 RWD instead of 5,000. A `claim()` from that same callback hits the same guard and reverts before `_checkRewards` or any transfer runs, so nothing is paid and the pool still holds 1,000,000 RWD.
 
 **Provenance.** Quantstamp recommended either a reentrancy guard on `stake()` and `unstake()` or
 writing `lastUpdatedTimestamp` before any external call; the Remediation section above shows the

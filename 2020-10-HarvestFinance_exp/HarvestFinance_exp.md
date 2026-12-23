@@ -474,10 +474,12 @@ price both ways, so between `doHardWork()` calls a depositor or withdrawer can c
 between the recorded and the true price (for example by depositing just before a `doHardWork()`
 that raises the checkpoint, or withdrawing while the live price is below it; `depositArbCheck`
 covers deposits only, within 3%). It removes the in-transaction manipulation, not that staleness.
-Two corrections to the sections above:
-`CRVStrategyStableMainnet` is verified on Etherscan (the Playground shows its source), and
+Three corrections to the sections above:
+`CRVStrategyStableMainnet` is verified on Etherscan (the Playground shows its source);
 `depositArbCheck()` does not use Curve's virtual price. It compares
-`calc_withdraw_one_coin(1 yCRV)` with that same `curvePriceCheckpoint`, within `arbTolerance` = 3%.
+`calc_withdraw_one_coin(1 yCRV)` with that same `curvePriceCheckpoint`, within `arbTolerance` = 3%;
+and `exchange_underlying(2, 1, …)` puts USDT into the pool and takes USDC out, so the pool becomes
+USDT-heavy and short of USDC, not USDC-heavy. That is why Curve then values yCRV at fewer USDC.
 
 **Verified with Foundry.** The patched source
 ([patch/src/CRVStrategyStableMainnet.sol](patch/src/CRVStrategyStableMainnet.sol)) compiles with
@@ -501,7 +503,7 @@ _shared/run_poc.sh 2020-10-HarvestFinance_exp --match-path test/HarvestFinance_p
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed strategy. "Go to the fix" jumps to the patched valuation line during
 the first deposit, where it returns 52,231,859.99 USDC even though the Curve pool has just been
-pushed USDC-heavy.
+pushed USDT-heavy (short of USDC).
 
 ---
 

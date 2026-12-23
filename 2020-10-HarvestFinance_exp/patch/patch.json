@@ -31,7 +31,7 @@
     "line": 1012,
     "occurrence": 1,
     "title": "Fix: the vault's yCRV is valued at the recorded price",
-    "text": "When the vault prices the attacker's 49M USDC deposit it asks the strategy for `investedUnderlyingBalance()`. The patched line multiplies the strategy's yCRV by `curvePriceCheckpoint`, the per-yCRV price recorded at the last `doHardWork()`, instead of calling Curve's `calc_withdraw_one_coin` on the pool the attacker has just flooded with USDC. The answer is 52,231,859.99 USDC whatever the pool looks like (the original code returned 51,107,191 here), so the deposit mints 49,991,790 fUSDC, a fair amount, instead of 50,445,459."
+    "text": "When the vault prices the attacker's 49M USDC deposit it asks the strategy for `investedUnderlyingBalance()`. The patched line multiplies the strategy's yCRV by `curvePriceCheckpoint`, the per-yCRV price recorded at the last `doHardWork()`, instead of calling Curve's `calc_withdraw_one_coin` on the pool the attacker has just flooded with USDT and drained of USDC. The answer is 52,231,859.99 USDC whatever the pool looks like (the original code returned 51,107,191 here), so the deposit mints 49,991,790 fUSDC, a fair amount, instead of 50,445,459."
   },
   "story": [
     {
@@ -43,8 +43,8 @@
     {
       "contract": "exploit",
       "line": 78,
-      "title": "The Curve pool is still pushed USDC-heavy",
-      "text": "Each loop opens with `exchange_underlying(USDT→USDC, 17.2M)`. Curve is not patched: the pool becomes USDC-heavy and its live `calc_withdraw_one_coin` quote for the strategy's yCRV drops by about 2%. The strategy's 3% `depositArbCheck` still lets the deposit through."
+      "title": "The Curve pool is still drained of USDC",
+      "text": "Each loop opens with `exchange_underlying(USDT→USDC, 17.2M)`. Curve is not patched: the pool takes in USDT and pays out USDC, so it becomes USDT-heavy and short of USDC, and its live `calc_withdraw_one_coin` quote for the strategy's yCRV in USDC drops by about 2%. The strategy's 3% `depositArbCheck` still lets the deposit through."
     },
     {
       "contract": "0xd55ada00494d96ce1029c201425249f9dfd216cc",

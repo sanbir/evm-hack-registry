@@ -321,6 +321,11 @@ contract JimboPatchTest is Test {
         uint24 maxBefore = controller.maxBin();
         uint256 protoBefore = _protocolWeth();
         uint256 ethBefore = address(this).balance;
+        emit log_named_uint("fork: active", pair.getActiveId());
+        emit log_named_uint("fork: floor", controller.floorBin());
+        emit log_named_uint("fork: anchor", controller.anchorBin());
+        emit log_named_uint("fork: trigger", triggerBin);
+        emit log_named_uint("fork: max", maxBefore);
 
         uint24 activeId = pair.getActiveId();
         uint256 amountOut = 0;

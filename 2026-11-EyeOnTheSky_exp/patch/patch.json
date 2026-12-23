@@ -66,7 +66,7 @@
       "file": "Token.sol",
       "line": 662,
       "title": "The 3-unit burn is now an honest burn",
-      "text": "sync() runs as before, but the pair's balanceOf was never collapsed to 1. The token reserve stays at the pair's real balance, 681556431511614227095644; there is no gap to create later."
+      "text": "burn(3) converts the 3 token units to reflection units at the current rate and takes them off the holder's _rOwned and off _rTotal, while _tTotal drops by 3. The rate does not change, so the pair's balanceOf stays at 681556431511614227095644 and there is no gap for swap to count as input."
     },
     {
       "contract": "0x8835e92544313abdbd80d3fcd09239c7ddfc4b36",

@@ -373,9 +373,8 @@ before the low-level call is made. In the PoC the first call (victim #1 on the 0
 reverts and takes the whole attack with it: the five victims keep all 1,128.382988 USDC they
 held at the fork block and the attacker gets 0 (instead of 209.167120 USDC).
 
-**Provenance.** Polynomial disclosed the bug, removed the Zap from its site and deployed a new
-contract "with proper restrictions" ([revoke.cash](https://revoke.cash/exploits/polynomial)).
-That redeployed `PolynomialZap`
+**Provenance.** Polynomial removed the flawed zap, deployed a safer replacement, and reimbursed
+affected users ([revoke.cash](https://revoke.cash/exploits/polynomial)). That redeployed `PolynomialZap`
 ([0xef5f0c5d…f04a](https://optimistic.etherscan.io/address/0xef5f0c5d39Ad78b5Fd3bdb0E55704C399eE4f04a#code))
 starts `swapAndDeposit()` with `require(approved[swapTarget])`, an owner-managed whitelist of swap
 targets. This patch keeps that check but fixes the whitelist as a constant (a single entry, the

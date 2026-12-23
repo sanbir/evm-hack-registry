@@ -115,7 +115,7 @@ and its comment change; the storage layout and the interface are as before.
 
 **Why it stops the exploit.** The harm needs `graduate` to fall back to a `pairFor` address with no
 code after `createPair` reverts with `PAIR_EXISTS`. With the fix, `pairFor` returns the address the
-factory deployed the pair at (`0x4d9b5E638b0d4C4880091EF1294781c36cf5C497` in the test), so the
+factory deployed the pair at (`0x12Bf71BE98F44D0bD5B332085484dcA5Fa0E3975` in the test), so the
 run's check that the prediction differs from the real pair (`require(wrongPredicted != realPair)`)
 reverts with `addresses unexpectedly match` and the run is rolled back. In the same state,
 `graduate(TOKEN)` then succeeds through the existing pair: `graduated[TOKEN]` is `true` and
@@ -142,7 +142,7 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit` (control, original code) | PASS: `createPair` reverts with `PAIR_EXISTS`, `graduate` reverts with `graduation: pair is not a contract (wrong CREATE2)`; `stuck` is `true`, the prediction differs from the real pair |
-| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `addresses unexpectedly match`; prediction = factory pair = `0x4d9b5E638b0d4C4880091EF1294781c36cf5C497`; `graduate(TOKEN)` then succeeds |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `addresses unexpectedly match`; prediction = factory pair = `0x12Bf71BE98F44D0bD5B332085484dcA5Fa0E3975`; `graduate(TOKEN)` then succeeds |
 | `test_patched_predictionMatchesPairCreatedByLaunchpad` (functionality) | PASS: with no pair yet, `graduate` creates it at the address `pairFor` predicted, carrying the LP and distributor; prediction is the same for either token order |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the

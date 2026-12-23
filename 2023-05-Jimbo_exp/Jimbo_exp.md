@@ -399,18 +399,20 @@ or deploys anchor ETH. Storage layout and the external interface are unchanged. 
 ```
 
 **Why it stops the exploit.** The attack parks JIMBO at bin 8,388,607, buys through the trigger
-(active becomes 8,387,716, which is still `<= maxBin` 8,387,766), and the first `shift()` is allowed
+(active becomes 8,387,716, which is still `<= maxBin` 8,387,760), and the first `shift()` is allowed
 to rebalance in place. The next buy then jumps the active bin to 8,388,607. The second `shift()` is
 the one that used to set `anchorBin` to 8,388,602 and leave 10% of the ETH there. That call now
 reverts, the Aave flash loan unwinds, and the pair plus controller keep their
-4,276.764730541681002846 WETH. The attacker ends with 0.
+4,276.764730541681002846 WETH. The attacker ends with 0. The trade-off: while the price sits above
+the protocol's range, `shift()` (and so `rebalance()`) reverts instead of redeploying anchors, and
+shifting resumes once the active bin is back at or below `maxBin`. Transfers are unaffected.
 
 **Provenance.** This is the cause named in the [JIMBO V2 post-mortem](https://paragraph.com/@baseline-protocol/jimbo-v2-exploit-post-mortem):
 `shift()` deploys anchor ETH one to five bins below an active bin the attacker set with external
 liquidity far above `maxBin`. The team did not ship a patched controller (the response was an
 investigation and a planned relaunch); the `require` is the code change that removes that cause.
 `pair.getPriceFromId` is a pure function of the bin id, so remediation item 2 above overstates what
-the floor scan reads. The trace's first `shift()` (active 8,387,716) leaves `floorBin` at 8,387,711;
+the floor scan reads. The trace's first `shift()` (active 8,387,716) moves `floorBin` from 8,387,710 to 8,387,711;
 the draining `BinsSet` (anchor 8,388,602) is the later `shift()` at active 8,388,607.
 
 **Verified with Foundry.** The patched source ([patch/src/src/JimboController.sol](patch/src/src/JimboController.sol))
@@ -427,7 +429,7 @@ _shared/run_poc.sh 2023-05-Jimbo_exp --match-path test/Jimbo_patch.sol -vv
 |---|---|
 | `test_vulnerable_exploitDrainsWeth` (control, original code) | PASS: attacker ends with 359.159895096274769656 WETH; protocol WETH falls by 364.159895096274769656 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `active bin out of range`; protocol WETH stays 4276.764730541681002846; attacker WETH is 0; floor, anchor, trigger, and max bins are unchanged |
-| `test_patched_shiftInsideRangeStillRebalances` (in-range shift) | PASS: a buy to active 8387716 (inside maxBin 8387766) makes `shift()` return true; floor stays 8387711, anchor 8387715, max 8387766; protocol WETH rises to 4497.955429691951261417 |
+| `test_patched_shiftInsideRangeStillRebalances` (in-range shift) | PASS: a buy to active 8387716 (inside maxBin 8387760) makes `shift()` return true; floor moves 8387710 -> 8387711, anchor 8387715, max 8387760 -> 8387766; protocol WETH rises to 4497.955429691951261417 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `shift()`. "Go to the fix" lands on the `require` that reverts the

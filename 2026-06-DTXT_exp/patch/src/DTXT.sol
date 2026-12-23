@@ -904,8 +904,11 @@ contract DTXT is ERC20, Ownable {
                 return ;
             }
 
-            swapFee(from);
-            swapDelFee(from);
+            // No internal fee swap while the pair holds an adder's USDT: it would absorb it.
+            if(!isAddLiquidity){
+                swapFee(from);
+                swapDelFee(from);
+            }
 
             require(block.timestamp >= startSwapTime, "not start");
 

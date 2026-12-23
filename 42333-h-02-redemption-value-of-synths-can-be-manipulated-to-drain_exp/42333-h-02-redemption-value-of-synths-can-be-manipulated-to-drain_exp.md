@@ -53,96 +53,66 @@ sequenceDiagram
 
 ## Fix
 
-**Price synth mint and burn from a 30-minute TWAP of the pair price.** `mintSynth` and `burnSynth` still call `VaderMath.calculateSwap`, but the foreign/native price now comes from the pair's `priceCumulative` averaged over at least 30 minutes, applied to the live native reserve. Only the price is averaged: pool depth, and so slippage, still follows the live native reserve. `mintSynth` and `burnSynth` keep their selectors. A `SynthTwapObservation` mapping is appended after `queueActive`; `BasePoolV2._update` becomes `virtual` so `VaderPoolV2` can record observations.
+**Take synth minting and redemption off VaderPoolV2's external interface.** `mintSynth` and `burnSynth` leave the `IVaderPoolV2` interface and become `internal` in `VaderPoolV2`, so no caller can reach them. Vader's own fix went further and deleted them: after the audit it removed synths from the pool ([vader-protocol-v2 commit 05634e2](https://github.com/vetherasset/vader-protocol-v2/commit/05634e2bf23194f7f2d91904a05569fac7f78065)). Nothing in the pool calls the two functions, so making them internal has the same effect with a much smaller diff. The storage layout and the deployment stay the same: the patch keeps the `synthFactory` variable and the three-argument `initialize`, which 05634e2 also dropped. The patched copy of the exploit reaches the old selectors through a two-function `IVaderPoolV2Synths` interface appended to the file, so it sends the same calldata.
 
 ```diff
-+    function _update(
-+        IERC20 foreignAsset,
-+        uint256 balanceNative,
-+        uint256 balanceForeign,
-+        uint112 reserveNative,
-+        uint112 reserveForeign
-+    ) internal override {
-+        super._update(
-+            foreignAsset,
-+            balanceNative,
-+            balanceForeign,
-+            reserveNative,
-+            reserveForeign
-+        );
-+        if (balanceNative == 0 || balanceForeign == 0) return;
-+        SynthTwapObservation storage obs = synthTwapObservation[foreignAsset];
-+        uint32 ts = uint32(block.timestamp % 2**32);
-+        (uint256 price0, , ) = cumulativePrices(foreignAsset);
-+        if (!obs.initialized) {
-+            obs.price0Cumulative = price0;
-+            obs.timestamp = ts;
-+            obs.initialized = true;
-+            return;
-+        }
-+        unchecked {
-+            uint32 elapsed = ts - obs.timestamp;
-+            if (elapsed < _SYNTH_TWAP_PERIOD) return;
-+            // Close the window: keep its average, then start the next one.
-+            obs.price0Average = (price0 - obs.price0Cumulative) / elapsed;
-+        }
-+        obs.price0Cumulative = price0;
-+        obs.timestamp = ts;
-+    }
-+
-+    function _synthTwapReserves(
-+        IERC20 foreignAsset
-+    ) private view returns (uint256 reserveNative, uint256 reserveForeign) {
-+        SynthTwapObservation storage obs = synthTwapObservation[foreignAsset];
-+        (uint112 liveNative, uint112 liveForeign, uint32 lastTs) = getReserves(
-+            foreignAsset
-+        );
-+        uint32 ts = uint32(block.timestamp % 2**32);
-+        uint256 avgPrice0 = obs.price0Average;
-+        unchecked {
-+            uint32 elapsed = ts - obs.timestamp;
-+            if (obs.initialized && elapsed >= _SYNTH_TWAP_PERIOD) {
-+                // No update since the window matured: average the open window.
-+                (uint256 price0, , ) = cumulativePrices(foreignAsset);
-+                uint32 sinceLast = ts - lastTs;
-+                if (sinceLast > 0 && liveNative != 0 && liveForeign != 0)
-+                    price0 += ((uint256(liveForeign) << 112) / liveNative) * sinceLast;
-+                avgPrice0 = (price0 - obs.price0Cumulative) / elapsed;
-+            }
-+        }
-+        reserveNative = liveNative;
-+        reserveForeign = (uint256(liveNative) * avgPrice0) >> 112;
-+        require(
-+            reserveNative != 0 && reserveForeign != 0,
-+            "VaderPoolV2: Synth TWAP not ready"
-+        );
-+    }
-```
-
-`mintSynth` reads its reserves from `_synthTwapReserves` (`burnSynth` makes the same change):
-
-```diff
--        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(
-+        (uint112 liveNative, uint112 liveForeign, ) = getReserves(
-             foreignAsset
-         ); // gas savings
+     function cumulativePrices(
+         IERC20 foreignAsset
+     ) external view returns (
+         uint256 price0CumulativeLast,
+         uint256 price1CumulativeLast,
+         uint32 blockTimestampLast
+     );
+-
+-    function mintSynth(
+-        IERC20 foreignAsset,
+-        uint256 nativeDeposit,
+-        address from,
+-        address to
+-    ) external returns (uint256 amountSynth);
+-
+-    function burnSynth(
+-        IERC20 foreignAsset,
+-        uint256 synthAmount,
+-        address to
+-    ) external returns (uint256 amountNative);
  
-+        (uint256 reserveNative, uint256 reserveForeign) = _synthTwapReserves(
-+            foreignAsset
-+        );
-+
-         amountSynth = VaderMath.calculateSwap(
-             nativeDeposit,
-             reserveNative,
-             reserveForeign
-         );
+     function mintFungible(
 ```
 
-Every pool update that finds the current window at least 30 minutes old stores that window's average price and opens a new window, so after the first 30 minutes a usable average always exists: back-to-back synth operations and a swap sent just before a redemption do not block it. `mintSynth` and `burnSynth` use the open window once it is 30 minutes old and the stored average otherwise; before the first window closes there is no average and they revert with `VaderPoolV2: Synth TWAP not ready`. Their own pool updates use the live reserves, as before.
+```diff
+-    /*
++    /* FIX: internal, no external caller can mint synths (Vader removed synths, 05634e2).
+      * @dev Allows minting of synthetic assets corresponding to the {foreignAsset} based
+...
+     function mintSynth(
+         IERC20 foreignAsset,
+         uint256 nativeDeposit,
+         address from,
+         address to
+     )
+-        external
+-        override
++        internal
+         nonReentrant
+         supportedToken(foreignAsset)
+         returns (uint256 amountSynth)
+...
+-    /*
++    /* FIX: internal, no external caller can redeem synths (Vader removed synths, 05634e2).
+      * @dev Allows burning of synthetic assets corresponding to the {foreignAsset}
+...
+     function burnSynth(
+         IERC20 foreignAsset,
+         uint256 synthAmount,
+         address to
+-    ) external override nonReentrant returns (uint256 amountNative) {
++    ) internal nonReentrant returns (uint256 amountNative) {
+```
 
-**Why it stops the exploit.** The attack moves the reserves with a lopsided `mintFungible`, mints synths and redeems them after unwinding, all in one block. A reserve move gets weight in the average only from the moment it is made, so it adds nothing to an average read in the same block. In the recorded run the pool is seeded in the same block, so no average exists yet: `mintSynth` reverts with `VaderPoolV2: Synth TWAP not ready`, the run rolls back, the attacker extracts 0 and the pool still holds 1000 native. On a pool with a 30-minute history, the same four pool calls in one block mint 82.660 synths for 100 native at the pre-manipulation price, and the synths redeem for 43.696 native, less than was deposited.
+**Why it stops the exploit.** The attack mints synths at a spot rate it has just moved with a lopsided `mintFungible`, and redeems them at the rate left after unwinding. With `mintSynth` and `burnSynth` unreachable there is no synth rate to move. The exploit's `mintSynth` call matches no external function and the pool has no fallback, so the call reverts with empty data and `run()` reverts with it: the pool keeps its 1000 native and the attacker's balances do not change. This does not depend on the pool's state: the same `run()` against a pool that is 30 minutes old and has seen a swap reverts the same way.
 
-**Provenance.** Finding H-02 recommends preventing synth minting or tying the rate to a manipulation-resistant oracle ([C4 2021-11 Vader](https://code4rena.com/reports/2021-11-vader)). The sponsor asked for a test and shipped no synth-pricing change; the December 2021 contest still priced `mintSynth`/`burnSynth` off spot reserves, and later `vader-protocol-v2` dropped synths from the pool. The patch keeps mint and burn and follows the fixed-window pattern of Uniswap's `ExampleOracleSimple` on the pool's existing `priceCumulative` accumulator; no external oracle is wired in the audited pool.
+**Provenance.** Finding H-02 recommends preventing synth minting or tying the rate to a manipulation-resistant oracle ([C4 2021-11 Vader](https://code4rena.com/reports/2021-11-vader)). Vader first made `mintSynth` and `burnSynth` router-only ([commit 42fb971](https://github.com/vetherasset/vader-protocol-v2/commit/42fb97108418766bbcbd3f51de613aa2445040cd)) and then removed synths from the pool, its interface and the router in commit 05634e2. The patch applies the pool part of 05634e2, with the functions made internal instead of deleted. A correction to the walkthrough above: most of this PoC's measured profit does not come from synth pricing. Its lopsided `mintFungible`/`burnFungible` plus the router rebalance, with no synth calls, nets 82.969 native and 5.972 foreign on the original code, and the same on the patched pool. The synth leg adds the other 14.489 native and 1.712 foreign. That liquidity path is not part of H-02, and this patch does not change it.
 
 **Verified with Foundry.** Patched sources: [patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol](patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol). Test: [test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_patch.sol](test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_patch.sol).
 
@@ -152,12 +122,13 @@ forge test --offline -vv
 
 | Test | Result |
 |---|---|
-| `test_manipulated_synth_redemption_drains_pool_native` (control, original code) | PASS: attacker +97.46 native and +7.68 foreign; pool native 1000 → 902.54 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `VaderPoolV2: Synth TWAP not ready`; pool native stays 1000; attacker balances unchanged. After a lopsided deposit left in place for 10 minutes, `mintSynth` still reverts and no synths are minted |
-| `test_patched_warmTwapIgnoresSameBlockReserveMove` (same pool calls, 30-minute history) | PASS: 100 native mints 82.660 synths at the pre-manipulation price; they redeem for 43.696 native |
-| `test_patched_mintAndBurnSynthStillWork` (ordinary use) | PASS: 30 minutes after seeding, 100 native mints 82.644 synths (the 1:1 price); a second user mints 45.747 synths for 50 native one minute later; the first user redeems half in the same block for 38.505 native; five redemptions, each right after a dust swap in a new 30-minute window, all succeed; the rest redeems for 41.579 native |
+| `test_manipulated_synth_redemption_drains_pool_native` (control, original code) | PASS: attacker +97.458 native and +7.685 foreign; pool native 1000 → 902.542 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; pool native stays 1000; attacker balances unchanged; no synth exists |
+| `test_patched_exploitBlockedOnWarmPool` (same attack, pool 30 minutes old after a swap) | PASS: `run()` reverts with empty data; pool and attacker balances unchanged |
+| `test_patched_liquidityAndSwapsStillWork` (ordinary use) | PASS: a 10-native router swap pays the `calculateSwap` amount (9.803 foreign); a second LP adds 100 native at the pool ratio and withdraws 99.991 native and 98.030 foreign; a user's `mintSynth` call reverts and keeps the user's native |
+| `test_patched_lpOnlyPathIsOutsideThisFix` (exploit steps without synths, patched code) | PASS: nets 82.969 native and 5.972 foreign, the same as on the original code |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops in `_synthTwapReserves`, where `mintSynth` finds no 30-minute average and reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops where the exploit's `mintSynth` call reverts.
 
 ## Reproduction
 

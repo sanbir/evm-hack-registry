@@ -6,8 +6,8 @@ import "forge-std/Test.sol";
 // Patch verification for the Polynomial Zap exploit (Optimism, Nov-Dec 2022).
 //
 // The fix (patch/fix.diff): swapAndDeposit() requires `swapTarget` to be the 1inch
-// AggregationRouterV4 before it makes its low-level call, the restriction Polynomial
-// shipped in its redeployed Zap (an approved-target whitelist). Both vulnerable
+// AggregationRouterV4 before it makes its low-level call: a fixed one-entry version of
+// the approved-target whitelist Polynomial shipped in its redeployed Zap. Both vulnerable
 // deployments (0xDEEB... and 0xB162...) are patched, each from its own verified source
 // (patch/src/<address>/PolynomialZap.sol). The patched runtimes in
 // patch/runtime/<address>.hex are those sources compiled with the on-chain contracts'
@@ -189,7 +189,8 @@ contract PolynomialPatchTest is Test {
         vm.expectRevert(bytes("INVALID_SWAP_TARGET"));
         attacker.attack();
 
-        // Each victim attacked on its own also fails: the guard is not just the first call.
+        // Each victim attacked on its own (for each victim's full allowance) also fails:
+        // the guard is not just the first call.
         for (uint256 i = 0; i < before.length; i++) {
             address victim = attacker.victims(i);
             IZap z = i == 0 ? ZAP1 : ZAP2;

@@ -15,3 +15,17 @@
  
              if(isDelLiquidity){
                  uint256 _del = amount.mul(delFee).div(1000);
+@@ -906,8 +904,11 @@
+                 return ;
+             }
+ 
+-            swapFee(from);
+-            swapDelFee(from);
++            // No internal fee swap while the pair holds an adder's USDT: it would absorb it.
++            if(!isAddLiquidity){
++                swapFee(from);
++                swapDelFee(from);
++            }
+ 
+             require(block.timestamp >= startSwapTime, "not start");
+ 
