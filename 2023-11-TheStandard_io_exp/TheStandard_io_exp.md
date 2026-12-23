@@ -6,12 +6,13 @@
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many unrelated
 > PoCs that do not all compile under one `forge build`, so this one was extracted).
 > Full verbose trace: [output.txt](output.txt).
-> Verified on-chain artifacts downloaded under [sources/](sources/) (the in-scope
-> contracts — `SmartVaultManagerV2`, `SmartVaultV2`, `EUROs`, and the pricing calculator —
-> are deployed behind proxies whose *implementation* source Etherscan did not return as a
-> standalone file, so the SmartVault logic below is reconstructed from the verified
-> execution trace; the attacker-created Uniswap V3 pool **is** fully verified at
+> Verified on-chain artifacts downloaded under [sources/](sources/) (proxies only for
+> `SmartVaultManagerV2` and `EUROs`; the attacker-created Uniswap V3 pool is fully verified at
 > [sources/UniswapV3Pool_29046f](sources/UniswapV3Pool_29046f/contracts_UniswapV3Pool.sol)).
+> The attacker's vault itself is verified on Arbiscan:
+> [`SmartVaultV2` at `0x2e9f9cc4…`](https://arbiscan.io/address/0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd#code)
+> (solc 0.8.17, optimizer off), the same `contracts/SmartVaultV2.sol` as in the verified
+> [`SmartVaultDeployerV2`](https://arbiscan.io/address/0xcf0cff5283ca10cb44a68417165530b5e8cffa14#code).
 
 ---
 
@@ -106,35 +107,44 @@ sanity-checks.
 
 ## The vulnerable code
 
-The vault implementation source was not returned by Etherscan as a standalone file (it sits behind
-the `SmartVaultManagerV2` proxy and per-vault beacon clones at runtime). The exact router call is
-nonetheless fully visible in the verified trace. `SmartVaultV2.swap()` reduces to:
+The attacker's vault is verified on Arbiscan
+([`SmartVaultV2` at `0x2e9f9cc4…`](https://arbiscan.io/address/0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd#code),
+`contracts/SmartVaultV2.sol`, solc 0.8.17). `swap()` (lines 211-227) hard-codes
+`amountOutMinimum: 0` and never re-checks collateralisation:
 
 ```solidity
-// SmartVaultV2.swap(bytes32 _inToken, bytes32 _outToken, uint256 _amount)
-function swap(bytes32 _inToken, bytes32 _outToken, uint256 _amount) external onlyOwner {
-    uint256 swapFee = (_amount * swapFeeRate) / HUNDRED_PC;      // 0.5% fee skimmed to protocol
-    address inAddr  = getTokenAddressFor(_inToken);
-    address outAddr = getTokenAddressFor(_outToken);
+    function swap(bytes32 _inToken, bytes32 _outToken, uint256 _amount) external onlyOwner {
+        uint256 swapFee = _amount * ISmartVaultManagerV2(manager).swapFeeRate() / ISmartVaultManager(manager).HUNDRED_PC();
+        address inToken = getSwapAddressFor(_inToken);
+        ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
+                tokenIn: inToken,
+                tokenOut: getSwapAddressFor(_outToken),
+                fee: 3000,
+                recipient: address(this),
+                deadline: block.timestamp,
+                amountIn: _amount - swapFee,
+                amountOutMinimum: 0,
+                sqrtPriceLimitX96: 0
+            });
+        inToken == ISmartVaultManagerV2(manager).weth() ?
+            executeNativeSwapAndFee(params, swapFee) :
+            executeERC20SwapAndFee(params, swapFee);
+    }
+```
 
-    IERC20(inAddr).safeTransfer(protocol, swapFee);              // 5,000,000 sats -> protocol
-    IERC20(inAddr).safeApprove(swapRouter, _amount - swapFee);   // 995,000,000 sats approved
+The ERC-20 leg (lines 201-209) skims the 0.5% fee to the protocol, approves the router and calls
+`exactInputSingle` with those params:
 
-    ISwapRouter.ExactInputSingleParams memory params =
-        ISwapRouter.ExactInputSingleParams({
-            tokenIn:           inAddr,
-            tokenOut:          outAddr,
-            fee:               3000,                  // any existing pool fee tier works
-            recipient:         address(this),
-            deadline:          block.timestamp,
-            amountIn:          _amount - swapFee,
-            amountOutMinimum:  0,                     // ⚠️ NO SLIPPAGE PROTECTION
-            sqrtPriceLimitX96: 0                      // ⚠️ NO PRICE LIMIT
-        });
-    ISwapRouter(swapRouter).exactInputSingle(params);
-    // ⚠️ no post-swap solvency / value check: the vault never asserts the EUR value
-    //    received is close to the EUR value sent.
-}
+```solidity
+    function executeERC20SwapAndFee(ISwapRouter.ExactInputSingleParams memory _params, uint256 _swapFee) private {
+        IERC20(_params.tokenIn).safeTransfer(ISmartVaultManager(manager).protocol(), _swapFee);
+        IERC20(_params.tokenIn).safeApprove(ISmartVaultManagerV2(manager).swapRouter(), _params.amountIn);
+        ISwapRouter(ISmartVaultManagerV2(manager).swapRouter()).exactInputSingle(_params);
+        IWETH weth = IWETH(ISmartVaultManagerV2(manager).weth());
+        // convert potentially received weth to eth
+        uint256 wethBalance = weth.balanceOf(address(this));
+        if (wethBalance > 0) weth.withdraw(wethBalance);
+    }
 ```
 
 The concrete router call captured in the trace ([output.txt:4855](output.txt)):
@@ -479,10 +489,9 @@ _shared/run_poc.sh 2023-11-TheStandard_io_exp --match-path test/TheStandard_io_p
 | `test_patched_indebtedVaultRejectsUnderpayingPool` (functionality) | PASS: the same kind of vault swapping into the attacker's mis-priced pool reverts and keeps its 1 WBTC |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" jumps to `new SmartVaultV2(...)` in the patched
-`SmartVaultDeployerV2`, the line that creates the attacker's vault from the fixed code (the Playground
-shows no source for a vault created mid-run, so the `SmartVaultV2.sol` change itself is under "View
-the fix"); that vault's `swap()` later makes the router revert with `Too little received`.
+same attack against the fixed code. "Go to the fix" jumps to `amountOutMinimum: minimumAmountOut` in
+the attacker's vault (`SmartVaultV2.swap()`, created mid-run by the patched `SmartVaultDeployerV2`),
+with the changed lines marked; one step later the router reverts with `Too little received`.
 
 ---
 

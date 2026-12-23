@@ -399,9 +399,7 @@ _shared/run_poc.sh 2024-04-ATM_exp --match-path test/ATM_patch.sol -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts at the flash-loan repayment; attacker 0 WBNB, pair still 465.91 WBNB, token inventory unchanged |
 | `test_patched_sellSwapsOnlyCollectedFees` (functionality) | PASS: a 1 WBNB buy pays a 339.5 ATM fee; selling the 10,979.7 ATM returns 0.936 WBNB, and the auto-swap sells that fee, not the inventory |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the attacker's first transfer to the
-pair, where the sale is now sized from the collected fees.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

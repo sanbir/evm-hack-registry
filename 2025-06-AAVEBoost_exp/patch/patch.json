@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://x.com/CertiKAlert/status/1933011428157563188",
-    "note": "No fix or redeploy of AaveBoost was published; the Bribe Protocol audit (Trail of Bits, github.com/bribeprotocol/bribe-audits) does not cover AaveBoost. The cause is the one the CertiK alert and the incident record name: proxyDeposit pays the fixed REWARD out of its own balance on zero-amount deposits, without limit, and its fallback branch deposits the caller's amount from the booster's balance without pulling it. The code fix is ours: pull the deposit in both branches, require a non-zero deposit for the bonus and pay it at most once per recipient (the per-address quota of the write-up's Remediation). Storage: one mapping appended after REWARD; no constructor or immutable change. Instant withdrawals mean a per-address bonus can still be farmed through many recipient contracts; closing that needs an eligibility list or vesting, a design change beyond a minimal patch. Playground run shape: the PoC deal()s the exploit 48.9 AAVE and 48.9 receipt tokens before the attack as a stand-in for the redemption it cannot replay with the seed in place; the real attack contract started empty. The overlay's setup is the config's setup with those two seed steps left out (nothing else changed), so the Patched view's attacker result is the attack's own gain. test_vulnerable_unseededAttackProfits / test_patched_unseededAttackGetsNothing run that same unseeded attack in Foundry: 48.9 AAVE on the original code, 0 on the patched code."
+    "note": "No fix or redeploy of AaveBoost was published; the Bribe Protocol audit (Trail of Bits, github.com/bribeprotocol/bribe-audits) does not cover AaveBoost. The cause is the one the CertiK alert names: proxyDeposit pays the fixed REWARD out of its own balance on zero-amount deposits, without limit; its fallback branch also deposits the caller's amount from the booster's balance without pulling it. The attack tx (0xc4ef3b5e…39c0ce) logs 163 x 0.3 AAVE from AaveBoost to the pool, 48.9 brAAVE minted to and burned from the attack contract, and 48.9 AAVE from the pool to the attack contract and on to the attacker. The code fix is ours: pull the deposit in both branches, require a non-zero deposit for the bonus and pay it at most once per recipient (the per-address quota of the write-up's Remediation). Storage: one mapping appended after REWARD; no constructor or immutable change. Instant withdrawals mean a per-address bonus can still be farmed through many recipient contracts; closing that needs an eligibility list or vesting, a design change beyond a minimal patch."
   },
   "targets": [
     {
@@ -20,13 +20,10 @@
     }
   ],
   "test": "test/AAVEBoost_patch.sol",
-  "setup": {
-    "steps": []
-  },
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "The attacker gains 0 AAVE: all 163 zero-amount proxyDeposit() calls revert, AaveBoost keeps its 48.9486 AAVE and the exploit has no free receipts to redeem (this replay leaves out the PoC's 48.9 AAVE seed; the token this page labels aEthUSDT is AAVE, 0x7Fc6…DaE9)"
+    "label": "The attacker gains 0 AAVE: all 163 zero-amount proxyDeposit() calls revert, AaveBoost keeps its 48.9486 AAVE and the exploit has no brAAVE receipts to redeem"
   },
   "fix": {
     "contract": "0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca",
@@ -63,10 +60,17 @@
       "text": "`amount > 0` is false, so the `amount + REWARD` deposit funded by the booster is skipped. The fallback deposits only `amount` (0), the pool reverts with `INVALID_AMOUNT`, and the whole call is undone. All 163 calls end the same way."
     },
     {
+      "contract": "0xf36f3976f288b2b4903aca8c177efc019b81d88b",
+      "file": "contracts/AavePool.sol",
+      "line": 716,
+      "title": "The pool rejects the zero deposit",
+      "text": "`require(amount > 0, \"INVALID_AMOUNT\")` fails, so `proxyDeposit()` reverts and no brAAVE is minted. The attack contract ignores the failure and makes the next call, which ends the same way."
+    },
+    {
       "contract": "exploit",
       "line": 64,
       "title": "Nothing to send",
-      "text": "The exploit forwards its AAVE balance to the attacker: 0 AAVE. With no free receipt tokens the withdraw above had nothing to redeem, and AaveBoost still holds its 48.9486 AAVE. (This replay starts the exploit empty, as the real attack contract was; the PoC's 48.9 AAVE seed is left out so the result is the attack's own gain.)"
+      "text": "The exploit forwards its AAVE balance to the attacker: 0 AAVE. It got no brAAVE receipts, so the withdraw above had nothing to redeem, and AaveBoost still holds its 48.9486 AAVE."
     }
   ]
 }

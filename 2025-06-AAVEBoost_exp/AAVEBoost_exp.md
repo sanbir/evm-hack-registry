@@ -342,9 +342,9 @@ the original code each call deposits `0 + REWARD` (0.3 AAVE) out of the booster'
 mints the exploit 0.3 receipt tokens. With the fix, `amount > 0` fails, so the call falls through
 to `pool.deposit(asset, recipient, 0)`, which the pool rejects with `INVALID_AMOUNT`. The whole
 call reverts, and the exploit discards the failure. After all 163 calls `AaveBoost` still holds
-its 48.9486 AAVE and the exploit has no free receipt tokens, so it has nothing to redeem. Run the
-way the real attack contract ran (without the PoC's `deal()` seed), the attacker gains 48.9 AAVE
-on the original code and 0 on the patched code. Pulling the deposit before the branch
+its 48.9486 AAVE and the exploit has no free brAAVE receipts, so it has nothing to redeem. Run the
+way the real attack contract ran (starting empty), the attacker gains 48.9 AAVE on the original
+code and 0 on the patched code. Pulling the deposit before the branch
 also closes the fallback path. That path deposited the caller's `amount` from the booster's
 balance without collecting it, so once the reserve was below `REWARD` anyone could take the rest.
 
@@ -356,10 +356,19 @@ booster's own balance on zero-amount deposits, with no limit. The code change is
 remediation items 2 and 3 above (require real user capital; a per-address quota) in their
 smallest form. Pool withdrawals are instant, so a per-address bonus can still be collected through
 many separate recipient contracts that each make a real deposit. Closing that needs an
-eligibility list or a vesting period, which is a design change rather than a patch. The
-walkthrough above is slightly off: the loop makes 163 successful calls, not 162. They move
-163 × 0.3 = 48.9 AAVE out of the booster and leave 0.0486 AAVE, not 0.3486
-(`test_vulnerable_reserveDrained` below).
+eligibility list or a vesting period, which is a design change rather than a patch.
+
+The attack tx's logs
+([0xc4ef3b5e…39c0ce](https://etherscan.io/tx/0xc4ef3b5e39d862ffcb8ff591fbb587f89d9d4ab56aec70cfb15831782239c0ce#eventlog))
+show the real run: 163 × 0.3 = 48.9 AAVE from `AaveBoost` to the pool, 48.9 brAAVE (the pool's
+receipt token, `0x740836…`) minted to the attack contract and then burned, and 48.9 AAVE from the
+pool to the attack contract and on to the attacker. The attack contract held no AAVE or brAAVE
+before the call. So the walkthrough above is off in two places. The loop makes 163 successful
+calls, not 162, and leaves the booster 0.0486 AAVE, not 0.3486 (`test_vulnerable_reserveDrained`
+below). And the redemption does not fail on-chain: it fails only in the PoC, whose `deal()` seed
+gives the exploit brAAVE the token never recorded, and the 48.9 AAVE that the PoC's attacker
+ends with is that seed. Without the seed the free receipts redeem for the full 48.9 AAVE
+(`test_vulnerable_unseededAttackProfits`).
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/AaveBoost.sol](patch/src/contracts/AaveBoost.sol)) is compiled with the
@@ -386,11 +395,11 @@ _shared/run_poc.sh 2025-06-AAVEBoost_exp -vv
 The original `testPoC()` fails offline with `CreateCollision` whether or not the patch test is
 present. Its `new AttackerC()` address already has code in `anvil_state.json`.
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `proxyDeposit()`. The Patched replay starts the exploit empty, as the
-real attack contract was, without the 48.9 AAVE and 48.9 receipt-token seed that the Vulnerable replay
-`deal()`s it, so its attacker result of 0 AAVE is the attack's own gain. "Go to the fix" jumps to the
-new bonus condition, where each zero-amount call falls through to a deposit that the pool rejects.
+**Try it.** The EVM Playground above replays the attack as it ran on-chain, from an empty attack
+contract: **Vulnerable** ends with the attacker 48.9 AAVE up. Switch to **Patched** to replay the
+same attack against the fixed `proxyDeposit()`: the attacker gains 0 AAVE. "Go to the fix" jumps
+to the new bonus condition, where each zero-amount call falls through to a deposit that the pool
+rejects.
 
 ---
 

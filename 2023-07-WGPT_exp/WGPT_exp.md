@@ -437,10 +437,7 @@ _shared/run_poc.sh 2023-07-WGPT_exp --disable-block-gas-limit --gas-limit 200000
 The PoC's own `testExploit` (in `test/WGPT_exp.sol` and `test/2023-07-WGPT_exp.sol`) still passes
 on the original code with the same 76,944.26 BUSDT.
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `transferFrom()`. "Go to the fix" stops on the first transfer into
-the pair, which now goes straight to the balance update; the walkthrough follows the loop until it
-runs out of gas.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

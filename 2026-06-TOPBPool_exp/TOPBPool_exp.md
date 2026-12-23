@@ -19,7 +19,7 @@
 
 | | |
 |---|---|
-| **Loss** | **944.195477215074054197 WETH** (~944.20 WETH) drained from the Balancer TOP/WETH BPool; attacker net profit **944.240475423275038145 WETH** ([output.txt:1540-1542](output.txt)) |
+| **Loss** | **944.195477215074054197 WETH** (~944.20 WETH) drained from the Balancer TOP/WETH BPool; the attack tx pays the attacker **944.240475423275038145 WETH** gross ([output.txt:1540-1542](output.txt)). The attacker had paid **662.9 ETH** for its 8,192 TOP stake one block earlier ([setup tx](https://etherscan.io/tx/0xdf4dad0b05fdfca6c6f400c509805d4c937ab407243f6832b2a72a19940f56e1)), so the net profit is **~281.34 WETH** (BlockSec: ~282 WETH). See *Profit / loss accounting* below |
 | **Vulnerable contract** | Aragon `Voting` impl [`0xb935c3d80229d5d92f3761b17cd81dc2610e3a45`](https://etherscan.io/address/0xb935c3d80229d5d92f3761b17cd81dc2610e3a45#code) (front proxy [`0xB501d26BA74eaB601576B62617Cf41042bEf6865`](https://etherscan.io/address/0xb501d26ba74eab601576b62617cf41042bef6865#code)) + `TokenManager` impl [`0xde3a93028f2283cc28756b3674bd657eafb992f4`](https://etherscan.io/address/0xde3a93028f2283cc28756b3674bd657eafb992f4#code) (front proxy [`0x3ac1856376C25A7AeBBAd1C2A10db63b5dbB7306`](https://etherscan.io/address/0x3ac1856376c25a7aebbad1c2a10db63b5dbb7306#code)) |
 | **Victim pool** | Balancer `BPool` TOP/WETH — [`0x0fa3E014fA2E751F78e53Dca766faC2223327329`](https://etherscan.io/address/0x0fa3e014fa2e751f78e53dca766fac2223327329#code) |
 | **Governance token** | TOP `MiniMeToken` — [`0x0EBD5eC91680d3B0CEDbb1d5BB61851154D3eDb6`](https://etherscan.io/address/0x0ebd5ec91680d3b0cedbb1d5bb61851154d3edb6#code) |
@@ -71,7 +71,9 @@
    pool was drained to less than one-billionth of its starting balance
    ([TOPBPool_exp.sol:99-100](test/TOPBPool_exp.sol#L99-L100)).
 
-Net profit = **944.24 WETH** — essentially the pool's entire honest WETH liquidity.
+Gross payout = **944.24 WETH**, essentially the pool's entire honest WETH liquidity. The attacker
+had bought its stake from the same pool for 662.9 ETH one block earlier, so its net profit is
+**~281.34 WETH**.
 
 ---
 
@@ -270,7 +272,11 @@ zero delay.
   ([output.txt:1620-1621](output.txt), [output.txt:1647-1648](output.txt)) — enough
   to pass a vote alone. This is a *historical position*, not something the PoC
   fabricates; the test simply forks the chain at the block where the attacker
-  already held it.
+  already held it. The attacker built that position one block earlier: in
+  [`0xdf4dad0b…56e1`](https://etherscan.io/tx/0xdf4dad0b05fdfca6c6f400c509805d4c937ab407243f6832b2a72a19940f56e1)
+  (block 25,279,891) the EOA, funded through Tornado Cash, created the attack contract
+  with 662.9 ETH, which bought 4,970.08 + 3,221.92 TOP from the same `BPool` for
+  239.44 + 423.42 = 662.855 WETH. The ~0.045 WETH left over is the contract's WETH dust.
 - **`MINT_ROLE` on `TokenManager` granted to the `Voting` app**, so a passed vote can
   mint (confirmed by the `hasPermission` checks during execution,
   [output.txt:1671-1682](output.txt)).
@@ -278,8 +284,9 @@ zero delay.
   vote crossed threshold and executed in the same transaction
   ([output.txt:1700](output.txt) `ExecuteVote`), proving the threshold was met.
 - **A TOP/WETH pool with enough WETH to be worth draining.** The `BPool` held
-  ~944.20 WETH ([output.txt:1541](output.txt)). No flash loan or external working
-  capital is needed — the attacker pays with minted TOP it produces for free.
+  ~944.20 WETH ([output.txt:1541](output.txt)). No flash loan is needed, and the minted
+  TOP costs nothing. The only capital is the 662.9 ETH stake, and the attack sells that
+  stake back into the pool along with the minted TOP.
 
 ---
 
@@ -314,7 +321,7 @@ i.e. less than one-billionth remains.
 |---|---:|---:|
 | Attacker WETH before attack | 0 (no pre-balance read; profit == final) | 0 |
 | Attacker WETH after attack | 944,240,475,423,275,038,145 | ~944.24 |
-| **Net profit (asserted in PoC)** | **944,240,475,423,275,038,145** | **~944.24** |
+| **Gross payout to the attacker (asserted in PoC)** | **944,240,475,423,275,038,145** | **~944.24** |
 | Pool WETH before attack | 944,195,477,215,074,054,197 | ~944.195 |
 | Pool WETH after attack | 693,488,898,486 | ~0.00000069 |
 | **Pool WETH drained** | **944,195,476,521,585,155,711** | **~944.195** |
@@ -325,6 +332,26 @@ balance that `drain()` forwards along with the swap proceeds
 ([TOPBPool_exp.sol:124-126](test/TOPBPool_exp.sol#L124-L126)). The PoC asserts
 `attackerProfit > poolWethBefore` and `poolWethAfter < poolWethBefore / 1e9`
 ([TOPBPool_exp.sol:99-100](test/TOPBPool_exp.sol#L99-L100)) — both hold.
+
+**Net of the attacker's own stake.** The 944.24 WETH includes the sale of the 8,192.000001 TOP
+the attacker had bought for 662.9 ETH in the previous block (tx `0xdf4dad0b…56e1`, see
+Preconditions). Explorer transfers for the attack contract and the EOA show no other WETH flows
+around the attack.
+
+| Item | Amount (WETH) | Source |
+|---|---:|---|
+| Paid for the stake, block 25,279,891 | 662.9 ETH sent in; 662.855001098310117566 WETH spent on TOP | setup tx transfers |
+| Received in the attack tx | 944.240475423275038145 | [output.txt:3456](output.txt) |
+| **Net profit (gross − 662.9 ETH)** | **~281.340475** | BlockSec reports ~282 WETH |
+| The stake's sale value at the attack block, no vote | 654.002003444679777063 | `CashOutStake` in [test/TOPBPool_patch.sol](test/TOPBPool_patch.sol) |
+| **Gain the mint adds on top of the stake** | **290.238471978525833630** | `test_vulnerable_selfMintDrainsPool` |
+
+The EVM Playground and the patch tests score the last row. Their unrecorded setup first sells the
+stake back into the pool (all but 0.0001 TOP) and sends the 654.00 WETH to the attacker. The vote
+still passes on the 8,192.000001 TOP snapshot at block 25,279,891. The 0.0001 TOP stays because
+`TokenManager.canForward()` needs a non-zero current balance. The recorded `drain()` then shows
+only what the governance mint adds. It differs from the explorer's net by ~8.9 WETH, the fee and
+slippage the attacker paid when it bought the stake.
 
 ---
 
@@ -517,10 +544,12 @@ external interface and every other line of the `Voting` implementation are uncha
 vote: `vote(0, true, true)` pushes yea to 8,192.000001 TOP, just over 50% of the 16,384 TOP
 snapshot, and the early return made `_canExecute()` true at once. With the fix `_canExecute()`
 reaches the `_isVoteOpen` check, the vote has 30 days left, and it returns `false`: the YES is
-recorded but the 10,000,000,000 TOP mint never runs. `drain()` then has only the 8,192 TOP the
-address already held to sell. Two swaps sell it for 654.002006332029602963 WETH, exactly what
-the same sale gives with no vote at all, and the pool keeps 290.24 WETH plus the TOP it bought
-(vulnerable run: 944.24 WETH out, 6.9e-7 WETH left). The fix does not take votes away from a
+recorded but the 10,000,000,000 TOP mint never runs. The run is measured net of the attacker's
+own stake: setup has already sold it for 654.00 WETH, as in the vulnerable run (see
+*Profit / loss accounting* above). So `drain()` has only the 0.0001 TOP setup left
+in the contract to sell. It gets 0.000002872016374109 WETH, exactly what that 0.0001 TOP sells for
+with no vote. The pool keeps 290.24 WETH. In the vulnerable run the mint takes 290.238471978525833630
+WETH on top of the stake and leaves the pool 6.9e-7 WETH. The fix does not take votes away from a
 holder of more than 50% of the snapshot: after 30 days that holder can still execute a mint. What
 it restores is the lock period between decision and execution, in which the proposal is public
 and LPs and holders can exit before it runs.
@@ -551,8 +580,8 @@ _shared/run_poc.sh 2026-06-TOPBPool_exp -vv
 
 | Test | Result |
 |---|---|
-| `test_vulnerable_selfMintDrainsPool` (control, original code) | PASS: 10,000,000,000 TOP minted; attacker +944.240475423275038145 WETH; pool WETH 944.195477215074054197 → 0.000000693488898486 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: vote 0 open and not executed, 0 TOP minted; attacker +654.002006332029602963 WETH, equal to selling the held 8,192 TOP with no vote; pool keeps 290.238469784734333668 WETH |
+| `test_vulnerable_selfMintDrainsPool` (control, original code) | PASS: stake cashed out for 654.002003444679777063 WETH, then 10,000,000,000 TOP minted; attacker +290.238471978525833630 WETH net of the stake (944.240475423205610693 with it); pool WETH 290.238472672084159568 → 0.000000693558325938 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: vote 0 open and not executed, 0 TOP minted; attacker +0.000002872016374109 WETH net of the stake, equal to selling the 0.0001 TOP left with no vote; pool keeps 290.238469800067785459 WETH |
 | `test_patched_voteExecutesAfterVotingPeriod` (governance still works) | PASS: a passed vote cannot execute while open (`VOTING_CAN_NOT_EXECUTE`), then executes after `voteTime` and mints the voted 100 TOP |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the

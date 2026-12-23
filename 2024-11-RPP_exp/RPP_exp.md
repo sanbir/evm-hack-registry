@@ -414,9 +414,7 @@ _shared/run_poc.sh 2024-11-RPP_exp --match-path test/RPP_patch.sol -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` (651,497 USDT left to repay 1,200,600); pair USDT, pair RPP and RPP supply unchanged |
 | `test_patched_buyAndSellStillWork` (functionality) | PASS: 1 USDT buys 9,375.86 RPP; selling half pays 0.41 USDT, the pair's RPP grows by exactly the sale minus the 12% fee, only the fee's burn share leaves the supply, and the reserves match the balances |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" jumps to the attacker's first sell, where
-`autoLiquidityPairTokens()` no longer burns anything from the pair.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

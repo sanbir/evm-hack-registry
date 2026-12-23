@@ -56,20 +56,35 @@ interface ITotalSupply {
 
 address constant VOTING_IMPL = 0xb935C3D80229d5D92f3761b17Cd81dC2610e3a45;
 
-/// Baseline: steps 3-4 of TopBPoolDrain.drain() only (no governance call). It sells the
-/// TOP the address already held before the attack and forwards the WETH, so it measures
-/// what that pre-existing position is worth in the pool.
-contract SellOwnTopOnly {
+// The attacker bought its 8,192.000001 TOP stake from this pool one block before the
+// attack (tx 0xdf4dad0b05fdfca6c6f400c509805d4c937ab407243f6832b2a72a19940f56e1: the EOA
+// created the attack contract with 662.9 ETH, which paid 662.855 WETH for the TOP).
+// The stake is the attacker's own capital: selling it back is worth ~654 WETH at the
+// attack block with or without any vote. So the profit the tests (and the EVM
+// Playground) measure is taken AFTER cashing that stake out first.
+//
+// KEEP_TOP is kept back so the attack contract can still open a vote: TokenManager.canForward()
+// requires a non-zero CURRENT TOP balance (and BPool rejects a sale much smaller than
+// 0.0001 TOP with ERR_MATH_APPROX, so the patched run can still sell what is left). The vote itself counts the 8,192.000001 TOP
+// snapshot at block.number - 1, which the sale (made in the attack block) does not change.
+uint256 constant KEEP_TOP = 1e14; // 0.0001 TOP
+
+/// Unrecorded harness step: steps 3-4 of TopBPoolDrain.drain() with no governance call.
+/// It sells the TOP the address already held (all but KEEP_TOP) into the pool and sends
+/// all of the contract's WETH (the sale plus its ~0.045 WETH dust) to the attacker EOA.
+contract CashOutStake {
     function drain() external {
         IERC20Like(TOP).approve(BPOOL, type(uint256).max);
-        while (IERC20Like(TOP).balanceOf(address(this)) > 0) {
+        while (IERC20Like(TOP).balanceOf(address(this)) > KEEP_TOP) {
             uint256 topBalance = IERC20Like(TOP).balanceOf(address(this));
             uint256 amountIn = IBPool(BPOOL).getBalance(TOP) / 2;
-            if (amountIn > topBalance) amountIn = topBalance;
+            if (amountIn > topBalance - KEEP_TOP) amountIn = topBalance - KEEP_TOP;
 
             IBPool(BPOOL).swapExactAmountIn(TOP, amountIn, WETH, 0, type(uint256).max);
             require(IERC20Like(TOP).balanceOf(address(this)) < topBalance, "TOP balance did not decrease");
         }
+        // MiniMe approve() reverts when changing a non-zero allowance, so clear it for drain().
+        IERC20Like(TOP).approve(BPOOL, 0);
         uint256 wethBalance = IERC20Like(WETH).balanceOf(address(this));
         IERC20Like(WETH).transfer(ATTACKER, wethBalance);
     }
@@ -96,7 +111,18 @@ contract TOPBPoolPatchTest is Test {
         vm.etch(VOTING_IMPL, vm.parseBytes(vm.trim(vm.readFile(PATCHED_RUNTIME))));
     }
 
+    /// Harness step, same as the EVM Playground's unrecorded setup: sell the stake the address
+    /// already held (CashOutStake) and send the WETH to the attacker. Returns the WETH sent.
+    function _cashOutStake() internal returns (uint256 stakeWeth) {
+        uint256 before = IERC20Like(WETH).balanceOf(ATTACKER);
+        vm.etch(ATTACK_CONTRACT, type(CashOutStake).runtimeCode);
+        vm.prank(ATTACKER);
+        CashOutStake(ATTACK_CONTRACT).drain();
+        stakeWeth = IERC20Like(WETH).balanceOf(ATTACKER) - before;
+    }
+
     /// The PoC's attack, unchanged: TopBPoolDrain's runtime at the historical address, drain() as the attacker.
+    /// Its profit is measured from after the stake was cashed out, so it is what the attack adds.
     function _attack() internal returns (uint256 profit) {
         uint256 before = IERC20Like(WETH).balanceOf(ATTACKER);
         vm.etch(ATTACK_CONTRACT, type(TopBPoolDrain).runtimeCode);
@@ -113,59 +139,70 @@ contract TOPBPoolPatchTest is Test {
     }
 
     /// Control: on the original Voting the vote passes and executes in the same transaction,
-    /// 10B TOP is minted and the pool's WETH is drained to dust.
+    /// 10B TOP is minted and the pool's remaining WETH is drained to dust.
     function test_vulnerable_selfMintDrainsPool() public {
         uint256 supplyBefore = ITotalSupply(TOP).totalSupply();
         uint256 poolWethBefore = IERC20Like(WETH).balanceOf(BPOOL);
 
+        uint256 stakeWeth = _cashOutStake();
+        uint256 poolWethAtAttack = IERC20Like(WETH).balanceOf(BPOOL);
         uint256 profit = _attack();
 
         uint256 poolWethAfter = IERC20Like(WETH).balanceOf(BPOOL);
+        emit log_named_decimal_uint("vulnerable: WETH from cashing out the held stake", stakeWeth, 18);
         emit log_named_decimal_uint("vulnerable: TOP minted", ITotalSupply(TOP).totalSupply() - supplyBefore, 18);
-        emit log_named_decimal_uint("vulnerable: attacker WETH profit", profit, 18);
+        emit log_named_decimal_uint("vulnerable: attacker WETH profit (net of the stake)", profit, 18);
+        emit log_named_decimal_uint("vulnerable: stake + profit (the attack tx's gross)", stakeWeth + profit, 18);
         emit log_named_decimal_uint("vulnerable: pool WETH before", poolWethBefore, 18);
+        emit log_named_decimal_uint("vulnerable: pool WETH at the attack call", poolWethAtAttack, 18);
         emit log_named_decimal_uint("vulnerable: pool WETH after", poolWethAfter, 18);
         assertEq(ITotalSupply(TOP).totalSupply() - supplyBefore, 10_000_000_000 ether, "10B TOP minted");
-        assertGt(profit, poolWethBefore, "attacker takes the pool's WETH");
+        assertEq(profit, poolWethAtAttack - poolWethAfter, "the attacker takes the pool's remaining WETH");
+        assertGt(profit, 290 ether, "net gain over the held stake ~290.24 WETH");
+        assertGt(stakeWeth + profit, 944 ether, "stake + profit ~ the attack tx's 944.24 WETH gross");
         assertLt(poolWethAfter, poolWethBefore / 1_000_000_000, "pool drained to dust");
     }
 
-    /// Patched: the same attack mints nothing. drain() can only sell the 8,192 TOP the address
-    /// already held, and gets exactly what selling that position without any vote gets.
+    /// Patched: the same attack mints nothing. After the stake is cashed out the contract has only
+    /// KEEP_TOP left to sell, so the attacker's result is the value of that 0.0001 TOP.
     function test_patched_exploitBlocked() public {
+        _applyPatch();
         uint256 supplyBefore = ITotalSupply(TOP).totalSupply();
         uint256 poolWethBefore = IERC20Like(WETH).balanceOf(BPOOL);
-        uint256 heldTop = IERC20Like(TOP).balanceOf(ATTACK_CONTRACT);
 
-        // Baseline: what the address's pre-existing TOP sells for, with no governance call at all.
+        uint256 stakeWeth = _cashOutStake();
+        uint256 poolWethAtAttack = IERC20Like(WETH).balanceOf(BPOOL);
+
+        // What the KEEP_TOP dust alone sells for at this point, with no vote.
         uint256 snap = vm.snapshotState();
-        uint256 before = IERC20Like(WETH).balanceOf(ATTACKER);
-        vm.etch(ATTACK_CONTRACT, type(SellOwnTopOnly).runtimeCode);
-        SellOwnTopOnly(ATTACK_CONTRACT).drain();
-        uint256 sellOnlyProfit = IERC20Like(WETH).balanceOf(ATTACKER) - before;
-        uint256 sellOnlyPoolWeth = IERC20Like(WETH).balanceOf(BPOOL);
+        vm.startPrank(ATTACK_CONTRACT);
+        IERC20Like(TOP).approve(BPOOL, KEEP_TOP);
+        (uint256 keepWeth,) = IBPool(BPOOL).swapExactAmountIn(TOP, KEEP_TOP, WETH, 0, type(uint256).max);
+        vm.stopPrank();
         vm.revertToState(snap);
 
-        _applyPatch();
         uint256 profit = _attack();
         uint256 poolWethAfter = IERC20Like(WETH).balanceOf(BPOOL);
 
         (bool open, bool executed,,,,, uint256 yea,,,) = IVotingView(VOTING).getVote(0);
-        emit log_named_decimal_uint("patched: attack contract TOP held before", heldTop, 18);
+        emit log_named_decimal_uint("patched: WETH from cashing out the held stake", stakeWeth, 18);
         emit log_named_decimal_uint("patched: yea recorded on vote 0", yea, 18);
         emit log_named_decimal_uint("patched: TOP minted", ITotalSupply(TOP).totalSupply() - supplyBefore, 18);
-        emit log_named_decimal_uint("patched: attacker WETH profit", profit, 18);
-        emit log_named_decimal_uint("baseline: WETH from selling the held TOP, no vote", sellOnlyProfit, 18);
+        emit log_named_decimal_uint("patched: attacker WETH profit (net of the stake)", profit, 18);
+        emit log_named_uint("patched: attacker WETH profit (wei)", profit);
+        emit log_named_uint("baseline: WETH (wei) from selling the KEEP_TOP dust, no vote", keepWeth);
         emit log_named_decimal_uint("patched: pool WETH before", poolWethBefore, 18);
         emit log_named_decimal_uint("patched: pool WETH after", poolWethAfter, 18);
 
         assertTrue(open, "vote 0 stays open");
         assertFalse(executed, "vote 0 did not execute");
+        assertEq(yea, 8_192_000_001 * 1e12, "the 8,192.000001 TOP snapshot stake is recorded as YES");
         assertFalse(IVotingView(VOTING).canExecute(0), "an open vote cannot execute");
         assertEq(ITotalSupply(TOP).totalSupply(), supplyBefore, "no TOP minted");
-        assertEq(profit, sellOnlyProfit, "governance adds nothing to a plain sale of the held TOP");
-        assertEq(poolWethAfter, sellOnlyPoolWeth, "pool ends exactly as after a plain sale");
-        assertGt(poolWethAfter, poolWethBefore / 4, "pool keeps over a quarter of its WETH (not drained)");
+        assertEq(profit, keepWeth, "the attack only sells the 0.0001 TOP left in the contract");
+        assertLt(profit, 1e13, "attacker result under 0.00001 WETH");
+        assertEq(poolWethAfter, poolWethAtAttack - profit, "pool keeps its WETH");
+        assertGt(poolWethAfter, 290 ether, "pool keeps the ~290 WETH the mint would have taken");
     }
 
     /// The patch keeps governance working: a passed vote executes once its voting period has ended.

@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/the-standard/smart-vault/commit/0e0fd63c12239827b9085b1ffc43309e44205054",
-    "note": "The Standard's SmartVaultV3 (commit 0e0fd63, 21 Nov 2023, two weeks after the exploit) adds calculateMinimumAmountOut() and passes it as amountOutMinimum in swap(). Adopted verbatim, with one adaptation: V3 relies on a new PriceCalculator.eurToToken() (commit 5df77ca), but the deployed vaults are bound to the old calculator (an immutable set by SmartVaultDeployerV2), so eurToToken is a private helper in the vault that inverts calculator.tokenToEur() at one whole token. getToken() uses the existing TokenManager.getToken() instead of V3's local copy. Each vault is created by SmartVaultDeployerV2 (new SmartVaultV2), so the patch is applied by etching the deployer recompiled with the patched SmartVaultV2.sol; no storage, immutables or interface change."
+    "note": "The Standard's SmartVaultV3 (commit 0e0fd63, 21 Nov 2023, two weeks after the exploit) adds calculateMinimumAmountOut() and passes it as amountOutMinimum in swap(). Adopted verbatim, with one adaptation: V3 relies on a new PriceCalculator.eurToToken() (commit 5df77ca), but the deployed vaults are bound to the old calculator (an immutable set by SmartVaultDeployerV2), so eurToToken is a private helper in the vault that inverts calculator.tokenToEur() at one whole token. getToken() uses the existing TokenManager.getToken() instead of V3's local copy. Each vault is created by SmartVaultDeployerV2 (new SmartVaultV2), so the patch is applied by etching the deployer recompiled with the patched SmartVaultV2.sol; no storage, immutables or interface change. The attacker's vault (0x2e9f9cc4…, the same address as in the real attack transaction) is shown with a source view compiled from the same patched SmartVaultV2.sol and settings (target sourceViews); the vulnerable view comes from that vault's own verified Arbiscan source, identical to the deployer's contracts/SmartVaultV2.sol."
   },
   "targets": [
     {
@@ -16,6 +16,12 @@
       "contractName": "SmartVaultDeployerV2",
       "files": [
         "contracts/SmartVaultV2.sol"
+      ],
+      "sourceViews": [
+        {
+          "contractName": "SmartVaultV2",
+          "address": "0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd"
+        }
       ]
     }
   ],
@@ -26,11 +32,11 @@
     "label": "Reverts with \"Too little received\": no EUROs minted, the vault keeps its 10 WBTC, the whole transaction unwinds"
   },
   "fix": {
-    "contract": "0xcf0cff5283ca10cb44a68417165530b5e8cffa14",
-    "file": "contracts/SmartVaultDeployerV2.sol",
-    "line": 18,
-    "title": "Fix: every new vault is built from the patched SmartVaultV2",
-    "text": "The fix lives in SmartVaultV2.swap() (open \"View the fix\" for the SmartVaultV2.sol diff), but the attacker's vault is created during this run, and the Playground has no source view for a contract created mid-run. So the fix is anchored on the line that creates that vault: `new SmartVaultV2(...)` in the patched deployer now deploys a vault whose swap() first calls calculateMinimumAmountOut() and passes the result as amountOutMinimum instead of 0. Later in the run the vault owes 291,450 EUROs (290,000 + 0.5% fee), so at 110% it must keep 320,595 EUR of collateral; swapping away all 10 WBTC leaves nothing, so the PAXG out must be worth 320,595 EUR by itself, about 175 PAXG. The attacker's pool pays 99,999,998,982 wei of PAXG (about 0.0000001 PAXG), the Uniswap router reverts with \"Too little received\", and the revert unwinds the whole flash-loan callback."
+    "contract": "0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd",
+    "file": "contracts/SmartVaultV2.sol",
+    "line": 235,
+    "title": "Fix: swap() passes a collateral-preserving amountOutMinimum",
+    "text": "The patched swap() computes minimumAmountOut with calculateMinimumAmountOut() (line 227) and passes it to the router here instead of 0. The vault owes 291,450 EUROs (290,000 + the 0.5% fee), so at its 110% collateral rate it must keep 320,595 EUR of collateral. Swapping away all 10 WBTC leaves nothing, so the PAXG out must be worth 320,595 EUR by itself, about 175 PAXG at the Chainlink price. The attacker's pool pays 99,999,998,982 wei of PAXG (about 0.0000001 PAXG), the Uniswap router reverts with \"Too little received\", and the revert unwinds the whole flash-loan callback."
   },
   "story": [
     {
@@ -65,10 +71,18 @@
       "text": "mintWBTC_PAXG() adds 10 sats of WBTC and 100e9 wei of PAXG, the only liquidity in the pool."
     },
     {
-      "contract": "exploit",
-      "line": 152,
-      "title": "Fix: the vault refuses the junk swap",
-      "text": "vault.swap(WBTC → PAXG, 10 WBTC) now asks the router for at least ~175 PAXG, the amount that keeps the 291,450 EUROs debt backed. The pool can return only ~0.0000001 PAXG, the router reverts with \"Too little received\", and the whole attack reverts: no EUROs, no collateral leaves the vault."
+      "contract": "0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd",
+      "file": "contracts/SmartVaultV2.sol",
+      "line": 221,
+      "title": "The vault works out the minimum it must receive",
+      "text": "vault.swap(WBTC → PAXG, 10 WBTC) now first calls calculateMinimumAmountOut(): the required collateral is 291,450 × 110% = 320,595 EUR, the collateral left after selling all 10 WBTC is 0 EUR, so eurToToken() converts the 320,595 EUR shortfall into about 175 PAXG."
+    },
+    {
+      "contract": "0x2e9f9cc46679dbb5d94a1397bd922ca5f6da99cd",
+      "file": "contracts/SmartVaultV2.sol",
+      "line": 235,
+      "title": "Fix: the router is told to demand ~175 PAXG",
+      "text": "amountOutMinimum is now that ~175 PAXG instead of 0. The attacker's pool can return only ~0.0000001 PAXG for 9.95 WBTC, so the router reverts with \"Too little received\" and the whole attack reverts: no EUROs, no collateral leaves the vault."
     }
   ]
 }

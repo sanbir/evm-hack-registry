@@ -474,9 +474,7 @@ _shared/run_poc.sh 2025-04-ImpermaxV3_exp --match-path test/ImpermaxV3_patch.sol
 | `test_patched_feesNoLongerBackTheLoan` (why) | PASS: after the same setup, lowest-price amounts are 60.117 WETH + 368,655.93 USDC on the original code (`canBorrow` = true for the whole pool) and 59.861 WETH + 0 USDC patched (`canBorrow` = false) |
 | `test_patched_honestLpBorrowRepayRedeem` (functionality) | PASS: an LP posts a position worth 18.056 WETH, borrows 2 WETH, repays, and redeems the full 18.056 WETH |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `getPositionData()`. "Go to the fix" stops inside the `canBorrow()`
-check of the full-pool borrow, where the position is valued on its liquidity alone.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

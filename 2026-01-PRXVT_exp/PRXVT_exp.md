@@ -482,9 +482,7 @@ _shared/run_poc.sh 2026-01-PRXVT_exp --match-path test/PRXVT_patch.sol -vv
 
 The PoC's own `testExploit` (no gas cap, 750 passes) still passes against the original code.
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" jumps to the receiver's settlement inside
-the new `_update()`, during the first transfer to a fresh helper.
+**No in-browser replay.** This page has no EVM Playground, so there is no Patched mode to try here; the Foundry test above is what verifies the fix.
 
 ---
 

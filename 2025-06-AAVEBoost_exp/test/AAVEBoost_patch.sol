@@ -99,8 +99,8 @@ contract AAVEBoostPatchTest is Test {
         vm.stopPrank();
     }
 
-    /// The attack as the real attack contract ran it: no deal()t seed, the exploit starts empty.
-    /// This is the run the EVM Playground's Patched mode replays (its overlay leaves out the seed).
+    /// The attack as the real attack contract ran it (attack tx 0xc4ef3b5e...): no deal()t seed, the
+    /// exploit starts empty. The EVM Playground replays this run in both Vulnerable and Patched mode.
     function _attackUnseeded() internal returns (AaveBoostAttacker attC) {
         attC = new AaveBoostAttacker{salt: SALT}();
         vm.startPrank(ATTACKER, ATTACKER);
@@ -120,7 +120,7 @@ contract AAVEBoostPatchTest is Test {
         assertEq(gain, 163 * 0.3 ether, "the attacker redeemed the free receipts for the booster's AAVE");
     }
 
-    /// Patched, without the seed (the Playground's Patched run): the attacker gets nothing.
+    /// Patched, without the seed (the run the Playground replays): the attacker gets nothing.
     function test_patched_unseededAttackGetsNothing() public {
         _applyPatch();
         uint256 boostBefore = IERC20Like(AAVE).balanceOf(AAVE_BOOST);
