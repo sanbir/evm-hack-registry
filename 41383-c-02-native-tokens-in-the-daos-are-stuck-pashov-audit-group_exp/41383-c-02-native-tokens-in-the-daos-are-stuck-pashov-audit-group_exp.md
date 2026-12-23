@@ -81,21 +81,21 @@ Pass `_value` into `updateProposalAndExecution` and forward it with `call{value:
      }
 ```
 
-The patched copy of the PoC's `Exploit` still sends the same `updateProposalAndExecution(address,bytes)` calldata. It goes through a one-function interface, because the patched contract declares the three-argument function:
+The fixed function takes the amount as a third argument, so the patched copy of the PoC's `Exploit` names the 1 ETH deposit on its execution call. Nothing else in the `Exploit` changes:
 
 ```diff
 -        dao.updateProposalAndExecution(address(sink), data); // STORY: execute
-+        IERC20DAOVuln(address(dao)).updateProposalAndExecution(address(sink), data); // STORY: execute
++        dao.updateProposalAndExecution(address(sink), data, 1 ether); // STORY: execute
 ```
 
-**Why it stops the exploit.** The run buys governance tokens with 1 ETH, which the factory forwards to the DAO, then calls the old two-argument execution function. That selector matches nothing and there is no fallback, so the call reverts with empty data and `run()` reverts with it. The 1 ETH deposit rolls back: the DAO balance stays 0 and the buyer still holds 1 ETH. The sink records 0. An honest call with `_value` of 1 ETH moves that deposit to the sink. A call that attaches 0.5 ETH and names 0.5 ETH forwards the fresh value and leaves the 1 ETH deposit on the DAO.
+**Why it stops the exploit.** The run buys governance tokens with 1 ETH, which the factory forwards to the DAO, then asks the DAO to call the sink. The patched call sends the named 1 ETH, so the sink records 1 ETH instead of 0 and the DAO balance drops to 0. The PoC's own check `require(forwarded == 0, "value moved")` then reverts, and the whole run rolls back with it. Run outside `run()`, the same two steps leave the sink with 1 ETH and the DAO with 0. A call that attaches 0.5 ETH and names 0.5 ETH forwards the fresh value and leaves the 1 ETH deposit on the DAO.
 
 **Provenance.** Pashov C-02 recommends the `_value` argument, `payable`, and `call{value: _value}`. StationX shipped that on the Base `ERC20DAO` linked above. The same deployment also rejects `address(0)` and the emitter (Pashov M-15). This model has no emitter, so that check is left out. `onlyGnosis` and `nonReentrant` are already on the production function and were omitted in this PoC so the execution path can run. The exploit deploys the DAO with itself as `factoryAddress`, so `onlyGnosis` would still allow this run. Those modifiers are left as they were in the model.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group.sol](patch/src/test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group.sol);
 [test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group_patch.sol](test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group_patch.sol)
-runs the same `Exploit` against it.
+runs the `Exploit` against it.
 
 ```bash
 cd 41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group_exp
@@ -105,11 +105,11 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_native_deposit_stays_in_dao` (control, original code) | PASS: DAO balance 1 ETH, sink `received` 0 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; DAO balance 0; buyer still holds 1 ETH; sink 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `value moved` and rolls back (DAO 0, buyer 1 ETH); the same two steps outside `run()` pay the sink 1 ETH and leave the DAO at 0 |
 | `test_patched_namedValueMovesTheDeposit` | PASS: `_value` 0 leaves the 1 ETH deposit; `_value` of 1 ETH + 1 wei reverts and leaves it; `_value` of 1 ETH pays the sink 1 ETH and the DAO balance is 0 |
 | `test_patched_attachedValueLeavesTheDeposit` | PASS: attaching 0.5 ETH and naming 0.5 ETH pays the sink 0.5 ETH and leaves the 1 ETH deposit on the DAO |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed DAO. "Go to the fix" stops on the old two-argument execution call, which now reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the run against the fixed DAO. "Go to the fix" stops in `ERC20DAO` on the `call{value: _value}` line, which now sends the 1 ETH deposit to the sink.
 
 ## How to reproduce
 

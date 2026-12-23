@@ -197,15 +197,13 @@ contract GiantLP is ERC20 {
     }
 
     function _beforeTokenTransfer(address _from, address _to, uint256 _amount) internal virtual override {
-        // FIX: the pool must never become an LP holder of its own token.
-        require(_to != pool, "GiantLP: cannot transfer to pool");
-        if (address(transferHookProcessor) != address(0)) ITransferHookProcessor(transferHookProcessor).beforeTokenTransfer(_from, _to, _amount); // @> unprotected transfer hook: any holder may move LP anywhere, including into the pool itself
+        if (address(transferHookProcessor) != address(0)) ITransferHookProcessor(transferHookProcessor).beforeTokenTransfer(_from, _to, _amount); // the pool's hook now rejects the pool itself as recipient (see GiantMevAndFeesPoolBase.beforeTokenTransfer)
     }
 
     function _afterTokenTransfer(address _from, address _to, uint256 _amount) internal virtual override {
         lastInteractedTimestamp[_from] = block.timestamp;
         lastInteractedTimestamp[_to] = block.timestamp;
-        if (address(transferHookProcessor) != address(0)) ITransferHookProcessor(transferHookProcessor).afterTokenTransfer(_from, _to, _amount); // @> unprotected after-hook: transferring LP INTO the pool makes it a permanent self-shareholder whose reward slice is never distributable -> ETH locked forever
+        if (address(transferHookProcessor) != address(0)) ITransferHookProcessor(transferHookProcessor).afterTokenTransfer(_from, _to, _amount); // only reached once beforeTokenTransfer accepted the recipient, so the pool never becomes a self-shareholder
     }
 }
 
@@ -335,6 +333,7 @@ abstract contract GiantMevAndFeesPoolBase is ITransferHookProcessor, SyndicateRe
     /// @notice Allow giant LP token to notify pool about transfers so the claimed amounts can be processed
     function beforeTokenTransfer(address _from, address _to, uint256) external {
         require(msg.sender == address(lpTokenETH), "Caller is not giant LP");
+        require(_to != address(this), "GiantMevAndFeesPool: cannot hold own LP"); // FIX: the pool must never become an LP holder of its own token
         updateAccumulatedETHPerLP();
 
         // Make sure that `_from` gets total accrued before transfer as post transferred anything owed will be wiped

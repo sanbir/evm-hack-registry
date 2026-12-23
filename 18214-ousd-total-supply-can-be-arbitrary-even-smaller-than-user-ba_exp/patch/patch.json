@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 36,
     "title": "Fix: the supply cut below the opted-out balance reverts",
-    "text": "changeSupply(1) now first checks the new supply against nonRebasingSupply, which holds the 100 tokens the exploit fixed by opting out. 1 is below 100, so the call reverts with Supply below non-rebasing balances. The revert unwinds the whole run: totalSupply never drops below the opted-out balance."
+    "text": "run() creates this OUSD, and the Playground has no source view for a contract the exploit creates, so the fix is marked on the call it rejects. The check itself is line 25 of this file, above: changeSupply now starts with require(newSupply >= nonRebasingSupply). nonRebasingSupply holds the 100 tokens the exploit fixed by opting out; 1 is below 100, so the call reverts with Supply below non-rebasing balances and the whole run unwinds. totalSupply never drops below the opted-out balance."
   },
   "story": [
     {
@@ -50,7 +50,7 @@
       "contract": "exploit",
       "line": 36,
       "title": "Fix: changeSupply(1) reverts",
-      "text": "The new supply of 1 is below nonRebasingSupply (100), so require(newSupply >= nonRebasingSupply) fails with Supply below non-rebasing balances. The run reverts before the Proof event: no state where balanceOf (100) exceeds totalSupply is ever reached."
+      "text": "Inside changeSupply, the new check on line 25 (require(newSupply >= nonRebasingSupply)) fails: 1 is below the 100 fixed tokens. The call reverts with Supply below non-rebasing balances before the Proof event, so no state where balanceOf (100) exceeds totalSupply is ever reached."
     }
   ]
 }

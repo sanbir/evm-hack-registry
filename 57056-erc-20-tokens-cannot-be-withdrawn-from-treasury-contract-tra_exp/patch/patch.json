@@ -24,8 +24,8 @@
   "fix": {
     "contract": "exploit",
     "line": 39,
-    "title": "Fix: the token withdrawal now succeeds",
-    "text": "The run sends the same withdrawToken(token, caller, 1000) call as before. The patched Treasury has that function: the caller is the owner that deployed it, the target is not zero and the Treasury holds 1000, so it transfers all 1000 fee tokens out and the call returns ok = true."
+    "title": "Fix: withdrawToken now exists and succeeds",
+    "text": "This is the run's withdrawToken(token, caller, 1000) call into the Treasury. The fixed code is Treasury.withdrawToken in this same file, lines 24-29, marked as added further up: it checks that the caller is the owner (line 25; the owner immutable on line 16 is the deployer, here the Exploit), that the target is not zero and that the Treasury holds 1000, then line 28 transfers the 1000 fee tokens out. The Treasury is created by run() and has no source view of its own in the Playground, so execution can only be anchored on this calling line. The call now returns ok = true instead of failing on a missing function."
   },
   "story": [
     {
@@ -44,7 +44,7 @@
       "contract": "exploit",
       "line": 39,
       "title": "Fix: withdrawToken exists and succeeds",
-      "text": "The same withdrawToken(token, caller, 1000) call now hits the owner-only ERC-20 withdrawal. It checks the target and the balance and transfers the 1000 tokens out: ok = true."
+      "text": "The same withdrawToken(token, caller, 1000) call now reaches the owner-only ERC-20 withdrawal, Treasury lines 24-29 of this file (marked as added). It checks the caller, the target and the balance, and line 28 transfers the 1000 tokens out: ok = true."
     },
     {
       "contract": "exploit",

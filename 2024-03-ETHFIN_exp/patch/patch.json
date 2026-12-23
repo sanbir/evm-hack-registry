@@ -25,10 +25,12 @@
     "label": "The doBuyback() call reverts (no such external function, empty revert data): the flash loan unwinds, BuybackPotBNB keeps its 6.5787 BNB and the attacker gains 0 BNB"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 129,
+    "contract": "0x17bd2e09fa4585c15749f40bb32a6e3db58522ba",
+    "file": "EthernalFinanceII.sol",
+    "line": 346,
+    "occurrence": 799,
     "title": "Fix: doBuyback() is no longer callable from outside",
-    "text": "The patched EthernalFinanceII has no external doBuyback() any more: the function is private and runs only from the contract's own doWork() scheduler. The attacker's call hits the selector dispatcher, matches nothing, and the contract has no fallback (only receive()), so it reverts with empty data. The revert unwinds the flash-loan callback, the pre-positioning swaps and the flash loan itself."
+    "text": "The fix itself is one keyword at line 1940: doBuyback() is now private, so it runs only from the contract's own doWork() scheduler. That line never executes in this run, so the view stops where the change takes effect: EthernalFinanceII's selector dispatcher, which the compiler maps to this contract declaration. The attacker's doBuyback() selector matches no external function, and the contract has no fallback (only receive()), so the call reverts with empty data. The revert unwinds the flash-loan callback, the pre-positioning swaps and the flash loan itself."
   },
   "story": [
     {
@@ -52,8 +54,16 @@
     {
       "contract": "exploit",
       "line": 129,
-      "title": "Fix: the buyback can no longer be triggered from outside",
-      "text": "doBuyback() is private in the patched contract, so the call matches no function and reverts with empty data. The contract never spends its BuybackPotBNB, and the revert rolls back the swaps and the flash loan: the attacker ends with 0 BNB of profit."
+      "title": "The attacker calls doBuyback()",
+      "text": "Inside the flash-loan callback the attacker calls ETHFIN's doBuyback(), as in the vulnerable run, to fire the protocol-funded buy right after its own."
+    },
+    {
+      "contract": "0x17bd2e09fa4585c15749f40bb32a6e3db58522ba",
+      "file": "EthernalFinanceII.sol",
+      "line": 346,
+      "occurrence": 799,
+      "title": "Fix: no external doBuyback(), the call reverts",
+      "text": "doBuyback() is private in the patched contract, so the dispatcher finds no function for the selector and reverts with empty data. The contract never spends its BuybackPotBNB, and the revert rolls back the swaps and the flash loan: the attacker ends with 0 BNB of profit."
     }
   ]
 }

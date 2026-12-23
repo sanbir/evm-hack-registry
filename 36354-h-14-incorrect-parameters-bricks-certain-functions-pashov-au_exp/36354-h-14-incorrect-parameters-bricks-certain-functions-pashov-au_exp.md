@@ -58,7 +58,8 @@ parameters of `setWeightBands` and `setRamp` become `uint256[] calldata`, as Pas
 and each loop runs over the array the caller passed instead of all `MAX_NUM_TOKENS` (32) slots.
 The `Pool__IndexOutOfBounds` guard stays, so more entries than the pool has tokens are still
 rejected. Storage layout and the rest of the contract are unchanged; the only interface change is
-the two setters' parameter types, which is the fix itself.
+the two setters' parameter types, which is the fix itself. The patched copy's comments around
+`Pool` are rewritten in place to describe the fix (line numbers unchanged).
 
 ```diff
      function setWeightBands(
@@ -143,8 +144,9 @@ forge test --offline -vv
 | `test_patched_oversizedArraysStillRejected` | PASS: 4 entries on a 3-token pool still revert with `Pool__IndexOutOfBounds` for both setters |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed `Pool`. "Go to the fix" stops on the `setWeightBands` call, which now
-fails because the patched `Pool` has no 32-slot entry point.
+same run against the fixed `Pool`. "Go to the fix" stops on `contract Pool`: its setters now take
+`uint256[] calldata` (lines 90 and 105), so the 32-slot call matches no function and the `Pool`
+dispatcher reverts with empty data before any setter code runs.
 
 ## PoC
 

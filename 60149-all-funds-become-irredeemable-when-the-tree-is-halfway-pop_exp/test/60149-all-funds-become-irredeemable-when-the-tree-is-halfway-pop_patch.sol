@@ -5,8 +5,9 @@ import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): MiniMerkleBuggy.insertOne()
 // now stores the root it computes on the right-hand branch of the top level, so a
 // tree that is more than half full publishes its real root in tree[4]. Everything
-// else is byte-for-byte the vulnerable file, including the Exploit and the run() it
-// performs.
+// else is the vulnerable file, including the Exploit and its deposits, except that
+// run() mints the LOCKED-DEPOSIT marker only when allFundsLocked is true (the original
+// mints totalLocked unconditionally, so it would report 10 ETH locked even when nothing is).
 import "../patch/src/test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop.sol";
 
 // Patch verification for finding 60149 (Hinkal Merkle.sol: top root never stored once
@@ -18,6 +19,7 @@ contract Hinkal60149PatchTest is Test {
     uint256 internal constant LEVELS = 4; // 16-leaf tree, root at level 4
     uint256 internal constant CAPACITY = 16;
     uint256 internal constant HALF = 8;
+    address internal constant SINK = 0x000000000000000000000000000000000000D00d;
 
     function _hash(uint256 a, uint256 b) internal pure returns (uint256) {
         return uint256(keccak256(abi.encode(a, b)));
@@ -81,12 +83,17 @@ contract Hinkal60149PatchTest is Test {
         // The level-3 node keeps the left half's root, the sibling later proofs need.
         assertEq(e.frozenSubRoot(), ref[3][0], "patched: tree[3] is the left half's root");
 
+        // The LOCKED-DEPOSIT marker (run()'s second CREATE) records nothing locked.
+        address marker = vm.computeCreateAddress(address(e), 2);
+        assertEq(MiniToken(marker).balanceOf(SINK), 0, "patched: no locked-deposit marker minted");
+
         // Same result as the PoC's own fixed variant (MiniMerkleFixed).
         MiniMerkleFixed fixedTree = new MiniMerkleFixed();
         for (uint256 i = 0; i < 10; i++) fixedTree.insert(_commitment(i));
         assertEq(e.publishedRoot(), fixedTree.tree(LEVELS), "patched root == MiniMerkleFixed root");
 
-        emit log_named_uint("deposits run() records (wei)", e.totalLocked());
+        emit log_named_uint("deposits made (wei)", e.totalLocked());
+        emit log_named_uint("locked-deposit marker (wei)", MiniToken(marker).balanceOf(SINK));
         emit log_named_uint("patched published root (level 4)", e.publishedRoot());
         emit log_named_uint("reference root (level 4)", correctRoot);
     }

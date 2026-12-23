@@ -178,7 +178,7 @@ contract Exploit {
         // Deposit pool transfers the user's withdrawal assets into the vault
         // (transferAssetToUnstakingVault), then tells the vault to track them.
         asset.mint(address(vault), AMOUNT);
-        IElytraUnstakingVaultV1Old(address(vault)).receiveFromDepositPool(address(asset));
+        vault.receiveFromDepositPool(address(asset), AMOUNT);
 
         // Bug: claimableAssets stays 0 despite 10e18 sitting in the vault.
         buggyClaimable = vault.claimableAssets(address(asset));
@@ -205,11 +205,4 @@ contract Exploit {
         marker.mint(SINK, AMOUNT);
         sinkMarkerBalance = marker.balanceOf(SINK);
     }
-}
-
-// The pre-fix one-argument entry point. The deposit pool in this run keeps sending the
-// same calldata (same selector and argument) as in the vulnerable run; the patched
-// ElytraUnstakingVaultV1 only has receiveFromDepositPool(address,uint256).
-interface IElytraUnstakingVaultV1Old {
-    function receiveFromDepositPool(address asset) external;
 }

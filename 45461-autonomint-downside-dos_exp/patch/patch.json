@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 23,
     "title": "Fix: the attacker's setDownside call reverts",
-    "text": "The exploit calls `setDownside(type(uint256).max)` exactly as before. The patched setter first runs `onlyBorrowingContract`: the caller is the Exploit, not the borrowing contract, so it reverts with `CDS_OnlyBorrowCancall()`. `downsideProtected` stays 0 and `attack()` reverts before it can probe `settle`."
+    "text": "The exploit calls `setDownside(type(uint256).max)` exactly as before. The patched setter first runs `onlyBorrowingContract` (added at lines 7-11 of this file, marked +): the caller is the Exploit, not the borrowing contract, so it reverts with `CDS_OnlyBorrowCancall()`. The highlight sits on this call because the `Vulnerable` contract is created by the Exploit and has no source view of its own in this Playground, so its guard line cannot be stepped to; this call is where the revert surfaces. `downsideProtected` stays 0 and `attack()` reverts before it can probe `settle`."
   },
   "story": [
     {

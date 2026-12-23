@@ -67,18 +67,37 @@ Material value extraction from any user who issues a permit for the flash-swap r
 
 **Require the permit-swap caller to be the permit owner.** `FlashSwapRouter.swapRaforDs` now
 checks `msg.sender == user` before it consumes the permit. Storage layout and the rest of the
-reduction are unchanged. Cork shipped the same rule by dropping the `user` argument and
+reduction are unchanged; the other changed lines are comments that described the old caller
+rule (one of them in `MockAMM.swapRaForDs`). Cork shipped the same rule by dropping the `user` argument and
 binding the permit to `msg.sender`
 ([commit 60ae32a](https://github.com/Cork-Technology/Depeg-swap/commit/60ae32ae897d47198f5d5f3a7c8b1e03dca5193c)
 for RA, [commit 6d55cca](https://github.com/Cork-Technology/Depeg-swap/commit/6d55ccab2073d4d91dbcc557c64b96544f9189f2)
 for DS, both in [PR 280](https://github.com/Cork-Technology/Depeg-swap/pull/280)).
 
 ```diff
+-    /// @dev Faithful reduction of swapRaforDs with permit: any caller may
+-    ///      submit a valid user permit + arbitrary amountOutMin.
++    /// @dev Reduction of swapRaforDs with permit. Patched: only the permit owner
++    ///      may submit it, so only the owner chooses amountOutMin.
+     function swapRaforDs(
+         uint256 amount,
+         uint256 amountOutMin,
+         address user,
+         bytes calldata rawRaPermitSig,
+         uint256 deadline
      ) external returns (uint256 amountOut) {
 -        // Permit pulls allowance from user to this router.
 +        require(msg.sender == user, "not permit owner"); // FIX: only the permit owner may submit
          ra.permit(user, address(this), amount, deadline, rawRaPermitSig);
          ra.transferFrom(user, address(this), amount);
+         ra.approve(address(amm), amount);
+-        // Swap; amountOutMin is the ATTACKER's parameter (not signed).
++        // Swap; amountOutMin is the permit owner's own parameter.
+         amountOut = amm.swapRaForDs(amount, amountOutMin);
+-        // Send DS to the user (victim receives whatever the manipulated pool gave).
++        // Send DS to the user (the permit owner, who set its own amountOutMin).
+         ds.transfer(user, amountOut);
+     }
 ```
 
 **Why it stops the exploit.** The attack needs a third party to submit the victim's permit
@@ -110,4 +129,6 @@ forge test --offline -vv
 | `test_patched_ownerPermitSwapStillWorks` (functionality) | PASS: owner receives the fair 9.090 DS; a min above the quote still reverts `InsufficientOutputAmount` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed router. "Go to the fix" stops on the `run()` call that now reverts.
+same attack against the fixed router. The router has no source map in the Playground, so "Go to
+the fix" stops on the `run()` call that now reverts; the added `require` on line 158 is marked
+in the same Source pane.

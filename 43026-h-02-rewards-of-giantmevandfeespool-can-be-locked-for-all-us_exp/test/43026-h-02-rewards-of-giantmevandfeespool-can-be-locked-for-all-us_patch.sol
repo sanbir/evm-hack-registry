@@ -2,9 +2,10 @@
 pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
-// Patched copy of the PoC contracts: GiantLP rejects any transfer whose recipient
-// is the pool, so the pool cannot become a self-shareholder. GiantLPFixed and the
-// Exploit driver are unchanged.
+// Patched copy of the PoC contracts: the pool's beforeTokenTransfer hook (which
+// GiantLP calls on every transfer) rejects the pool itself as recipient, so the
+// pool cannot become a self-shareholder. GiantLPFixed and the Exploit driver are
+// unchanged.
 import "../patch/src/test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol";
 
 // Patch verification for finding 43026 (H-02): GiantLP transfers into
@@ -18,12 +19,12 @@ contract GiantMevRewardLockPatchTest is Test {
     uint256 internal constant ATTACKER_LP = 40 ether;
     uint256 internal constant REWARDS = 100 ether;
 
-    /// Same attack, patched GiantLP: the transfer into the pool reverts, so no
+    /// Same attack, patched pool hook: the transfer into the pool reverts, so no
     /// reward ETH is locked and the exploit records no harm.
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         vm.deal(address(e), REWARDS);
-        vm.expectRevert(bytes("GiantLP: cannot transfer to pool"));
+        vm.expectRevert(bytes("GiantMevAndFeesPool: cannot hold own LP"));
         e.run();
 
         assertEq(e.lockedAmount(), 0, "no ETH recorded as locked");
@@ -43,7 +44,7 @@ contract GiantMevRewardLockPatchTest is Test {
         pool.depositMintLP(address(victim), VICTIM_LP);
         pool.depositMintLP(address(other), ATTACKER_LP);
 
-        vm.expectRevert(bytes("GiantLP: cannot transfer to pool"));
+        vm.expectRevert(bytes("GiantMevAndFeesPool: cannot hold own LP"));
         other.doTransfer(lp, address(pool), ATTACKER_LP);
         assertEq(lp.balanceOf(address(pool)), 0, "pool never self-holds LP");
         assertEq(lp.balanceOf(address(other)), ATTACKER_LP, "holder keeps LP after rejected transfer");

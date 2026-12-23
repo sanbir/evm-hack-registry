@@ -122,7 +122,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; outbidder still next, 1000 fee tokens remain in `AmAmm` |
 | `test_patched_bidPokeAndHarvestStillWork` (honest flow) | PASS: a 2 ether bid becomes next and refunds the previous 24 ether; the old `cancelNextBid` selector fails; after K epochs `poke` promotes the outbidder and `harvest` pays them 1000 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `AmAmm`. "Go to the fix" stops on the `cancelNextBid` call, which now reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `AmAmm`. "Go to the fix" stops on `contract AmAmm {`, the line the compiler maps the selector dispatcher to: `cancelNextBid` was removed, so the call finds no matching function and no fallback there and reverts with empty data.
 
 ## How to reproduce
 

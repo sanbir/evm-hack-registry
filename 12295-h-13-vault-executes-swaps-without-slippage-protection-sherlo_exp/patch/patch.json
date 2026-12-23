@@ -22,10 +22,11 @@
     "label": "Reverts at the vault swap: the vault keeps its 500 TOKEN_IN, the pool stays 1000/1000 and the searcher gains nothing"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 139,
-    "title": "Fix: the vault no longer sets its own floor",
-    "text": "The exploit sends the same `swapTokensMulti(500 TOKEN_IN)` call as before, but the patched SwapVault only has `swapTokensMulti(amount, amountOutMinimum)`, where the floor is the caller's quote from before the transaction. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it, undoing the searcher's front-run sell too. An honest caller passing the untouched-pool quote (333.3) would see the router reject the 204.6 fill with \"Too little received\"."
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol",
+    "line": 84,
+    "title": "Fix: SwapVault has no self-quoting swap left",
+    "text": "The fixed function is `swapTokensMulti(amount, amountOutMinimum)` (line 95): the floor is the caller's quote from before the transaction and the vault no longer calls `quoteExactInput` on the pool it trades. The exploit still sends the old one-argument `swapTokensMulti(500 TOKEN_IN)` selector, so the fixed body never runs: the dispatcher here finds no matching function and no fallback and reverts with empty data, which is the only SwapVault code this run executes. `run()` reverts with it and the searcher's front-run sell is undone. An honest caller passing the untouched-pool quote (333.3) would have the router reject the 204.6 fill with \"Too little received\"."
   },
   "story": [
     {
@@ -44,13 +45,14 @@
       "contract": "exploit",
       "line": 139,
       "title": "The vault swap goes out",
-      "text": "The exploit calls `swapTokensMulti(500 ether)`, the same selector and argument as in the vulnerable run, hoping the vault quotes the moved pool as its own minimum."
+      "text": "The exploit calls `swapTokensMulti(500 ether)`, the same selector and argument as in the vulnerable run, expecting the vault to quote the moved pool as its own minimum."
     },
     {
-      "contract": "exploit",
-      "line": 139,
-      "title": "Fix: the call reverts",
-      "text": "The patched vault takes the minimum from its caller and has no self-quoting entry point. The call reverts, `run()` reverts with it, and the front-run sell is rolled back: the vault keeps 500 TOKEN_IN and the searcher keeps exactly its 333 TOKEN_IN."
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol",
+      "line": 84,
+      "title": "Fix: the vault rejects the call",
+      "text": "The patched SwapVault only takes a caller-supplied `amountOutMinimum`, so it has no function for the old selector and reverts. `run()` reverts with it: the vault keeps 500 TOKEN_IN, the pool stays 1000/1000 and the searcher keeps exactly its 333 TOKEN_IN."
     }
   ]
 }

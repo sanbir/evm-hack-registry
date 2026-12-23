@@ -44,7 +44,7 @@ interface IERC20 {
 
 library SafeERC20 {
     function safeTransferFrom(IERC20 token, address from, address to, uint256 amount) internal {
-        require(token.transferFrom(from, to, amount), "safeTransferFrom"); // @> VULN: public payWithERC20 inlines this pull of any approved fromAddress
+        require(token.transferFrom(from, to, amount), "safeTransferFrom");
     }
 }
 
@@ -63,7 +63,7 @@ contract Payment {
         require(toAddress != address(0), "Invalid to address");
         require(amount > 0, "Amount must be greater than 0");
         IERC20 token = IERC20(erc20TokenAddress);
-        token.safeTransferFrom(fromAddress, toAddress, amount); // @> VULN: public pull of any payer who approved this contract
+        token.safeTransferFrom(fromAddress, toAddress, amount);
         // FIX: internal: only this contract's own code can pull an approved payer.
     }
 }
@@ -95,7 +95,6 @@ contract Exploit {
         require(usdc.balanceOf(address(this)) == 1000 ether, "attacker received 1000");
     }
 }
-
 // Pre-fix external entry point. The attacker still sends the same selector and
 // arguments; the patched Payment no longer exposes the function.
 interface IPaymentV1 {

@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 3,
     "title": "Fix: the second withdrawProfit() reverts",
-    "text": "The second call reaches the patched withdrawProfit() (line 7), which finds excessProfitUsed set for this caller and reverts with excess profit already used. The revert surfaces here in attack() and unwinds the whole transaction, the first withdrawal included: withdrawn stays 0 instead of 200."
+    "text": "The fixed code is Vulnerable.withdrawProfit() on line 7 of this file (marked + above): it now checks and sets excessProfitUsed[msg.sender]. Vulnerable is created by the Exploit's constructor and has no source view of its own, so this step stays on the second withdrawProfit() call in attack(). That call finds excessProfitUsed already set for this caller and reverts with excess profit already used, which unwinds the whole transaction, the first withdrawal included: withdrawn stays 0 instead of 200."
   },
   "story": [
     {
@@ -47,7 +47,7 @@
       "line": 19,
       "occurrence": 3,
       "title": "Fix: the replay reverts",
-      "text": "withdrawProfit() (line 7) finds the value already used and reverts with excess profit already used. attack() never reaches the withdrawn == 200 check, and the revert rolls back the first payout: withdrawn stays 0."
+      "text": "withdrawProfit() (line 7, marked + above) finds the value already used and reverts with excess profit already used. Vulnerable has no source view of its own, so the step is shown at this call. attack() never reaches the withdrawn == 200 check, and the revert rolls back the first payout: withdrawn stays 0."
     }
   ]
 }

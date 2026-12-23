@@ -14,7 +14,9 @@
       "address": "0xf2ca2a3572b26ae7c479dc7ae36d922113b1bdf2",
       "chainId": 56,
       "contractName": "DLMCToken",
-      "files": ["contracts/DLMCToken.sol"]
+      "files": [
+        "contracts/DLMCToken.sol"
+      ]
     }
   ],
   "test": "test/DLMC_patch.sol",
@@ -24,10 +26,12 @@
     "label": "Reverts with \"BEP20: transfer amount exceeds balance\": the sell returns only 37,628 USDT, the 1,423,559 USDT flash repayment fails, and DLMCToken keeps its 226,119 USDT"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 121,
+    "contract": "0xf2ca2a3572b26ae7c479dc7ae36d922113b1bdf2",
+    "file": "contracts/DLMCToken.sol",
+    "line": 949,
+    "occurrence": 4,
     "title": "Fix: the 1,000,000 USDT buy no longer inflates the price",
-    "text": "Inside this buy, DLMCToken's `_updatePrice()` now divides the reserve by every LPT minted for users (3,135,932 LPT) instead of dropping to outside holdings minus the 500K pre-mine (64,227 LPT) once those holdings cross 500K. `livePrice` goes from 0.4622 to 0.5115 rather than to 24.9757. (The step marker stays on the exploit line: this page's DLMCToken source view maps steps to the wrong lines, see the write-up's Fix section.)"
+    "text": "This is `_updatePrice()` inside the helper's 1,000,000 USDT buy. With the second subtraction of `balanceOf(address(this))` removed just above, `circulatingSupply` stays at every LPT minted for users (3,135,932 LPT) instead of dropping to outside holdings minus the 500K pre-mine (64,227 LPT) once those holdings cross 500K. `newPrice` comes out at 0.5115 rather than 24.9757 (`livePrice` was 0.4622 before this buy)."
   },
   "story": [
     {
@@ -45,8 +49,16 @@
     {
       "contract": "exploit",
       "line": 121,
+      "title": "Buy #2: 1,000,000 USDT through a helper",
+      "text": "The helper, registered under the coordinator, buys 1,000,000 USDT of LPT. Its referral bonus pushes outside holdings to 564,227 LPT, past the 500K pre-mine: on the original code this is where `_updatePrice()` started subtracting the contract's balance and cut the denominator to 64,227 LPT."
+    },
+    {
+      "contract": "0xf2ca2a3572b26ae7c479dc7ae36d922113b1bdf2",
+      "file": "contracts/DLMCToken.sol",
+      "line": 949,
+      "occurrence": 4,
       "title": "Fix: buy #2 moves the price by 11%, not 54x",
-      "text": "The helper buys 1,000,000 USDT. Its referral bonus pushes outside holdings to 564,227 LPT, which on the original code flipped `_updatePrice()` into subtracting the contract's balance and cut the denominator to 64,227 LPT. The patched code keeps all 3,135,932 user LPT in the denominator, so `livePrice` only rises to 0.5115."
+      "text": "The patched `_updatePrice()` keeps all 3,135,932 user LPT in `circulatingSupply`, so the new price is 0.5115 instead of 24.9757."
     },
     {
       "contract": "exploit",

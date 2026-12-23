@@ -121,8 +121,9 @@ forge test --offline -vv
 | `test_patched_swapBetweenDeployedTokensWorks` (functionality) | PASS: a swap between two deployed tokens moves 1,000 in and 1,000 out; a swap with a no-code input token reverts and the pool keeps its 500 output tokens |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed library. "Go to the fix" stops on the `pool.swap` call that now
-reverts.
+same attack against the fixed library. "Go to the fix" stops on the `pool.swap` call (line 41)
+that now reverts: the added checks on lines 16 and 21 run inside the `Pool` that `run()` creates,
+which has no source view of its own in the Playground.
 
 ## How to reproduce
 

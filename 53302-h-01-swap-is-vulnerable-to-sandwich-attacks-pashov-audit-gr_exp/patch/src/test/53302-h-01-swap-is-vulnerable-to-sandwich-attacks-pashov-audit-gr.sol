@@ -265,8 +265,8 @@ contract GachaFixed {
 }
 
 contract Victim {
-    function buy(GachaTickets gacha) external returns (uint256) {
-        return IGachaTicketsV1(address(gacha)).purchase();
+    function buy(GachaTickets gacha, uint256 minOut) external returns (uint256) {
+        return gacha.purchase(minOut);
     }
 }
 
@@ -316,7 +316,7 @@ contract Exploit {
         pay.approve(address(router), ATTACK_IN);
         router.swapExactTokensForTokens(ATTACK_IN, 0, buyPath, address(this), block.timestamp + 1);
 
-        uint256 got = victim.buy(gacha);
+        uint256 got = victim.buy(gacha, statedMin);
 
         address[] memory sellPath = new address[](2);
         sellPath[0] = address(meme);
@@ -338,11 +338,4 @@ contract Exploit {
         require(profitPaid == 54_273, "sandwich profit");
         require(got >= gacha.lastMin(), "protocol floor rejected the swap");
     }
-}
-
-// The pre-fix entry point. The attacker keeps sending the same calldata (same
-// selector) as in the vulnerable run; the patched GachaTickets takes minOut from
-// the buyer, so it has no no-argument purchase.
-interface IGachaTicketsV1 {
-    function purchase() external returns (uint256);
 }

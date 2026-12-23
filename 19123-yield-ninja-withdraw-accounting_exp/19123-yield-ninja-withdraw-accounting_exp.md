@@ -112,7 +112,9 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed contract. "Go to the fix" stops on the `bug.withdraw(10)` call in
-`attack()`, which now debits the underlying along with the shares.
+`attack()`, which now debits the underlying along with the shares. The changed line is line 7 of
+the same file, in `Vulnerable.withdraw`, marked a few lines above: the contract the exploit
+creates has no source view of its own, so the step stays on the call into it.
 
 ## How to reproduce
 

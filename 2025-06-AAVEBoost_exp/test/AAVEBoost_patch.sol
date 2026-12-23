@@ -99,6 +99,40 @@ contract AAVEBoostPatchTest is Test {
         vm.stopPrank();
     }
 
+    /// The attack as the real attack contract ran it: no deal()t seed, the exploit starts empty.
+    /// This is the run the EVM Playground's Patched mode replays (its overlay leaves out the seed).
+    function _attackUnseeded() internal returns (AaveBoostAttacker attC) {
+        attC = new AaveBoostAttacker{salt: SALT}();
+        vm.startPrank(ATTACKER, ATTACKER);
+        attC.attack();
+        vm.stopPrank();
+    }
+
+    /// Control without the seed: on the original code the free receipts redeem for the booster's AAVE.
+    function test_vulnerable_unseededAttackProfits() public {
+        uint256 boostBefore = IERC20Like(AAVE).balanceOf(AAVE_BOOST);
+        uint256 attackerBefore = IERC20Like(AAVE).balanceOf(ATTACKER);
+        _attackUnseeded();
+        uint256 gain = IERC20Like(AAVE).balanceOf(ATTACKER) - attackerBefore;
+        emit log_named_decimal_uint("vulnerable, unseeded: AaveBoost AAVE after", IERC20Like(AAVE).balanceOf(AAVE_BOOST), 18);
+        emit log_named_decimal_uint("vulnerable, unseeded: attacker AAVE gain", gain, 18);
+        assertEq(boostBefore - IERC20Like(AAVE).balanceOf(AAVE_BOOST), 163 * 0.3 ether, "163 x REWARD left the booster");
+        assertEq(gain, 163 * 0.3 ether, "the attacker redeemed the free receipts for the booster's AAVE");
+    }
+
+    /// Patched, without the seed (the Playground's Patched run): the attacker gets nothing.
+    function test_patched_unseededAttackGetsNothing() public {
+        _applyPatch();
+        uint256 boostBefore = IERC20Like(AAVE).balanceOf(AAVE_BOOST);
+        uint256 attackerBefore = IERC20Like(AAVE).balanceOf(ATTACKER);
+        AaveBoostAttacker attC = _attackUnseeded();
+        emit log_named_decimal_uint("patched, unseeded: AaveBoost AAVE after", IERC20Like(AAVE).balanceOf(AAVE_BOOST), 18);
+        emit log_named_decimal_uint("patched, unseeded: attacker AAVE gain", IERC20Like(AAVE).balanceOf(ATTACKER) - attackerBefore, 18);
+        assertEq(IERC20Like(AAVE).balanceOf(AAVE_BOOST), boostBefore, "booster reserve untouched");
+        assertEq(IERC20Like(AAVE).balanceOf(ATTACKER), attackerBefore, "attacker gains nothing");
+        assertEq(IERC20Like(WRAPPER_AAVE).balanceOf(address(attC)), 0, "no free receipt tokens");
+    }
+
     /// Control: on the original code the booster's AAVE reserve becomes the exploit's receipt tokens.
     function test_vulnerable_reserveDrained() public {
         uint256 boostBefore = IERC20Like(AAVE).balanceOf(AAVE_BOOST);

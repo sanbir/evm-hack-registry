@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Add a manager withdraw so the mint fee can leave GigaNameNFT",
-  "summary": "`GigaNameNFT` gains a manager-only `withdraw(uint256,address)`. The mint still collects 1 ETH, and the manager can send that fee out, matching the `GameNFT.withdraw` the deployed collection now inherits.",
+  "summary": "`GigaNameNFT` gains a manager-only `withdraw(uint256,address)`, matching the `GameNFT.withdraw` the deployed collection now inherits. The mint still collects 1 ETH, and the manager can send it out, so the fee no longer stays locked in the contract.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259",
-    "note": "Pashov H-04 recommends a withdrawal mechanism on GigaNameNFT. The PDF marks H-04 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The verified GigaNameNFT at 0x57E8994e2Ac2e49974b0aE685C15b468d1C09259 inherits GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE), which pays msg.sender. This reduction has no AccessControl, so the deployer is the manager. The deployer in the recorded run is Exploit, which has no receive(), so withdraw takes the recipient the control FixedGameNFT.withdraw already uses. FixedGameNFT is left unchanged. Patched replay: a callScript runs the recorded Exploit.run() unchanged, then calls withdraw on the patched GigaNameNFT from Exploit, which is its manager because Exploit deployed it (the deploy record: manager = msg.sender in the constructor). No role is granted. The recipient is Exploit's own Manager contract, read with a static call to Exploit.manager()."
+    "note": "Pashov H-04 recommends a withdrawal mechanism on GigaNameNFT. The PDF marks H-04 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The verified GigaNameNFT at 0x57E8994e2Ac2e49974b0aE685C15b468d1C09259 inherits GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE), which pays msg.sender. This reduction has no AccessControl, so the deployer is the manager. The deployer in the recorded run is Exploit, which has no receive(), so withdraw takes the recipient the control FixedGameNFT.withdraw already uses. FixedGameNFT is left unchanged. The PoC's run() measures the NFT balance right after the mint, a point at which even the fixed contract still holds the fee. The patched copy of run() therefore adds one line: Exploit, the NFT's manager because it deployed it, calls buggy.withdraw(FEE, manager) before reading the balance, mirroring the control path's fixedNft.withdraw. No other line of Exploit changes."
   },
   "targets": [
     {
@@ -17,16 +17,16 @@
   ],
   "test": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_patch.sol",
   "outcome": {
-    "type": "no-profit",
-    "maxProfitWei": "1000000000000000000",
-    "label": "The probe still shows 1 STUCK-ETH, because run() mints it for the balance right after mintUsername. The manager's withdraw then moves that 1 ETH to the Manager contract, so GigaNameNFT ends with 0 ETH and nothing is stuck"
+    "type": "revert",
+    "revertReason": "stuck",
+    "label": "Reverts with stuck: the manager withdrew the 1 ETH fee, so GigaNameNFT holds 0 ETH and no STUCK-ETH is minted"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
     "line": 44,
     "title": "Fix: the manager withdraws the collected mint fee",
-    "text": "withdraw passes the manager check (the caller is Exploit, which deployed the NFT) and sends 1 ETH to the Manager contract. GigaNameNFT goes from 1 ETH to 0."
+    "text": "The new withdraw passes the manager check (the caller is Exploit, which deployed the NFT) and sends 1 ETH to the Manager contract. GigaNameNFT goes from 1 ETH to 0, so the fee is not stuck."
   },
   "story": [
     {
@@ -34,7 +34,7 @@
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 89,
       "title": "Same run: the call carries 2 ETH",
-      "text": "run() starts as before. One ETH goes to the patched NFT and one to the control NFT."
+      "text": "run() starts as before, with 2 ETH."
     },
     {
       "contract": "exploit",
@@ -48,59 +48,35 @@
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 34,
       "title": "The fee is held until withdraw",
-      "text": "nextId becomes 1 and the 1 ETH stays on the NFT for now."
+      "text": "nextId becomes 1 and the 1 ETH sits on the NFT for now."
     },
     {
       "contract": "exploit",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 94,
-      "title": "Balance after mint is 1 ETH",
-      "text": "stuck reads 1000000000000000000, so run() still passes its checks."
-    },
-    {
-      "contract": "exploit",
-      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
-      "line": 103,
-      "title": "The probe marks that 1 ETH",
-      "text": "run() mints 1 STUCK-ETH for the balance it read after the mint. This is why the profit column still shows 1."
+      "title": "The manager calls withdraw",
+      "text": "Exploit deployed the NFT, so it is the manager. It asks for the 1 ETH fee, sent to its Manager contract."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 41,
-      "title": "Second call: withdraw from the manager",
-      "text": "The next call comes from Exploit, the NFT's deployer and so its manager. The check passes."
+      "title": "Manager check passes",
+      "text": "msg.sender is the manager."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
       "line": 44,
       "title": "Fix: 1 ETH leaves the NFT",
-      "text": "withdraw sends 1 ETH to the Manager contract. GigaNameNFT holds 0 ETH and the fee is not stuck."
-    }
-  ],
-  "callScript": [
-    {
-      "caller": "attacker",
-      "to": "exploit",
-      "sig": "run()",
-      "valueWei": "2000000000000000000",
-      "note": "the recorded attack call, unchanged"
+      "text": "withdraw sends 1 ETH to the Manager contract. GigaNameNFT now holds 0 ETH."
     },
     {
-      "caller": "exploit",
-      "to": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "sig": "withdraw(uint256,address)",
-      "args": [
-        "1000000000000000000",
-        {
-          "$staticCall": {
-            "to": "exploit",
-            "sig": "manager() view returns (address)"
-          }
-        }
-      ],
-      "note": "the manager (Exploit, the NFT's deployer) withdraws the 1 ETH mint fee to its Manager contract"
+      "contract": "exploit",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 96,
+      "title": "Nothing is stuck",
+      "text": "stuck reads 0, so the PoC's own require(stuck == FEE, \"stuck\") reverts. No STUCK-ETH is minted."
     }
   ]
 }

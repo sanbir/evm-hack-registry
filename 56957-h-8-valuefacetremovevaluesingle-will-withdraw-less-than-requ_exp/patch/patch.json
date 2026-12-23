@@ -26,7 +26,7 @@
     "file": "test/56957-h-8-valuefacetremovevaluesingle-will-withdraw-less-than-requ.sol",
     "line": 75,
     "title": "Fix: the vault withdraws the full 1000e18 remove",
-    "text": "Closure now returns removedBalance = 1000e18, so vertex.withdraw(removedBalance) pulls the gross amount, covering both the 990e18 payout and the 10e18 tax."
+    "text": "The code edit is at line 54 of this file: Closure.removeValueSingle now returns removedBalance = 1000e18 instead of 990e18. This vertex.withdraw(removedBalance) call, whose code is unchanged, therefore pulls the gross 1000e18, covering both the 990e18 payout and the 10e18 tax."
   },
   "story": [
     {

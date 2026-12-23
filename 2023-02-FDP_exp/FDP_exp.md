@@ -466,8 +466,9 @@ _shared/run_poc.sh 2023-02-FDP_exp -vv
 | `test_patched_buyTransferSellStillWork` (token still works) | PASS: a user buys FDP through PancakeSwap, transfers it, and the recipient sells it back for WBNB |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the exploit's `deliver()` call, which
-now reverts; "View the fix" shows the one-line diff in `FIREDRAKE.sol`.
+same attack against the fixed token. "Go to the fix" stops on the patched `deliver()` line in
+`FIREDRAKE.sol`, where `onlyOwner()` rejects the exploit contract; "View the fix" shows the
+one-line diff.
 
 ---
 

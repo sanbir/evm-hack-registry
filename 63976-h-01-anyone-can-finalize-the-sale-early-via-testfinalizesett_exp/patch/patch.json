@@ -22,10 +22,11 @@
     "label": "Reverts on the finalize call: the sale is never frozen and nothing is marked at the sink"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 237,
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "occurrence": 20,
     "title": "Fix: the public finalize hook no longer exists",
-    "text": "The exploit sends the same `testFinalizeSettlement()` call as before, but the patched HarTokenSale has no such function and no fallback. The call reverts with empty data, `run()` reverts with it, and `settlementFinalized` is never set, so `purchase()` stays open to every buyer."
+    "text": "The fix deletes `testFinalizeSettlement()` from HarTokenSale, so no fixed line runs; this line is the contract's function dispatcher, where the exploit's unchanged `testFinalizeSettlement()` call now lands. No function matches the selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. `settlementFinalized` is never set, so `purchase()` stays open to every buyer."
   },
   "story": [
     {
@@ -56,8 +57,8 @@
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 80,
       "occurrence": 20,
-      "title": "Fix: no function matches, the call reverts",
-      "text": "The patched HarTokenSale's function dispatcher finds no function for the `testFinalizeSettlement()` selector and there is no fallback, so it reverts with empty data and `run()` reverts with it. `settlementFinalized` stays false: no buyer is frozen out and no blocked payment is marked at the sink."
+      "title": "The call finds no function and reverts",
+      "text": "The patched HarTokenSale's dispatcher has no function for the `testFinalizeSettlement()` selector and no fallback, so it reverts with empty data and `run()` reverts with it. `settlementFinalized` stays false: no buyer is frozen out and nothing is marked at the sink."
     }
   ]
 }

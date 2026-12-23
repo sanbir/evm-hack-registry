@@ -5,8 +5,7 @@ import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): ElytraUnstakingVaultV1's
 // receiveFromDepositPool takes the transferred `amount` from the deposit pool and credits
 // it, instead of comparing two balance reads taken in the same call. The Exploit (the
-// deposit pool of the PoC) still sends the pre-fix one-argument calldata, through
-// IElytraUnstakingVaultV1Old, because the patched vault no longer has that function.
+// deposit pool of the PoC) reports the amount it transferred, as a fixed deposit pool does.
 import "../patch/src/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol";
 
 // Patch verification for finding 63541 (receiveFromDepositPool does not track assets).
@@ -20,15 +19,15 @@ contract ReceiveFromDepositPoolPatchTest is Test {
 
     uint256 internal constant AMOUNT = 10 ether;
 
-    /// Same run, patched vault: the one-argument receiveFromDepositPool call matches no
-    /// function and reverts, so the transfer-then-zero-credit sequence is rolled back:
-    /// no WHYPE is stranded in the vault and no LOCKED-WHYPE is marked at the sink.
+    /// Same run, patched vault: the deposit pool's transfer is now credited in full, so the
+    /// PoC's own `require(buggyClaimable == 0)` fails and run() reverts: no WHYPE is left
+    /// stranded in the vault and no LOCKED-WHYPE is marked at the sink.
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         MiniToken asset = e.asset();
         ElytraUnstakingVaultV1 vault = e.vault();
 
-        vm.expectRevert(bytes(""));
+        vm.expectRevert(bytes("claimable must stay 0 under the bug"));
         e.run();
 
         assertEq(asset.balanceOf(address(vault)), 0, "no WHYPE stranded in the vault");

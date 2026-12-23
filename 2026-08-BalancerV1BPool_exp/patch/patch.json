@@ -26,10 +26,12 @@
     "label": "Reverts with ERR_MATH_APPROX: no 1-satoshi join exists, the attacker mints no BPT, so its final exitPool(0) is rejected; the pool keeps all of its DPI, USDC, WETH and WBTC"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 119,
-    "title": "Fix: the pool no longer has joinswapPoolAmountOut",
-    "text": "The patched BPool has no joinswapPoolAmountOut, so this call reverts at the pool's function dispatcher. There is no longer a join where the caller names the BPT amount and the pool computes a deposit that can round down to 1 satoshi. The exploit's try/catch swallows the revert and shrinks the request, but every retry fails the same way."
+    "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+    "file": "BPool.sol",
+    "line": 19,
+    "occurrence": 226,
+    "title": "Fix: BPool has no joinswapPoolAmountOut, so the call falls through its dispatcher",
+    "text": "The patch deletes joinswapPoolAmountOut and exitswapPoolAmountIn, the two single-token functions that priced a caller-chosen BPT amount in tokens; they sat between joinswapExternAmountIn (ending at line 582) and exitswapExternAmountOut (line 584). With no fixed line left to run, the highlighted step is this contract's function dispatcher (line 19): the attacker's joinswapPoolAmountOut selector matches nothing and the call reverts with empty data, so no BPT is minted for a deposit that rounds down to 1 satoshi."
   },
   "story": [
     {
@@ -41,8 +43,16 @@
     {
       "contract": "exploit",
       "line": 119,
-      "title": "Fix: the 1-satoshi join is gone",
-      "text": "joinswapPoolAmountOut(WBTC, supply/8, 1) reverts: the patched pool has no such function. This is the call that, on the original pool, minted an eighth of the BPT supply for one satoshi."
+      "title": "The attacker asks for a 1-satoshi join",
+      "text": "joinswapPoolAmountOut(WBTC, supply/8, 1) is the call that, on the original pool, minted an eighth of the BPT supply for one satoshi."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BPool.sol",
+      "line": 19,
+      "occurrence": 226,
+      "title": "Fix: the patched pool has no such function",
+      "text": "The selector reaches BPool's dispatcher, matches none of its functions and reverts with empty data. Nothing is minted and no WBTC moves."
     },
     {
       "contract": "exploit",

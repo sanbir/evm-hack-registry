@@ -147,7 +147,7 @@ interface IPriceOracle {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VULNERABLE contract — verbatim buggy arithmetic from the finding inlined.
+// PATCHED contract — the fold below now uses OZ's 512-bit Math.mulDiv (FIX).
 // ─────────────────────────────────────────────────────────────────────────────
 contract ChainlinkOracleComposite is IPriceOracle {
     uint256 internal constant SCALING_FACTOR = 1e36;
@@ -313,7 +313,7 @@ contract Exploit {
         }
 
         // --- record the frozen magnitude on the LOCKED marker at the SINK ---
-        lockedCollateral = collateral.balanceOf(address(market));
+        lockedCollateral = marketFrozen ? collateral.balanceOf(address(market)) : 0; // patched probe: only frozen collateral counts
         marker.mint(SINK, lockedCollateral);
         sinkMarkerBalance = marker.balanceOf(SINK);
     }

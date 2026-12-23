@@ -26,10 +26,11 @@
     "label": "Reverts with \"Ownable: caller is not the owner\": the flash loan unwinds and the FDP/WBNB pair keeps its 16.33 WBNB"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 89,
-    "title": "Fix: deliver() is owner-only, so this call reverts",
-    "text": "FDP's deliver() now runs the contract's own onlyOwner() modifier first (FIREDRAKE.sol line 571 in the patched source). The exploit contract is not the FDP owner, so the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's FDP balanceOf never rises above its cached reserve, and the revert unwinds the FDP buy and the DODO flash loan."
+    "contract": "0x1954b6bd198c29c3ecf2d6f6bc70a4d41ea1cc07",
+    "file": "FIREDRAKE.sol",
+    "line": 571,
+    "title": "Fix: deliver() is owner-only",
+    "text": "The patched deliver() runs the contract's own onlyOwner() modifier before its body. Its require(_owner == _msgSender()) at line 415 rejects the exploit contract, which is not the FDP owner, with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's FDP balanceOf never rises above its cached reserve, and the revert unwinds the FDP buy and the DODO flash loan."
   },
   "story": [
     {
@@ -47,8 +48,15 @@
     {
       "contract": "exploit",
       "line": 89,
-      "title": "deliver() now reverts: the caller is not the owner",
-      "text": "On the original code this call shrinks _rTotal and makes the pair's FDP balance jump from about 50,071 to 11.12 million FDP while its cached reserve stays put. Now FDP's onlyOwner() check rejects the exploit contract with \"Ownable: caller is not the owner\". The revert unwinds DPPFlashLoanCall() and the flash loan: no 32.5 WBNB swap, and the FDP/WBNB pair keeps its 16.33 WBNB."
+      "title": "The exploit calls deliver() as before",
+      "text": "On the original code this call shrinks _rTotal and makes the pair's FDP balance jump from about 50,071 to 11.12 million FDP while its cached reserve stays put. The call now enters the patched FDP contract."
+    },
+    {
+      "contract": "0x1954b6bd198c29c3ecf2d6f6bc70a4d41ea1cc07",
+      "file": "FIREDRAKE.sol",
+      "line": 571,
+      "title": "onlyOwner() rejects the caller",
+      "text": "deliver() now carries onlyOwner(); the exploit contract is not the owner, so the modifier reverts with \"Ownable: caller is not the owner\". The revert unwinds DPPFlashLoanCall() and the flash loan: no 32.5 WBNB swap, and the FDP/WBNB pair keeps its 16.33 WBNB."
     }
   ]
 }

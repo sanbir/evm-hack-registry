@@ -559,9 +559,8 @@ _shared/run_poc.sh 2026-06-DLMC_exp --match-path test/DLMC_patch.sol -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `_updatePrice()`. "View the fix" shows this diff; "Go to the fix"
-stops on the exploit's second buy, the call whose price update no longer jumps. The walkthrough
-markers sit on exploit lines because the Playground's step-to-line mapping for this
-`DLMCToken` source is offset by its many non-ASCII characters (emoji and box-drawing comments).
+stops in `DLMCToken`'s `_updatePrice()` during the helper's 1,000,000 USDT buy, on the
+`newPrice` division whose denominator now stays at 3,135,932 LPT.
 
 ---
 

@@ -42,7 +42,8 @@ forge test -vv
 **Store the grace-fee cap in basis points: 400 for 4%.** `MAX_REPAY_GRACE_FEE` becomes 400
 instead of `4 * PRECISION`, so with `PRECISION` = 10,000 = 100% the cap is 4%. `repay` keeps its
 formula `totalPayable * repayGraceFee / PRECISION`. Nothing else changes: the storage layout,
-the interface and `PRECISION` are as before. This is the fix Altr shipped
+the interface and `PRECISION` are as before; only the comments that described the old 4x fee
+are updated. This is the fix Altr shipped
 ([commit 34a671e](https://github.com/lucidao-developer/altr-lending-smart-contracts/commit/34a671ebe036ab208f49628c2f41fbe967d882ea)).
 
 ```diff
@@ -50,6 +51,12 @@ the interface and `PRECISION` are as before. This is the fix Altr shipped
      uint256 public constant PRECISION = 10000;
 -    uint256 public constant MAX_REPAY_GRACE_FEE = 4 * PRECISION;
 +    uint256 public constant MAX_REPAY_GRACE_FEE = 400; // FIX: 4% in basis points (PRECISION = 100%)
+ ...
+     function repay(uint256 totalPayable) external {
+         uint256 platformFee;
+-        // @> VULN:
++        // fee = repayGraceFee basis points of totalPayable (400 = 4%)
+         platformFee += (totalPayable * repayGraceFee) / PRECISION;
 ```
 
 **Why it stops the exploit.** The harm is the fee: `1000 * 40000 / 10000 = 4000` pulled from a

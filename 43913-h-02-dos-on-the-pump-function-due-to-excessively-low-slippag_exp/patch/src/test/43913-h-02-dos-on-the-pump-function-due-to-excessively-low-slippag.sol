@@ -77,7 +77,7 @@ contract UltiPump {
         returns (uint256 ultiAmount)
     {
         uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 1e18 / twap;
-        uint256 minUltiAmountInternal = (expectedUltiAmountWithoutSlippage * (10000 - MAX_SWAP_SLIPPAGE_BPS)) / 10000; // @> VULN: 99 bps of room is below the pool's 1% fee, so a fair quote is rejected
+        uint256 minUltiAmountInternal = (expectedUltiAmountWithoutSlippage * (10000 - MAX_SWAP_SLIPPAGE_BPS)) / 10000; // FIX: MAX_SWAP_SLIPPAGE_BPS is now 132, so 1.32% of room covers the 1% pool fee
         uint256 effectiveMinUltiAmount = minUltiAmount > minUltiAmountInternal ? minUltiAmount : minUltiAmountInternal;
         lastMinInternal = minUltiAmountInternal;
         lastEffectiveMin = effectiveMinUltiAmount;

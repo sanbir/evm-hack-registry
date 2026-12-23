@@ -110,4 +110,4 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `share price not inflated by donation`; honest shares 0, sink 0 |
 | `test_patched_depositRedeemIgnoresDonation` (functionality) | PASS: a 100-token donation leaves `totalAssets` at 100; a later 200 deposit mints 200 shares and both users redeem in full |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed escrow. "Go to the fix" stops on the `_totalEscrowValue` sum that now adds the uninflated `tvl()`.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed escrow. "Go to the fix" stops on the `_totalEscrowValue` sum in the vault, which now adds the uninflated `tvl()`; the edited line itself is in `VaultEscrow.tvl()`, which has no source view in this replay.

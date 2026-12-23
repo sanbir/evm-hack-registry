@@ -13,7 +13,9 @@
       "address": "0xabc79b7c5a0f1fe0ac55fcb7e659d5817e530123",
       "chainId": 56,
       "contractName": "WHALE",
-      "files": ["src/WHALE.sol"]
+      "files": [
+        "src/WHALE.sol"
+      ]
     }
   ],
   "test": "test/WHALE_patch.sol",
@@ -23,10 +25,12 @@
     "label": "Reverts with transferFrom reverted: the pair is never credited hashrate, no WHALE is minted, and the attacker is 7,867 USDT short of repaying Moolah. The pair keeps its 3,496 USDT"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 207,
-    "title": "Fix: the pair's skim to itself no longer stages the pair",
-    "text": "`pair.skim(pair)` sends the pair's excess WHALE from the pair to the pair. On the original WHALE this ran `_stagePending()` with `from == pair` and set `lastTransfer = pair`, so the next settle credited the pair with the hashrate of the attacker's LP mint. The patched `_stagePending()` returns before writing anything when `from == pair` (the new guard is marked in the WHALE source; \"View the fix\" shows it). `lastTransfer` stays the attacker's contract from the WHALE transfer on line 202."
+    "contract": "0xabc79b7c5a0f1fe0ac55fcb7e659d5817e530123",
+    "file": "src/WHALE.sol",
+    "line": 1078,
+    "occurrence": 3,
+    "title": "Fix: _stagePending() skips the pair as LP source",
+    "text": "This step runs inside the WHALE transfer that `pair.skim(pair)` triggers, so `from` is the pair. On the original WHALE, `_stagePending()` went on to set `lastTransfer = pair`, and the next settle credited the pair with the hashrate of the attacker's LP mint. The new guard returns here before any stage is written, so `lastTransfer` still names the attacker's contract from the WHALE transfer on exploit line 202."
   },
   "story": [
     {
@@ -44,8 +48,16 @@
     {
       "contract": "exploit",
       "line": 207,
-      "title": "Fix: skimming to the pair no longer stages the pair",
-      "text": "`pair.skim(pair)` moves WHALE from the pair to the pair. The patched `_stagePending()` returns early for `from == pair`, so the pair is not recorded as the LP source. The stage still names the attacker's contract."
+      "title": "The attacker skims the pair to itself",
+      "text": "`pair.skim(pair)` sends the pair's excess WHALE from the pair to the pair, as in the vulnerable run. WHALE's transfer hook runs `_stagePending()` with `from == pair`."
+    },
+    {
+      "contract": "0xabc79b7c5a0f1fe0ac55fcb7e659d5817e530123",
+      "file": "src/WHALE.sol",
+      "line": 1078,
+      "occurrence": 3,
+      "title": "Fix: the guard returns before staging the pair",
+      "text": "The patched `_stagePending()` returns early because `from == pair`. The pair is not recorded as the LP source; the stage still names the attacker's contract."
     },
     {
       "contract": "exploit",

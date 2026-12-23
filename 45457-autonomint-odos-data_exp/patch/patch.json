@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 19,
     "title": "Fix: execute() refuses a payload built for another position",
-    "text": "The exploit calls `bug.execute(999)` with a payload for 999 wei, but its own position has 0.05 ether of collateral to swap. The patched `execute` checks `assembledAmount == positionAmountToSwap[msg.sender]`, so the call reverts with \"execute: payload not built for this position\" and `output` stays 0."
+    "text": "The added check is line 7 of this same file, in the patched `Vulnerable.execute` (marked +): `require(assembledAmount == positionAmountToSwap[msg.sender], ...)`. The exploit's position has 0.05 ether of collateral to swap, but this call passes a payload for 999 wei, so `execute` reverts with \"execute: payload not built for this position\" and `output` stays 0. The step stops on this calling line because the Playground has no source view for the `Vulnerable` instance the exploit creates in its constructor, so execution inside it cannot be shown line by line."
   },
   "story": [
     {
@@ -38,7 +38,7 @@
       "contract": "exploit",
       "line": 19,
       "title": "Fix: the foreign payload is rejected",
-      "text": "`bug.execute(999)` now hits the position check: 999 is not the 0.05 ether this position must swap, so `execute` reverts with \"execute: payload not built for this position\". The whole `attack()` is rolled back: no partial swap is recorded and no collateral is left stranded."
+      "text": "`bug.execute(999)` enters the patched `execute` (line 7 above) and hits the position check: 999 is not the 0.05 ether this position must swap, so it reverts with \"execute: payload not built for this position\". The step stays on this call because the created `Vulnerable` has no source view. The whole `attack()` is rolled back: no partial swap is recorded and no collateral is left stranded."
     }
   ]
 }

@@ -100,7 +100,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no funds locked`; after the same early exercise `lockedAmount` is 0 and the LP withdraws 1,000.137589 USDC |
 | `test_patched_earlyAndFullExerciseStillPayAndUnlock` (functionality) | PASS: early exercise pays a partial profit and unlocks all; a later full exercise pays 100 USDC; the LP withdraws |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `send()` subtracting the full 100 USDC from `lockedAmount`.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `send()` subtracting the full 100 USDC from `lockedAmount`. The changed lines themselves are in `BufferBinaryOptions._exercise` (shown in the diff above); the Playground has no source view for the options contract, so it stops on the pool line where the fix takes effect.
 
 ## Reproduction
 

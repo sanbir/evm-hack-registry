@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Reject GiantLP transfers whose recipient is the pool",
-  "summary": "`GiantLP._beforeTokenTransfer` now reverts when `_to` is the pool. A holder can no longer park LP on `GiantMevAndFeesPool`, so `totalSupply` never includes a phantom self-share and every reward ETH remains claimable by real LP holders.",
+  "title": "Reject the pool as recipient of its own LP in the transfer hook",
+  "summary": "`GiantMevAndFeesPool.beforeTokenTransfer`, the hook `GiantLP` calls before every transfer, now reverts when `_to` is the pool itself. A holder can no longer park LP on the pool, so `totalSupply` never includes a phantom self-share and every reward ETH stays claimable by real LP holders.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://code4rena.com/reports/2022-11-stakehouse",
-    "note": "Code4rena H-02 recommended protecting GiantLP's inherited ERC20 transfer so it cannot trigger the pool hooks unchecked. The sponsor confirmed the finding; the later lsd-contracts rewrite still lets GiantLP move to the pool and changes reward accounting, so it is not a drop-in fix for this reduction. The patch applies the finding's recommendation as a recipient check on GiantLP (`_to != pool`), matching the PoC's existing GiantLPFixed negative control. User-to-user transfers stay allowed."
+    "note": "Code4rena H-02 recommended protecting GiantLP's inherited ERC20 transfer, because `transfer` reaches the pool's before/after hooks unchecked. The sponsor confirmed the finding but linked no fix; the later stakehouse-dev/lsd-contracts code still accepts the pool as a GiantLP recipient (its GiantLP only adds `_from != _to` and a minimum amount), so it is not a drop-in fix. The patch applies the recommendation at the hook GiantLP calls on every transfer: `beforeTokenTransfer` rejects `_to == address(this)`. This is equivalent to the PoC's `GiantLPFixed` recipient check (GiantLP's hook processor is always the pool here) and keeps the guard in the pool, the contract the Playground shows source for. Mints and burns are unaffected (their recipient is a holder or address(0)); user-to-user transfers stay allowed. The two stale `@>` comments on GiantLP's hook calls are reworded in the patched copy."
   },
   "targets": [
     {
@@ -18,44 +18,53 @@
   "test": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "GiantLP: cannot transfer to pool",
-    "label": "Reverts with GiantLP: cannot transfer to pool: the pool never self-holds LP and no reward ETH is locked"
+    "revertReason": "GiantMevAndFeesPool: cannot hold own LP",
+    "label": "Reverts with GiantMevAndFeesPool: cannot hold own LP: the pool never self-holds LP and no reward ETH is locked"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
     "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
-    "line": 476,
-    "title": "Fix: the transfer into the pool reverts",
-    "text": "run() still asks the attacker to send 40 LP to the pool. GiantLP now rejects that recipient, so doTransfer reverts with `GiantLP: cannot transfer to pool` and the rest of the attack never runs."
+    "line": 336,
+    "occurrence": 5,
+    "title": "Fix: the pool rejects itself as LP recipient",
+    "text": "GiantLP calls this hook before every transfer. The two deposits passed it (recipients were the victim and the attacker); the attacker's transfer(pool, 40 LP) names the pool as `_to`, so the require reverts with `GiantMevAndFeesPool: cannot hold own LP` and the rest of the attack never runs."
   },
   "story": [
     {
       "contract": "exploit",
       "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
-      "line": 455,
+      "line": 454,
       "title": "Same attack: run() starts",
       "text": "The exploit is funded with 100 ETH and enters run(), exactly as in the vulnerable run."
     },
     {
       "contract": "exploit",
       "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
-      "line": 459,
+      "line": 458,
       "title": "The pool and GiantLP are deployed",
-      "text": "GiantMevAndFeesPool is created and deploys GiantLP. Honest mints still succeed because the recipient is not the pool."
+      "text": "GiantMevAndFeesPool is created and deploys GiantLP with the pool as its transfer hook processor."
     },
     {
       "contract": "exploit",
       "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
       "line": 470,
       "title": "Victim and attacker receive LP",
-      "text": "depositMintLP credits 60 LP to the victim and 40 LP to the attacker. totalSupply is 100 LP."
+      "text": "depositMintLP credits 60 LP to the victim and 40 LP to the attacker. Both mints pass the new check because the recipient is not the pool. totalSupply is 100 LP."
     },
     {
       "contract": "exploit",
       "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
-      "line": 476,
-      "title": "Fix: transferring LP into the pool reverts",
-      "text": "The attacker still calls transfer(pool, 40 LP). GiantLP requires `_to != pool`, so the call reverts and the pool's LP balance stays 0. No reward slice is accrued to a phantom self-share."
+      "line": 475,
+      "title": "The attacker sends 40 LP to the pool",
+      "text": "As before, the attacker calls transfer(pool, 40 LP); GiantLP forwards it to the pool's beforeTokenTransfer hook."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "line": 336,
+      "occurrence": 5,
+      "title": "Fix: the hook rejects the pool as recipient",
+      "text": "`_to` is the pool itself, so the require reverts. The pool's LP balance stays 0 and no reward slice is accrued to a phantom self-share."
     }
   ]
 }

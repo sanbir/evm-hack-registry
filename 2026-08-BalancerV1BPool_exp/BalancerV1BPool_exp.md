@@ -272,8 +272,10 @@ _shared/run_poc.sh 2026-08-BalancerV1BPool_exp --match-path test/BalancerV1BPool
 | `test_patched_joinSwapExitStillWork` (functionality) | PASS: a 1% proportional `joinPool` mints the requested BPT, `exitPool` returns what was paid in (to wei rounding), a 1 WETH swap pays 2,216.35 USDC, `joinswapExternAmountIn` mints 0.0121 BPT for 0.1 WETH, and the two removed functions revert |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed pool. "Go to the fix" jumps to the exploit's
-`joinswapPoolAmountOut` call, which now reverts because the pool no longer has that function.
+same attack against the fixed pool. Because the fix deletes code, no fixed line runs; "Go to the
+fix" lands on `BPool`'s function dispatcher (line 19 of `BPool.sol`) during the attacker's first
+`joinswapPoolAmountOut` call, where the selector matches nothing and the call reverts. The two
+removed functions used to sit between `joinswapExternAmountIn` and `exitswapExternAmountOut`.
 
 ---
 

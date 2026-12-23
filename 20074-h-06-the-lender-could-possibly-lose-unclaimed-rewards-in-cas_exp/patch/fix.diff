@@ -1,3 +1,94 @@
+--- a/src/ajna/src/RewardsManager.sol
++++ b/src/ajna/src/RewardsManager.sol
+@@ -7,20 +7,20 @@
+ import { ReentrancyGuard } from '@openzeppelin/contracts/security/ReentrancyGuard.sol';
+ import { SafeERC20 }       from '@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol';
+ 
+-import { IPool }                        from './interfaces/pool/IPool.sol';
+-import { IPositionManager }             from './interfaces/position/IPositionManager.sol';
+-import { IPositionManagerOwnerActions } from './interfaces/position/IPositionManagerOwnerActions.sol';
++import { IPool }                        from '../../../../../src/ajna/src/interfaces/pool/IPool.sol';
++import { IPositionManager }             from '../../../../../src/ajna/src/interfaces/position/IPositionManager.sol';
++import { IPositionManagerOwnerActions } from '../../../../../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol';
+ import {
+     IRewardsManager,
+     IRewardsManagerOwnerActions,
+     IRewardsManagerState,
+     IRewardsManagerDerivedState
+-} from './interfaces/rewards/IRewardsManager.sol';
+-import { StakeInfo, BucketState } from './interfaces/rewards/IRewardsManagerState.sol';
++} from '../../../../../src/ajna/src/interfaces/rewards/IRewardsManager.sol';
++import { StakeInfo, BucketState } from '../../../../../src/ajna/src/interfaces/rewards/IRewardsManagerState.sol';
+ 
+-import { PositionManager } from './PositionManager.sol';
++import { PositionManager } from '../../../../../src/ajna/src/PositionManager.sol';
+ 
+-import { Maths } from './libraries/internal/Maths.sol';
++import { Maths } from '../../../../../src/ajna/src/libraries/internal/Maths.sol';
+ 
+ /**
+  *  @title  Rewards (staking) Manager contract
+@@ -331,7 +331,9 @@
+         uint256 lastClaimedEpoch = stakes[tokenId_].lastClaimedEpoch;
+         uint256 stakingEpoch     = stakes[tokenId_].stakingEpoch;
+ 
+-        uint256[] memory positionIndexes = positionManager.getPositionIndexesFiltered(tokenId_);
++        // Bankrupt buckets stay in the list. Rewards use the stake-time LP snapshot,
++        // so a later bankruptcy must not drop AJNA already earned while the bucket was solvent.
++        uint256[] memory positionIndexes = positionManager.getPositionIndexes(tokenId_);
+ 
+         // iterate through all burn periods to calculate and claim rewards
+         for (uint256 epoch = lastClaimedEpoch; epoch < epochToClaim_; ) {
+@@ -390,7 +392,9 @@
+         uint256 lastClaimedEpoch = stakes[tokenId_].lastClaimedEpoch;
+         uint256 stakingEpoch     = stakes[tokenId_].stakingEpoch;
+ 
+-        uint256[] memory positionIndexes = positionManager.getPositionIndexesFiltered(tokenId_);
++        // Bankrupt buckets stay in the list. Rewards use the stake-time LP snapshot,
++        // so a later bankruptcy must not drop AJNA already earned while the bucket was solvent.
++        uint256[] memory positionIndexes = positionManager.getPositionIndexes(tokenId_);
+ 
+         // iterate through all burn periods to calculate and claim rewards
+         for (uint256 epoch = lastClaimedEpoch; epoch < epochToClaim_; ) {
+@@ -414,6 +418,25 @@
+     }
+ 
+     /**
++     *  @notice True when `nextEpoch_`'s burn happened after this stake's bucket was bankrupted.
++     *  @dev    Bankruptcy is `depositTime <= bankruptcyTime` (the same predicate as
++     *          `PositionManager.getPositionIndexesFiltered`). A burn at or before
++     *          `bankruptcyTime` still counts: that exchange rate was earned while the LP was solvent.
++     */
++    function _burnAfterBucketBankruptcy(
++        uint256 tokenId_,
++        uint256 bucketIndex_,
++        address ajnaPool_,
++        uint256 nextEpoch_
++    ) internal view returns (bool) {
++        (, uint256 depositTime) = positionManager.getPositionInfo(tokenId_, bucketIndex_);
++        (, , uint256 bankruptcyTime, , ) = IPool(ajnaPool_).bucketInfo(bucketIndex_);
++        if (bankruptcyTime == 0 || depositTime > bankruptcyTime) return false;
++        (uint256 burnTime, , ) = IPool(ajnaPool_).burnInfo(nextEpoch_);
++        return burnTime > bankruptcyTime;
++    }
++
++    /**
+      *  @notice Calculate the amount of rewards that have been accumulated by a staked `NFT` in next epoch.
+      *  @dev    Rewards are calculated as the difference in exchange rates between the last interaction burn event and the current burn event.
+      *  @param  tokenId_         `ID` of the staked `LP` `NFT`.
+@@ -439,6 +462,12 @@
+         // iterate through all buckets and calculate epoch rewards for
+         for (uint256 i = 0; i < positionIndexes_.length; ) {
+             bucketIndex = positionIndexes_[i];
++            // This burn is after the bucket went bankrupt: the LP was already wiped,
++            // so later exchange-rate growth belongs to new lenders, not this stake.
++            if (_burnAfterBucketBankruptcy(tokenId_, bucketIndex, ajnaPool_, nextEpoch)) {
++                unchecked { ++i; }
++                continue;
++            }
+             BucketState memory bucketSnapshot = stakes[tokenId_].snapshot[bucketIndex];
+ 
+             uint256 bucketRate;
 --- a/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol
 +++ b/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol
 @@ -17,13 +17,13 @@

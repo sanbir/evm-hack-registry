@@ -134,7 +134,9 @@ forge test --offline -vv
 | `test_patched_swapWithCallerFloorFillsFair` | PASS: on the untouched pool the vault swaps 500 TOKEN_IN for 333.3 TOKEN_OUT with the caller's floor |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed vault. "Go to the fix" stops on the vault swap call, which now reverts.
+same attack against the fixed vault. "Go to the fix" stops in `SwapVault` on `contract SwapVault {`, the
+dispatcher that rejects the old one-argument selector; the fixed `swapTokensMulti(amount, amountOutMinimum)`
+is a few lines below and does not run, because the unchanged exploit never calls it.
 
 ## How to reproduce
 

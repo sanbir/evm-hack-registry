@@ -1,5 +1,14 @@
 --- a/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol
 +++ b/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol
+@@ -147,7 +147,7 @@
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+-// VULNERABLE contract — verbatim buggy arithmetic from the finding inlined.
++// PATCHED contract — the fold below now uses OZ's 512-bit Math.mulDiv (FIX).
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract ChainlinkOracleComposite is IPriceOracle {
+     uint256 internal constant SCALING_FACTOR = 1e36;
 @@ -169,8 +169,8 @@
              (, int256 price,,,) = feed.latestRoundData();
              uint256 rate = uint256(price)
@@ -10,4 +19,13 @@
 +                SCALING_FACTOR); // 36-dec fixed-point
          }
          return compositePrice;
+     }
+@@ -313,7 +313,7 @@
+         }
+ 
+         // --- record the frozen magnitude on the LOCKED marker at the SINK ---
+-        lockedCollateral = collateral.balanceOf(address(market));
++        lockedCollateral = marketFrozen ? collateral.balanceOf(address(market)) : 0; // patched probe: only frozen collateral counts
+         marker.mint(SINK, lockedCollateral);
+         sinkMarkerBalance = marker.balanceOf(SINK);
      }

@@ -119,9 +119,24 @@ forge test -vv
          lastMin = minTokens;
 ```
 
-**Why it stops the exploit.** The sandwich works because `_swap` reads the reserves the front-run just moved and sets the floor from that quote: after 500,000 PAY goes in, the buyer is filled 41,591 MEME against a stated minimum of 86,127. With the fix the floor is a MEME amount chosen before the transaction. Quoted on the 1,000,000/1,000,000 pool it is 86,127, so `purchase(86127)` after that same price move reverts with `INSUFFICIENT_OUTPUT` and the 100,000 PAY cost stays in the contract. In the PoC's own run `Victim.buy` still sends the old no-argument `purchase()`; the patched `GachaTickets` has no such function, so that call reverts with empty data and the front-run swap is rolled back with it (buyer 0 MEME, pool back at 1,000,000/1,000,000, searcher profit 0).
+The PoC's helper contracts are adapted to the new entry point: the buyer forwards a minimum, and the exploit passes the one it quoted before the front-run.
 
-**Provenance.** Pashov Audit Group's [Gacha review](https://github.com/pashov/audits/blob/master/team/md/Gacha-security-review_2025-01-27.md) (H-01) recommends calculating `minTokens` on the frontend and passing it as an input parameter to `GachaTickets.purchase()`. The report lists a fixes review commit (`fae67e93` in `sleekcore/gacha`), but that repository is not public, so the shipped change could not be checked. The patch implements the recommendation. The PoC's model lets `Victim` call `purchase()` with no minimum; the patched `Victim` reaches the old selector with the same calldata through a one-function interface (`IGachaTicketsV1`), its only change besides `GachaTickets`.
+```diff
+ contract Victim {
+-    function buy(GachaTickets gacha) external returns (uint256) {
+-        return gacha.purchase();
++    function buy(GachaTickets gacha, uint256 minOut) external returns (uint256) {
++        return gacha.purchase(minOut);
+     }
+ }
+ ...
+-        uint256 got = victim.buy(gacha);
++        uint256 got = victim.buy(gacha, statedMin);
+```
+
+**Why it stops the exploit.** The sandwich works because `_swap` reads the reserves the front-run just moved and sets the floor from that quote: after 500,000 PAY goes in, the buyer is filled 41,591 MEME against a stated minimum of 86,127. With the fix the floor is a MEME amount chosen before the transaction. Quoted on the 1,000,000/1,000,000 pool it is 86,127, so `purchase(86127)` after that same price move reverts with `INSUFFICIENT_OUTPUT` and the 100,000 PAY cost stays in the contract. The PoC's own run does exactly this: `Victim.buy` passes 86,127 as `minOut` right after the front-run, the router reverts with `INSUFFICIENT_OUTPUT`, and the front-run swap is rolled back with it (buyer 0 MEME, pool back at 1,000,000/1,000,000, searcher profit 0).
+
+**Provenance.** Pashov Audit Group's [Gacha review](https://github.com/pashov/audits/blob/master/team/md/Gacha-security-review_2025-01-27.md) (H-01) recommends calculating `minTokens` on the frontend and passing it as an input parameter to `GachaTickets.purchase()`. The report lists a fixes review commit (`fae67e93` in `sleekcore/gacha`), but that repository is not public, so the shipped change could not be checked. The patch implements the recommendation. Because the fix changes `purchase`'s signature, the patched copy of the PoC also changes its helpers: `Victim.buy` takes the buyer's minimum and forwards it, and `Exploit.run` passes `statedMin`, the 95% quote it computed on the fair pool before the front-run. The searcher's own steps are unchanged.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol](patch/src/test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol); [test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr_patch.sol](test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr_patch.sol) runs the same `Exploit` against it, and the real-world order (floor quoted, then front-run, then purchase).
 
@@ -132,8 +147,8 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_user_receives_less_than_stated_min` (control, original code) | PASS: buyer receives 41,591 MEME, 44,536 under 86,127; searcher keeps 54,273 PAY |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; buyer holds 0 MEME, GachaTickets keeps 100,000 PAY, pool stays 1,000,000/1,000,000, profit 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `INSUFFICIENT_OUTPUT`; buyer holds 0 MEME, GachaTickets keeps 100,000 PAY, pool stays 1,000,000/1,000,000, profit 0 |
 | `test_patched_sandwichedPurchaseRevertsOnMinOut` (floor quoted before a 500,000 PAY front-run) | PASS: `purchase(86127)` reverts with `INSUFFICIENT_OUTPUT` instead of filling 41,591 MEME |
 | `test_patched_purchaseAtFairPriceStillWorks` (functionality) | PASS: an unmanipulated `purchase(86127)` receives 90,661 MEME |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed GachaTickets. "Go to the fix" stops on `Victim.buy`'s `purchase()` call, which now reverts right after the front-run swap.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed GachaTickets. "Go to the fix" stops in `GachaTickets.purchase`, where the buyer's `minOut` (86,127 MEME) is passed into `_swap` as the floor; the router then rejects the 41,591 MEME fill with `INSUFFICIENT_OUTPUT`.

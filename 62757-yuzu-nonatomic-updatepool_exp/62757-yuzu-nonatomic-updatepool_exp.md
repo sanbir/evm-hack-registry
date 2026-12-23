@@ -96,7 +96,7 @@ forge test --offline -vv
 | `test_patched_updatePoolWhilePausedStillWorks` (functionality) | PASS: a donation while open moves the reserve to 200; after `pause()` the update returns 5, a donation reverts with `EnforcedPause()`; after `unpause()` donations work again (reserve 500) and the update reverts |
 | `test_patched_onlyAdminCanPause` (functionality) | PASS: a non-admin `pause()`/`unpause()` reverts with `Unauthorized()`; the admin can pause |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `updatePool()` call in `attack()`, where the call reverts with `ExpectedPause()`.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `updatePool()` call in `attack()` (line 23), where the call reverts with `ExpectedPause()`. The changed lines are 7-11 of the same file, marked +: `whenPaused` on `updatePool()` (line 7) and its check (line 10). The Playground has no separate source view for the `Vulnerable` instance the `Exploit` deploys, so the fix is pointed at the call where its revert surfaces.
 
 ## How to reproduce
 

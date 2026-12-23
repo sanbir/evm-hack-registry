@@ -25,10 +25,12 @@
     "label": "Reverts in onlyOwner (empty revert data): no profit, trading keeps the 127,800 USDT its buy-back would have spent at the pumped price"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 73,
+    "contract": "0x566777ed780dbbe17c130ae97b9fbc0a3ab829df",
+    "file": "trading.sol",
+    "line": 243,
+    "occurrence": 1,
     "title": "Fix: only the owner may settle expired positions",
-    "text": "settleExpiredPositions() now carries trading's onlyOwner modifier (trading.sol:529). The exploit is not the owner, so `require(msg.sender == owner)` reverts with no message before any USDT is approved or swapped. The 127,800 USDT buy of WILL at the price the attacker just set never runs, and the revert unwinds the whole attack, including the self-short and the cheap WILL buy."
+    "text": "This is the require inside onlyOwner, which settleExpiredPositions() now carries (trading.sol:529). The caller is the exploit contract, not the owner, so `require(msg.sender == owner)` reverts with empty data before any USDT is approved or swapped. The 127,800 USDT buy of WILL at the price the attacker just set never runs, and the revert unwinds the whole attack, including the self-short and the cheap WILL buy."
   },
   "story": [
     {
@@ -54,8 +56,16 @@
     {
       "contract": "exploit",
       "line": 73,
-      "title": "Fix: settleExpiredPositions(0) reverts for non-owners",
-      "text": "In the vulnerable run this public call spent 127,800 USDT of trading's money buying WILL with minTokensToReceive = 0, pumping the price the attacker then sold into. Now onlyOwner rejects the caller with empty revert data, and the revert unwinds the whole transaction: the attacker never reaches the back-run sell."
+      "title": "The attacker calls settleExpiredPositions(0)",
+      "text": "In the vulnerable run this public call spent 127,800 USDT of trading's money buying WILL with minTokensToReceive = 0, pumping the price the attacker then sold into. The call is made exactly as before."
+    },
+    {
+      "contract": "0x566777ed780dbbe17c130ae97b9fbc0a3ab829df",
+      "file": "trading.sol",
+      "line": 243,
+      "occurrence": 1,
+      "title": "Fix: onlyOwner rejects the caller",
+      "text": "settleExpiredPositions() now runs onlyOwner first. The exploit is not the owner, so `require(msg.sender == owner)` reverts with empty data; the revert unwinds the whole transaction and the attacker never reaches the back-run sell."
     }
   ]
 }

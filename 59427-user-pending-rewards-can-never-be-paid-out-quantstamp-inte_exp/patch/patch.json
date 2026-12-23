@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/Intent-X/intentx-SmartContracts/commit/31182abb586743450bcfb4359b26b5eee34b7f4d",
-    "note": "Quantstamp recommends setting _owner to the caller's address; IntentX marked the finding Fixed in commit 31182ab (\"Now, _msgSender is used for pendingRewards[]\"). That commit changes three lines of claim(): the initial read pendingRewards[_owner] -> pendingRewards[_msgSender()], the reset pendingRewards[_owner] = 0 -> pendingRewards[_msgSender()] = 0, and the payout rewardToken.transfer(_owner, ...) -> transfer(_msgSender(), ...). The PoC's double has no _msgSender(), so the patch uses msg.sender on the same three lines (the line-90 comment is also corrected); line numbers, storage layout and interface are unchanged. The Exploit and the StakedINTXFixed control contract are untouched."
+    "note": "Quantstamp recommends setting _owner to the caller's address; IntentX marked the finding Fixed in commit 31182ab (\"Now, _msgSender is used for pendingRewards[]\"). That commit changes three lines of claim(): the initial read pendingRewards[_owner] -> pendingRewards[_msgSender()], the reset pendingRewards[_owner] = 0 -> pendingRewards[_msgSender()] = 0, and the payout rewardToken.transfer(_owner, ...) -> transfer(_msgSender(), ...). The PoC's double has no _msgSender(), so the patch uses msg.sender on the same three lines (the line-90 comment is also corrected); line numbers, storage layout and interface are unchanged. The StakedINTXFixed control contract is untouched. In the patched copy, the Exploit's loss measure (line 178) becomes pendingBefore - pendingAfter - received so the LOST-REWARDS marker counts only rewards zeroed without payout; it gives the same 1,000 on the vulnerable code, where received is 0, and the attack calls are unchanged."
   },
   "targets": [
     {
@@ -18,8 +18,8 @@
   "test": "test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte_patch.sol",
   "outcome": {
     "type": "no-profit",
-    "maxProfitWei": "1000000000000000000000",
-    "label": "Completes: the staker receives all 1,000 pending INTX and the staking contract keeps 0. The LOST-REWARDS marker still reads 1,000 because run() mints pendingBefore - pendingAfter, which is the same whether the zeroed balance was paid or lost"
+    "maxProfitWei": "0",
+    "label": "Completes: the staker receives all 1,000 pending INTX, the staking contract keeps 0, and the LOST-REWARDS marker reads 0"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
@@ -56,7 +56,7 @@
       "contract": "exploit",
       "line": 174,
       "title": "Nothing was lost",
-      "text": "received is 1,000, equal to the pending balance before the claim. The LOST-REWARDS marker run() mints next still reads 1,000, because it counts pendingBefore - pendingAfter whether or not the balance was paid."
+      "text": "received is 1,000, equal to the pending balance before the claim, so lost = pendingBefore - pendingAfter - received = 0 and run() mints 0 LOST-REWARDS."
     }
   ]
 }

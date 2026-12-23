@@ -55,7 +55,7 @@ contract MiniToken {
 }
 
 // -----------------------------------------------------------------------------
-// Vulnerable staking manager (minimal double of StakingERC20.sol).
+// Staking manager (minimal double of StakingERC20.sol), patched in unstake().
 // -----------------------------------------------------------------------------
 contract StakingERC20 {
     struct Staker {
@@ -106,8 +106,8 @@ contract StakingERC20 {
         stakers[msg.sender].amountStaked += amount;
     }
 
-    // VULNERABLE unstake: full-balance exit deletes the Staker struct, wiping
-    // owedRewards without ever paying them out.
+    // PATCHED unstake: only a non-exit full unstake pays and deletes the Staker
+    // struct; an exit keeps owedRewards on record for a later claim.
     function unstake(uint256 amount, bool exit) external {
         Staker storage staker = stakers[msg.sender];
         require(staker.amountStaked >= amount, "too much");
@@ -238,7 +238,9 @@ contract Exploit {
         rewardsReceived = rewardsToken.balanceOf(address(this));
         stakedReturned = stakingToken.balanceOf(address(this));
 
-        // Non-fund self-loss harm: mint a MARKER equal to the lost rewards to SINK.
-        marker.mint(SINK, lostRewards);
+        // Non-fund self-loss harm: mint a MARKER to SINK for the rewards actually wiped
+        // (owed before the unstake, minus what is still on record, minus what was paid).
+        (, uint256 stillOwed, ) = staking.stakers(address(this));
+        marker.mint(SINK, lostRewards - stillOwed - rewardsReceived);
     }
 }

@@ -22,10 +22,10 @@
     "label": "Reverts on the first withdraw: the nonce-less signature is no longer accepted, the destination gets 0 TKO and the vault keeps 100"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 171,
-    "title": "Fix: the nonce-less withdraw no longer exists",
-    "text": "The relayer sends the same `withdraw(TO, SIG)` calldata as before. The patched pool only has `withdraw(address,uint256,bytes)`, whose signed hash includes the recipient's next nonce, so no function matches the old selector and there is no fallback. The call reverts with empty data and `run()` reverts with it: no TKO leaves the vault."
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 55,
+    "title": "Fix: the pool rejects the nonce-less withdraw",
+    "text": "This line is the patched pool's dispatcher, which is where the fix takes effect in this run. `withdraw` now takes a `_nonce` that is bound into the signed hash and checked against `withdrawalNonces[recipient]` (lines 100-106), so the pool no longer has `withdraw(address,bytes)`. The relayer's nonce-less `withdraw(TO, SIG)` matches no function and the pool has no fallback, so the call reverts here with empty data. The nonce lines never run because the old signature cannot reach them; no TKO leaves the vault."
   },
   "story": [
     {

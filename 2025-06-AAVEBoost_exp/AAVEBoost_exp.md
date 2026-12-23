@@ -342,7 +342,9 @@ the original code each call deposits `0 + REWARD` (0.3 AAVE) out of the booster'
 mints the exploit 0.3 receipt tokens. With the fix, `amount > 0` fails, so the call falls through
 to `pool.deposit(asset, recipient, 0)`, which the pool rejects with `INVALID_AMOUNT`. The whole
 call reverts, and the exploit discards the failure. After all 163 calls `AaveBoost` still holds
-its 48.9486 AAVE and the exploit has no free receipt tokens. Pulling the deposit before the branch
+its 48.9486 AAVE and the exploit has no free receipt tokens, so it has nothing to redeem. Run the
+way the real attack contract ran (without the PoC's `deal()` seed), the attacker gains 48.9 AAVE
+on the original code and 0 on the patched code. Pulling the deposit before the branch
 also closes the fallback path. That path deposited the caller's `amount` from the booster's
 balance without collecting it, so once the reserve was below `REWARD` anyone could take the rest.
 
@@ -376,6 +378,8 @@ _shared/run_poc.sh 2025-06-AAVEBoost_exp -vv
 |---|---|
 | `test_vulnerable_reserveDrained` (control, original code) | PASS: `AaveBoost` 48.9486 → 0.0486 AAVE; the exploit's receipt tokens 48.9 (dealt) → 97.8 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `AaveBoost` keeps 48.9486 AAVE, the pool receives nothing, receipt tokens stay at the dealt 48.9, the attacker gets back only the dealt 48.9 AAVE |
+| `test_vulnerable_unseededAttackProfits` (control, original code, no `deal()` seed) | PASS: `AaveBoost` 48.9486 → 0.0486 AAVE; the attacker gains 48.9 AAVE by redeeming the free receipts |
+| `test_patched_unseededAttackGetsNothing` (same unseeded attack, patched code) | PASS: `AaveBoost` keeps 48.9486 AAVE; the attacker gains 0 AAVE and the exploit holds no receipt tokens |
 | `test_patched_realDepositBoostedOnce` (booster still works) | PASS: a 10 AAVE deposit is credited 10.3, a second 5 AAVE deposit is credited 5 with no bonus, and 15.3 receipts redeem for 15.3 AAVE |
 | `test_patched_fallbackPullsDepositorFunds` (fallback branch) | PASS: with the reserve below `REWARD`, a 0.04 AAVE deposit is paid by the depositor; the booster's balance stays at 0.0486 |
 
@@ -383,8 +387,10 @@ The original `testPoC()` fails offline with `CreateCollision` whether or not the
 present. Its `new AttackerC()` address already has code in `anvil_state.json`.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `proxyDeposit()`. "Go to the fix" jumps to the new bonus condition,
-where each zero-amount call falls through to a deposit that the pool rejects.
+same attack against the fixed `proxyDeposit()`. The Patched replay starts the exploit empty, as the
+real attack contract was, without the 48.9 AAVE and 48.9 receipt-token seed that the Vulnerable replay
+`deal()`s it, so its attacker result of 0 AAVE is the attack's own gain. "Go to the fix" jumps to the
+new bonus condition, where each zero-amount call falls through to a deposit that the pool rejects.
 
 ---
 

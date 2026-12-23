@@ -6,8 +6,8 @@ import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): claimFees now takes a
 // minAmounts array and reverts when a fee-token balance is below the caller's
 // minimum, before payoutAmount is pulled. Spearbit recommended this array check.
-// The Exploit still sends the original two-argument claimFees calldata through
-// IFeeCollectorV1, because the patched collector no longer exposes that selector.
+// The Exploit runs the same sequence (sweep, 1 wei donation, victim claim); each
+// payer now passes minAmounts = [1,000], the amount of fees it pays for.
 import "../patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol";
 
 // Patch verification for finding 52868 (FeeCollector.claimFees lacks slippage protection).
@@ -16,8 +16,10 @@ import "../patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-
 //
 // Run offline: forge test --offline -vv
 contract Finding52868PatchTest is Test {
-    /// Same attack, patched collector: the first claimFees call hits no function and
-    /// reverts, so the victim never pays 1,000 payout tokens for 1 wei of fees.
+    /// Same attack, patched collector: the first claim still takes the 1,000 fees, but
+    /// the victim's claim against 1 wei of dust fails the minAmounts check and reverts
+    /// with "slippage" before payoutAmount is pulled, so the victim never pays 1,000
+    /// payout tokens for 1 wei of fees.
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         Erc20 feeToken = e.feeToken();
@@ -30,7 +32,7 @@ contract Finding52868PatchTest is Test {
         assertEq(feeToken.balanceOf(address(buggy)), e.PAYOUT(), "setup: collector holds 1000 fees");
         assertEq(payout.balanceOf(address(victim)), e.PAYOUT(), "setup: victim holds 1000 payout");
 
-        vm.expectRevert(bytes(""));
+        vm.expectRevert(bytes("slippage"));
         e.run();
 
         assertEq(feeToken.balanceOf(address(buggy)), e.PAYOUT(), "fees stay on the collector");

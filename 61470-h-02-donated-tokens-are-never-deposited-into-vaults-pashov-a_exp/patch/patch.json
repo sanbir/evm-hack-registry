@@ -27,7 +27,7 @@
     "line": 284,
     "occurrence": 8,
     "title": "Fix: total assets no longer count the donated tokens",
-    "text": "After the 100-token donation, _totalEscrowValue still sums escrow.tvl(), but tvl() now returns L1 equity 100 plus internal assetBalance 0. The donation sitting on the escrow is ignored, so totalAssets stays 100 instead of 200."
+    "text": "The edited line is VaultEscrow.tvl() (line 181), which now reads internal assetBalance instead of balanceOf(escrow); the escrow has no source view in this replay, so the locator stops where the vault calls it. After the 100-token donation, this sum adds tvl() = L1 equity 100 + assetBalance 0, so totalAssets stays 100 instead of 200."
   },
   "story": [
     {

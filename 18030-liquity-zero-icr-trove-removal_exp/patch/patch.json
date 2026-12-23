@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 38,
     "title": "Fix: the zero-ICR reInsert reverts",
-    "text": "The exploit calls reInsert(trove, 0, ...) as before. The patched SortedTroves requires a positive ICR before it puts the node back, so the call reverts with SortedTroves: ICR must be positive. The removal it had just done is rolled back with it: the trove stays in the list and later collateral operations still find it."
+    "text": "This is the exploit's reInsert(trove, 0, ...) call, which now reverts. The fixed code is SortedTroves.reInsert in this same file: line 14, require(_newICR > 0, \"SortedTroves: ICR must be positive\"), marked as added further up. SortedTroves is created by the exploit's constructor and has no source view of its own in the Playground, so execution can only be anchored on this calling line. The revert also rolls back the removal reInsert had just done: the trove stays in the list and later collateral operations still find it."
   },
   "story": [
     {

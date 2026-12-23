@@ -87,17 +87,19 @@ Apply the invariant before mutating state: accrue interest before adding princip
 **Guard the reward claim with nonReentrant.** `claim()` takes a reentrancy lock before it
 calls the receiver and releases it once the reward is booked; nothing else in the reduction
 changes (the lock is a new `bool` appended after the last state variable, the interface is the
-same). This is the fix Notional shipped
+same), except that the comment above the callback no longer carries the `@>` vulnerability
+marker. This is the fix Notional shipped
 ([leveraged-vaults commit 610b190](https://github.com/notional-finance/leveraged-vaults/commit/610b190a6f208403828d91c8ced8d7c4dad75c9f),
 PR #96): `claimAccountRewards` and `claimRewardTokens` became `nonReentrant`.
 
 ```diff
  contract Rewarder { uint256 public reward=100; uint256 public payouts; bool public claimed;
 -    function claim(address receiver) external { require(!claimed,"claimed");
+-        // @> external transfer/callback happens before the account reward state is updated
 +    bool private _entered; // FIX: reentrancy lock, appended after the last state variable
 +    modifier nonReentrant() { require(!_entered, "ReentrancyGuard: reentrant call"); _entered = true; _; _entered = false; }
 +    function claim(address receiver) external nonReentrant { require(!claimed,"claimed"); // FIX: nonReentrant
-         // @> external transfer/callback happens before the account reward state is updated
++        // the callback still runs before the reward state is updated; the nonReentrant lock refuses a nested claim
          IRewardReceiver(receiver).onReward(); claimed=true; payouts+=reward; }
  }
 ```
@@ -134,8 +136,11 @@ forge test --offline -vv
 | `test_patched_honestClaimPaysOnce` (functionality) | PASS: an honest receiver is paid 100 once; a second claim reverts with `claimed`, so the lock was released |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed Rewarder. "Go to the fix" stops in the exploit's callback where the
-re-entrant `claim()` comes back reverted.
+same attack against the fixed Rewarder. "Go to the fix" stops in the Rewarder's nested `claim()`
+(the inner call frame that reverts), where the `nonReentrant` check on line 7 refuses the
+re-entrant call. The exploit creates the Rewarder at run time and the Playground has no source map
+for it, so the Source pane keeps the calling line in `onReward()` highlighted; the fix's lines are
+6-8 of the same file.
 
 ## How to reproduce
 

@@ -432,8 +432,8 @@ _shared/run_poc.sh 2024-03-ARK_exp -vv
 | `test_patched_sellRunsHourlyLpBurn` (scheduled burn still works) | PASS: with the burn settings at their on-chain values (1 hour, 0.3%, enabled), a sell burns 3.409303 ARK (0.3% of the pair) and pays the seller 1.653 WBNB; a second sell in the same hour burns nothing |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed ARK. "Go to the fix" stops on the attacker's first burn call, which
-now reverts.
+same attack against the fixed ARK. "Go to the fix" stops in ARK's function dispatcher (the `contract AbsToken` line), which finds no
+public `autoBurnLiquidityPairTokens()` for the attacker's first burn call and reverts.
 
 ---
 

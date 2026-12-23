@@ -22,10 +22,10 @@
     "label": "Reverts on the protocol's buy: the protocol keeps its 100 WETH, receives no dust BEAM, and the frontrun is rolled back"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 157,
-    "title": "Fix: buy no longer derives its floor from the skewed pool",
-    "text": "The exploit sends the same buy(100 WETH) call as before, right after skewing the pool. The patched BuyBurner only has buy(amountIn, minBeamOut): the minimum BEAM is fixed by the buyer before sending, not computed from the reserves the attacker just moved. No function matches the old selector, so the call reverts with empty data and run() reverts with it."
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 94,
+    "title": "Fix: BuyBurner no longer has a buy that takes its floor from the pool",
+    "text": "The fix replaces buy(amountIn) with buy(amountIn, minBeamOut) (lines 122-123): the minimum BEAM is set by the buyer before the transaction instead of 99% of getAmountsOut on the reserves the attacker just moved. The exploit still sends the old one-argument buy(100 WETH), so no function in BuyBurner matches the selector; the dispatcher (attributed to this contract line) reverts with empty data, run() reverts with it, the frontrun swap is rolled back and the protocol keeps its 100 WETH. The fixed buy itself never runs in this replay; the Foundry test runs it with a floor quoted before the frontrun and it reverts on slippage."
   },
   "story": [
     {
@@ -43,8 +43,14 @@
     {
       "contract": "exploit",
       "line": 157,
-      "title": "Fix: the protocol's buy no longer takes its floor from this pool",
-      "text": "In the vulnerable run this call computed minOut as 99% of getAmountsOut on the skewed pool, so 0.819 BEAM passed. The patched buy needs minBeamOut from the buyer, quoted before the frontrun (about 90 BEAM for 100 WETH). The one-argument call has no matching function and reverts; the frontrun swap is rolled back and the protocol keeps its 100 WETH."
+      "title": "The exploit calls the protocol's buy as before",
+      "text": "Right after the skew, the exploit sends the same buy(100 WETH) calldata as in the vulnerable run (the IBuyBurnerV1 cast only keeps the old selector reachable). In the vulnerable run this call computed its floor as 99% of the skewed quote, so 0.819 BEAM passed."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 94,
+      "title": "Fix: the old one-argument buy no longer exists",
+      "text": "The patched BuyBurner only has buy(amountIn, minBeamOut), whose floor is quoted before the frontrun (about 90 BEAM for 100 WETH). No function matches the old selector, so the call reverts with empty data; the frontrun swap is rolled back and the protocol keeps its 100 WETH."
     }
   ]
 }

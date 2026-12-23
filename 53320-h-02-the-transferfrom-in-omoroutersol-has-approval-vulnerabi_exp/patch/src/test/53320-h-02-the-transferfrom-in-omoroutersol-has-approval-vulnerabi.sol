@@ -56,10 +56,10 @@ contract OmoRouter {
         vaultFactory = IVaultFactory(factory);
     }
 
-    function transferFrom(uint256 vaultId, address to, uint256 amount) external returns (bool) {
+    function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool) {
         address vault = vaultFactory.getVault(vaultId);
-        // FIX: only the caller's own shares can be spent
-        return IOmoVault(vault).transferFrom(msg.sender, to, amount);
+        require(from == msg.sender, "OmoRouter: from must be the caller");
+        return IOmoVault(vault).transferFrom(from, to, amount);
     }
 }
 
@@ -103,18 +103,11 @@ contract Exploit {
     function run() external {
         vault.mint(address(victim), STOLEN);
         victim.approve(vault, address(router), STOLEN);
-        IOmoRouterV1(address(router)).transferFrom(1, address(victim), msg.sender, STOLEN);
+        router.transferFrom(1, address(victim), msg.sender, STOLEN);
         taken = vault.balanceOf(msg.sender);
         uint256 left = vault.balanceOf(address(victim));
         require(taken == STOLEN, "attacker did not receive the shares");
         require(left == 0, "victim still holds shares");
         require(vault.allowance(address(victim), address(router)) == 0, "allowance not spent");
     }
-}
-
-// The pre-fix public entry point. The attacker keeps sending the same calldata (same
-// selector and arguments) as in the vulnerable run; the patched OmoRouter no longer
-// exposes transferFrom(uint256,address,address,uint256).
-interface IOmoRouterV1 {
-    function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool);
 }

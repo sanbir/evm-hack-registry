@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Credit the amount the deposit pool reports instead of a same-call balance diff",
-  "summary": "`receiveFromDepositPool` now takes an `amount` argument and adds it to `claimableAssets[asset]`. The deposit pool transfers the assets before the call, so the old `balanceAfter - balanceBefore` read inside the call was always 0; the explicit amount credits what was actually sent. Storage layout is unchanged.",
+  "summary": "`receiveFromDepositPool` now takes an `amount` argument and adds it to `claimableAssets[asset]`, and the deposit pool passes the amount it transferred. The pool transfers the assets before the call, so the old `balanceAfter - balanceBefore` read inside the call was always 0; the explicit amount credits what was actually sent. Storage layout is unchanged.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
-    "note": "Pashov Audit Group (C-01) recommends that receiveFromDepositPool take an explicit amount from the deposit pool and add it to claimableAssets. The report marks the finding Resolved and names a fixes-review commit (0722d6f) in ElytraProtocol/contracts, but that repository is not public, so the shipped code could not be checked. The vault's sibling receiveFromStrategy(asset, amount) in the same report already credits an explicit amount the same way. The patch follows the recommendation and keeps the AssetsReceivedFromDepositPool event (the recommendation's sample drops it). The signature change means the one-argument function no longer exists: the PoC's deposit pool still sends the old calldata, through IElytraUnstakingVaultV1Old appended to the file (a type-only change; the selector and argument are the same), and the call reverts with empty data."
+    "note": "Pashov Audit Group (C-01) recommends that receiveFromDepositPool take an explicit amount from the deposit pool and add it to claimableAssets. The report marks the finding Resolved and names a fixes-review commit (0722d6f) in ElytraProtocol/contracts, but that repository is not public, so the shipped code could not be checked. The vault's sibling receiveFromStrategy(asset, amount) in the same report already credits an explicit amount the same way. The patch follows the recommendation and keeps the AssetsReceivedFromDepositPool event (the recommendation's sample drops it). The fix has two sides: the vault takes the amount, and the deposit pool passes it. In this PoC the Exploit contract plays the deposit pool, so its call becomes receiveFromDepositPool(asset, AMOUNT), as the deposit pool's transferAssetToUnstakingVault would call it after the fix."
   },
   "targets": [
     {
@@ -18,21 +18,21 @@
   "test": "test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "",
-    "label": "Reverts on the old one-argument receiveFromDepositPool call: the 10 WHYPE transfer is rolled back, nothing is stranded and the sink gets 0 LOCKED-WHYPE"
+    "revertReason": "claimable must stay 0 under the bug",
+    "label": "Reverts with \"claimable must stay 0 under the bug\": the vault credits the full 10 WHYPE, so nothing is stranded and the sink gets 0 LOCKED-WHYPE"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 181,
-    "title": "Fix: the zero-credit call no longer exists",
-    "text": "The deposit pool sends the same `receiveFromDepositPool(asset)` call as in the vulnerable run. The patched vault only has `receiveFromDepositPool(asset, amount)`, which credits the amount the pool reports. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it: the 10 WHYPE is never left in the vault with `claimableAssets` at 0."
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 88,
+    "title": "Fix: credit the amount the pool transferred",
+    "text": "The vault now sets `received = amount`, the 10 WHYPE the deposit pool just transferred and reports in the call, instead of `balanceAfter - balanceBefore` read inside the same call (always 0). `claimableAssets[WHYPE]` goes from 0 to 10e18, so the withdrawers' assets are claimable and nothing is stranded."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 176,
       "title": "Same run: run() is called",
-      "text": "The deposit pool (the Exploit contract) starts the withdrawal flow exactly as in the vulnerable run."
+      "text": "The deposit pool (the Exploit contract) starts the withdrawal flow as in the vulnerable run."
     },
     {
       "contract": "exploit",
@@ -43,14 +43,27 @@
     {
       "contract": "exploit",
       "line": 181,
-      "title": "The pool asks the vault to track it",
-      "text": "It calls `receiveFromDepositPool(asset)` with the same selector and argument as before. In the vulnerable run this call credited 0."
+      "title": "The pool reports the amount",
+      "text": "It calls `receiveFromDepositPool(asset, 10e18)`: the patched pool passes the amount it just transferred."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 68,
-      "title": "Fix: the vault has no such function",
-      "text": "The patched vault only has `receiveFromDepositPool(asset, amount)`, which credits the `amount` the pool transferred. Its dispatcher finds no function for the old one-argument selector and there is no fallback, so the call reverts with empty data. The whole run is rolled back: the vault holds 0 WHYPE, `claimableAssets` is 0 and the sink holds 0 LOCKED-WHYPE."
+      "line": 88,
+      "title": "Fix: the vault credits 10 WHYPE",
+      "text": "`received = amount` is 10e18, not the same-call balance diff of 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "claimableAssets is 10e18",
+      "text": "`claimableAssets[WHYPE]` grows by 10e18, so the withdrawers can claim what was sent.",
+      "occurrence": 5
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The bug check fails",
+      "text": "The PoC's `require(buggyClaimable == 0, ...)` fails because 10e18 was credited, and `run()` reverts: nothing is stranded and the sink gets 0 LOCKED-WHYPE."
     }
   ]
 }

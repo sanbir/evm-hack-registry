@@ -28,30 +28,42 @@ contract Finding56954PatchTest is Test {
     int24 internal constant HI = 60;
     int24 internal constant SPACING = 60;
 
-    /// Same attack, patched Burve. run() completes, but the JIT shares were priced
-    /// against the idle 100 token1, so the attacker ends with less than it put in and
-    /// the honest LP gets at least her no-attacker payout.
+    /// Same attack, patched Burve. The JIT shares are priced against the idle 100 token1,
+    /// so the burn returns less token1 than the 40,000 nominal liquidity the attacker paid
+    /// for is worth: run() reverts at its own "no fee capture" check and the sink gets 0.
+    /// The same mint / price move / burn, done step by step, leaves the attacker poorer and
+    /// the honest LP with at least her no-attacker payout.
     function test_patched_exploitBlocked() public {
         uint256 aliceControl = _aliceOutWithoutAttacker();
 
         Exploit e = new Exploit();
         MockERC20 t0 = e.t0();
         MockERC20 t1 = e.t1();
-        uint256 before = t0.balanceOf(address(e)) + t1.balanceOf(address(e)) + t1.balanceOf(SINK);
+        Burve burve = e.burve();
 
+        vm.expectRevert(bytes("no fee capture"));
         e.run();
+        assertEq(t1.balanceOf(SINK), 0, "sink received token1");
+        assertEq(e.skimmed(), 0, "skim recorded");
 
-        uint256 sinkT1 = t1.balanceOf(SINK);
-        uint256 afterRun = t0.balanceOf(address(e)) + t1.balanceOf(address(e)) + sinkT1;
-        emit log_named_uint("patched run() sink token1 (own funds)", sinkT1);
-        emit log_named_uint("patched attacker+sink t0+t1 before   ", before);
-        emit log_named_uint("patched attacker+sink t0+t1 after    ", afterRun);
-        emit log_named_uint("patched attacker net loss (t0+t1)    ", before - afterRun);
-        assertLe(afterRun, before, "attacker gained tokens");
+        // The same three calls outside run(), to measure the outcome.
+        uint256 before = t0.balanceOf(address(e)) + t1.balanceOf(address(e));
+        uint256 t1Before = t1.balanceOf(address(e));
+        vm.startPrank(address(e));
+        uint256 shares = burve.mint(address(e), 40_000e18, LO_LIMIT, HI_LIMIT);
+        e.pool().setPrice(TickMath.getSqrtRatioAtTick(180));
+        burve.burn(shares, LO_LIMIT, HI_LIMIT);
+        vm.stopPrank();
+        uint256 w1 = t1.balanceOf(address(e)) - t1Before;
+        uint256 afterBurn = t0.balanceOf(address(e)) + t1.balanceOf(address(e));
+        emit log_named_uint("patched JIT shares for 40,000 liquidity", shares);
+        emit log_named_uint("patched attacker token1 withdrawn      ", w1);
+        emit log_named_uint("patched attacker net loss (t0+t1)      ", before - afterBurn);
+        assertLe(afterBurn, before, "attacker gained tokens");
 
         uint256 aliceOut = _aliceBurn(e);
-        emit log_named_uint("patched alice token1 out             ", aliceOut);
-        emit log_named_uint("no-attacker alice token1 out         ", aliceControl);
+        emit log_named_uint("patched alice token1 out               ", aliceOut);
+        emit log_named_uint("no-attacker alice token1 out           ", aliceControl);
         assertGe(aliceOut, aliceControl, "honest LP diluted by the JIT shares");
     }
 

@@ -3,10 +3,10 @@ pragma solidity ^0.8.24;
 
 /*  Perennial MarketFactory — protocol fee from Market.claimFee is locked
     (Sherlock 2023-07, finding 24301 / H-3). SYNTHETIC, cheatcode-free.
-    fund and _claimFee are the audited functions (@> VULN).
-    Root cause: fund calls claimFee, and _claimFee pushes the protocol fee to the
-    factory because msg.sender is the factory. The factory never approves a spender
-    and has no withdraw, so the tokens sit there. The treasury balance stays 0. */
+    PATCHED copy: claimFee pays the protocol fee to factory().owner() instead of
+    the factory, and MarketFactory.fund is removed (Perennial PR 79). The factory
+    never receives a fee it cannot forward; the owner claims it from the market
+    directly. */
 
 type UFixed6 is uint256;
 type UFixed18 is uint256;

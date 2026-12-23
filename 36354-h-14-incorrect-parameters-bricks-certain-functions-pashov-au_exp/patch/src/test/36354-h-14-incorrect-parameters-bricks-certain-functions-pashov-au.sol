@@ -5,8 +5,8 @@ pragma solidity ^0.8.27;
 // Synthetic, self-contained reproduction of Lucidly finding 36354 (H-14):
 // "Incorrect parameters bricks certain functions".
 //
-// Real audited source (the vulnerable parameter list + the reverting loop are
-// reproduced VERBATIM, the primary vulnerable line is marked @> VULN):
+// Real audited source (this PATCHED copy replaces the fixed-size parameters
+// and the reverting loops with the H-14 fix, see patch/fix.diff):
 //   repo    github.com/lucidlyfi/lucidly-core-v1  (now private)
 //   commit  f00c45bbadc836b9eaa94717a0b3aa017e792588
 //   file    src/Pool.sol
@@ -52,12 +52,12 @@ contract MarkerToken {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VULNERABLE contract — the Lucidly `Pool` admin setters. The parameter lists,
-// `MAX_NUM_TOKENS`, the `Pool__IndexOutOfBounds` error and the reverting loop
-// are reproduced VERBATIM from the audited source.
+// PATCHED contract — the Lucidly `Pool` admin setters with the H-14 fix: the
+// array parameters are dynamic `uint256[] calldata` and each loop runs over the
+// array passed, so a pool with fewer than 32 tokens can call them.
 // ─────────────────────────────────────────────────────────────────────────────
 contract Pool {
-    // VERBATIM: MAX_NUM_TOKENS = 32 (drives both the fixed-size params and the loop bound)
+    // MAX_NUM_TOKENS = 32 (no longer sizes the parameters or bounds the loops)
     uint256 internal constant MAX_NUM_TOKENS = 32;
 
     // VERBATIM: the error the per-iteration bounds check reverts with
@@ -82,10 +82,10 @@ contract Pool {
         _numTokens = numTokens_;
     }
 
-    /// @notice VERBATIM parameter list from the audited `setWeightBands`. The
-    ///         fixed-size `uint256[MAX_NUM_TOKENS] calldata` arrays force the
-    ///         caller to supply exactly 32 elements, yet the loop reverts once
-    ///         `t == _numTokens` — so a normal (< 32 token) pool can never call it.
+    /// @notice `setWeightBands` with dynamic `uint256[] calldata` arrays (H-14
+    ///         fix): the caller passes one entry per token it configures and the
+    ///         loop stops at `tokens_.length`; more entries than `_numTokens`
+    ///         still revert with `Pool__IndexOutOfBounds`.
     function setWeightBands(
         uint256[] calldata tokens_, // FIX: dynamic arrays: the caller passes one entry per token it configures, not a forced 32
         uint256[] calldata lower_,
@@ -97,9 +97,9 @@ contract Pool {
         }
     }
 
-    /// @notice VERBATIM parameter list from the audited `setRamp` — same
-    ///         fixed-size `uint256[MAX_NUM_TOKENS] calldata weights_` defect and
-    ///         the same reverting loop, so it is bricked identically.
+    /// @notice `setRamp` with the same fix: `weights_` is a dynamic array and the
+    ///         loop stops at `weights_.length`, so a pool with fewer than 32
+    ///         tokens can set its ramp.
     function setRamp(
         uint256 amplification_,
         uint256[] calldata weights_, // FIX: dynamic array: one weight per pool token, not a forced 32
@@ -145,7 +145,7 @@ contract Exploit {
     uint256 public brickedFunctions; // magnitude minted to SINK
 
     constructor() {
-        pool = new Pool(NUM_TOKENS); // child nonce 1 (VULN)
+        pool = new Pool(NUM_TOKENS); // child nonce 1 (patched Pool)
         marker = new MarkerToken(); // child nonce 2 (profit/marker)
     }
 

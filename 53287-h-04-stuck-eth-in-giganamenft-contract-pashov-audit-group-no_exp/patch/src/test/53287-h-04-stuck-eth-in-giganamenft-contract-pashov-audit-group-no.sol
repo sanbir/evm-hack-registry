@@ -91,6 +91,7 @@ contract Exploit {
         buggy.mintUsername{value: FEE}();
         mintedId = buggy.nextId();
         require(mintedId == 1, "minted");
+        buggy.withdraw(FEE, payable(address(manager))); // FIX: the manager now collects the fee before the check
         stuck = address(buggy).balance;
         require(stuck == FEE, "stuck");
         fixedNft.mintUsername{value: FEE}();

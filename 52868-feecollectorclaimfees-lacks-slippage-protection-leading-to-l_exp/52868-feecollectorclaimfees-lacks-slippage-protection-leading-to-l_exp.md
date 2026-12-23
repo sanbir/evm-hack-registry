@@ -91,7 +91,7 @@ Check the minimum before `transferFrom` of the payout token, so a failing check 
 
 ## Fix
 
-**Require per-token minAmounts on claimFees before taking payout.** `claimFees` now takes a `minAmounts` array, checks that each fee-token balance is at least the caller's minimum, and only then pulls `payoutAmount`. Storage layout is unchanged. The two-argument selector is replaced by the three-argument one Spearbit recommended.
+**Require per-token minAmounts on claimFees before taking payout.** `claimFees` now takes a `minAmounts` array, checks that each fee-token balance is at least the caller's minimum, and only then pulls `payoutAmount`. Storage layout is unchanged. The two-argument function is replaced by the three-argument one Spearbit recommended, so callers (`Payer.claim` here) pass their minimums.
 
 ```diff
 -    function claimFees(address recipient, address[] calldata feeTokens) external {
@@ -110,9 +110,9 @@ Check the minimum before `transferFrom` of the payout token, so a failing check 
      }
 ```
 
-**Why it stops the exploit.** The same run still calls the two-argument `claimFees(recipient, feeTokens)` with no minimum. That selector is gone, so the first claim reverts with empty data. The collector keeps its 1,000 fee tokens, the victim keeps 1,000 payout, and the harm token is not minted. An honest caller who passes `minAmounts` equal to the fee balance still pays 1,000 and receives 1,000. A later claim whose minimum is 1,000 against a 1 wei balance reverts with `slippage` and does not take payout.
+**Why it stops the exploit.** The run keeps the same sequence; each payer now passes `minAmounts = [1,000]`, the fees it pays 1,000 payout tokens for. The first claim sees a 1,000 balance, passes the check and takes the 1,000 fees. After the 1 wei donation, the victim's claim sees a 1 wei balance against its 1,000 minimum and reverts with `slippage` before `payout.transferFrom` runs. The whole run reverts: the victim keeps 1000000000000000000000 payout, the collector keeps 1000000000000000000000 fee tokens, and the harm token is not minted. An honest caller whose minimum matches the fee balance still pays 1,000 and receives 1,000.
 
-**Provenance.** Spearbit's Berachain POL review (finding 5.1.2, [report](https://github.com/berachain/security-audits/blob/main/20241122-PoL-Spearbit.pdf)) recommended this `minAmounts` array. Berachain acknowledged the finding and documented that callers must check received amounts themselves; `IFeeCollector.claimFees` still states that the function does not implement slippage protection, and the live two-argument `claimFees` is unchanged. The patch follows the audit recommendation. The minima are checked before `transferFrom`, as the Remediation section asks. The patched Exploit reaches the old selector through `IFeeCollectorV1` so it still sends the same calldata.
+**Provenance.** Spearbit's Berachain POL review (finding 5.1.2, [report](https://github.com/berachain/security-audits/blob/main/20241122-PoL-Spearbit.pdf)) recommended this `minAmounts` array. Berachain acknowledged the finding and documented that callers must check received amounts themselves; `IFeeCollector.claimFees` still states that the function does not implement slippage protection, and the live two-argument `claimFees` is unchanged. The patch follows the audit recommendation. The minima are checked before `transferFrom`, as the Remediation section asks. Because the fix adds a parameter, the patched `Payer.claim` forwards `minAmounts` and `Exploit.run` builds the `[1,000]` array; the unreached control helper `claimWithMin` passes zero minima and keeps its own post-check.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol](patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol); [test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l_patch.sol](test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l_patch.sol) runs the same `Exploit` against it.
 
@@ -123,10 +123,10 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_claim_pays_full_payout_for_one_wei_of_fees` (control, original code) | PASS: victim receives 1 wei of fees and 0 payout left; control payer keeps 1000000000000000000000 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; collector still holds 1000000000000000000000 fee tokens; victim still holds 1000000000000000000000 payout; harm marked 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage`; collector still holds 1000000000000000000000 fee tokens; victim still holds 1000000000000000000000 payout; harm marked 0 |
 | `test_patched_claimFeesHonorsMinAmounts` (honest claim) | PASS: matching `minAmounts` pays 1,000 and receives 1,000 fees; a later claim with min 1,000 against 1 wei reverts `slippage` and leaves the caller's payout untouched |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed collector. "Go to the fix" stops on the first `claimFees` call, which now reverts because the two-argument selector is gone.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed collector. "Go to the fix" stops on the `minAmounts` check in `FeeCollector.claimFees`, where the victim's 1,000 minimum rejects the 1 wei balance.
 
 ## How to reproduce
 

@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/cap-labs-dev/cap-contracts/pull/105",
-    "note": "Trail of Bits (TOB-CAP-17) recommended using the proper scaling factors instead of the decimal counts. CAP shipped that in PR #105 (commit c5e4518): StakedCapAdapter.price sets capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals() and uses that value for convertToAssets and the divisor. This reduced model has no ERC-4626 vault; it takes the two decimal counts as arguments and already documents the intended formula in correctedPrice. The patch applies 10 ** to both counts in price(), matching that formula. Layout and interface are unchanged. StakedCapAdapter is CREATE'd by Exploit and has no Playground source view, so locators sit on the synthetic file shown as exploitSource."
+    "note": "Trail of Bits (TOB-CAP-17) recommended using the proper scaling factors instead of the decimal counts. CAP shipped that in PR #105 (commit c5e4518): StakedCapAdapter.price sets capTokenDecimals = 10 ** IERC20Metadata(capToken).decimals() and uses that value for convertToAssets and the divisor. This reduced model has no ERC-4626 vault; it takes the two decimal counts as arguments and already documents the intended formula in correctedPrice. The patch applies 10 ** to both counts in price(), matching that formula. Layout and interface are unchanged. StakedCapAdapter is CREATE'd by Exploit and has no Playground source view, so locators sit on the Exploit lines of the synthetic file shown as exploitSource; fix.text names the changed line 11 in the same file."
   },
   "targets": [
     {
@@ -26,7 +26,7 @@
     "file": "test/61540-stakedcap-decimals-price.sol",
     "line": 34,
     "title": "Fix: price() now returns the scaled 2e6",
-    "text": "run() still calls adapter.price(2e18, 6, 18). The patched adapter multiplies by 10 ** 6 and divides by 10 ** 18, so the stored value is 2e6, not 666666666666666666. StakedCapAdapter is CREATE'd by Exploit and has no separate source view; this is the call that now returns the scaled price."
+    "text": "The changed line is line 11 of this file, in StakedCapAdapter.price: it now returns rawPrice * (10 ** capTokenDecimals) / (10 ** stakedTokenDecimals). Exploit's constructor CREATEs the adapter, and the Playground has no separate source view for that address, so the marker stops on the call that runs line 11. run() still calls adapter.price(2e18, 6, 18); the call now returns 2e6, not 666666666666666666."
   },
   "story": [
     {
@@ -41,7 +41,7 @@
       "file": "test/61540-stakedcap-decimals-price.sol",
       "line": 34,
       "title": "Fix: price is scaled by 10 ** decimals",
-      "text": "adapter.price(2e18, 6, 18) now multiplies by 10 ** 6 and divides by 10 ** 18. The returned value is 2e6."
+      "text": "adapter.price(2e18, 6, 18) runs the fixed line 11 of the same file: it multiplies by 10 ** 6 and divides by 10 ** 18. The adapter has no separate source view, so this beat stays on the call. The returned value is 2e6."
     },
     {
       "contract": "exploit",

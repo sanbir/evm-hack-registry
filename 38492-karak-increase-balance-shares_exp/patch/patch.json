@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 2,
     "title": "Fix: the full 100 shares are minted",
-    "text": "`bug.increaseBalance(100)` now runs `shares += amount`, so the node owner gets 100 shares for 100 assets, the rate before the deposit. On the original code it got `100 / 2 = 50`: in the real vault the deposit was already counted in totalAssets when the shares were priced."
+    "text": "The changed line is line 7 above, `Vulnerable.increaseBalance`: `shares += amount / 2` became `shares += amount`. The Playground has no source view for the `Vulnerable` instance that the exploit creates in its constructor (it shows this file only as the exploit's source), so the fix marker stops on the call that runs it. `bug.increaseBalance(100)` now mints 100 shares for 100 assets, the rate before the deposit; the original code minted `100 / 2 = 50`, because in the real vault the deposit was already counted in totalAssets when the shares were priced."
   },
   "story": [
     {
@@ -40,7 +40,7 @@
       "line": 19,
       "occurrence": 2,
       "title": "Fix: the increase is priced before it counts",
-      "text": "`bug.increaseBalance(100)` mints `amount` shares, 100. In the real `_increaseBalance` this is converting the assets to shares and minting them before `totalAssets += assets`."
+      "text": "`bug.increaseBalance(100)` runs the patched line 7, `shares += amount`, and mints 100 shares. In the real `_increaseBalance` this is converting the assets to shares and minting them before `totalAssets += assets`."
     },
     {
       "contract": "exploit",

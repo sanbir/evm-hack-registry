@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/299",
-    "note": "The main issue (#831) has no mitigation; its duplicate #299 recommends replacing `borrows[i].srcEid == currentEid` with `borrows[i].destEid == currentEid`. Sherlock records that the team fixed the issue in tenfinance/Lend-V2 commit 8df0853, but that repository is not public, so the shipped diff could not be checked. Only the borrows branch changes; the collaterals branch (a separate finding) is left as it was."
+    "note": "The main issue (#831) has no mitigation; its duplicate #299 recommends replacing `borrows[i].srcEid == currentEid` with `borrows[i].destEid == currentEid`. Sherlock records that the team fixed the issue in tenfinance/Lend-V2 commit 8df0853, but that repository is not public, so the shipped diff could not be checked. Only the borrows branch changes; the collaterals branch (a separate finding) is left as it was. Separately, the patched copy of the PoC's Exploit seizes to the Liquidator instead of the kept-funds sink (line 238), so the sink measures only what the borrower kept; the attack steps are unchanged."
   },
   "targets": [
     {
@@ -18,8 +18,8 @@
   "test": "test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock_patch.sol",
   "outcome": {
     "type": "no-profit",
-    "maxProfitWei": "1000000000000000000000",
-    "label": "The liquidation fires: 1,000 DEBT is seized from the borrower, who keeps 0. The profit counter still reads 1,000 because the PoC seizes to the same sink address it uses for kept funds"
+    "maxProfitWei": "0",
+    "label": "The liquidation fires: the Liquidator seizes the 1,000 DEBT and the borrower keeps 0, so nothing reaches the kept-funds sink"
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
@@ -38,7 +38,7 @@
       "contract": "exploit",
       "line": 238,
       "title": "The liquidator checks the account",
-      "text": "The underwater borrower holds the 1,000-token principal. tryLiquidate() asks LendStorage for the borrower's cross-chain debt."
+      "text": "The underwater borrower holds the 1,000-token principal. tryLiquidate() asks LendStorage for the borrower's cross-chain debt; anything seized goes to the Liquidator."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
@@ -56,13 +56,13 @@
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 104,
       "title": "The debt is counted",
-      "text": "borrowedAmount grows by principle × borrowIndex / borrowIndex = 1,000 tokens. The liquidator sees a non-zero debt and seizes 1,000 from the borrower."
+      "text": "borrowedAmount grows by principle × borrowIndex / borrowIndex = 1,000 tokens. The liquidator sees a non-zero debt and seizes the 1,000 tokens from the borrower."
     },
     {
       "contract": "exploit",
       "line": 241,
       "title": "Nothing left to keep",
-      "text": "The attacker's balance is now 0, so this transfer moves nothing. The 1,000 tokens at the sink arrived through the liquidation seizure (the PoC uses the sink as the seize address), not as kept funds."
+      "text": "The borrower's balance is now 0, so this transfer moves 0 tokens to the kept-funds sink. The attack ends with no profit."
     }
   ]
 }

@@ -576,8 +576,8 @@ transfers and `pair.mint` because the fork state has no PancakeFactory `getPair`
 Router to use.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `WHALE`. "Go to the fix" stops on the `pair.skim` call that no longer
-stages the pair; "View the fix" shows the new guard in `_stagePending()`.
+same attack against the fixed `WHALE`. "Go to the fix" stops on the new guard in `_stagePending()`,
+inside the WHALE transfer that `pair.skim` triggers, where it returns before staging the pair.
 
 ---
 

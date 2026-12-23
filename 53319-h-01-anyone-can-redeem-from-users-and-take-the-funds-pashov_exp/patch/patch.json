@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Redeem only the caller's own vault shares",
-  "summary": "`OmoRouter.redeem` drops the caller-supplied `owner` and pulls shares from `msg.sender`, as Pashov H-01 recommends. A stranger who sends the original four-argument call hits no function, so the victim keeps 1000 shares and the vault keeps 1000 assets.",
+  "title": "Let only the share owner redeem their shares",
+  "summary": "`OmoRouter.redeem` now starts with `require(owner == msg.sender)`, the Pashov H-01 rule that the owner can only be the caller. A stranger who passes a victim as `owner` reverts with `not owner`, so the victim keeps 1000 shares and the vault keeps 1000 assets.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
-    "note": "Pashov H-01 recommends that owner be only msg.sender and drops the owner argument. The report's sample diff swaps the minus and plus transferFrom lines; the live code uses owner, so the patch uses msg.sender. The PDF marks H-01 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. The patch applies the recommendation to this PoC's OmoRouter. OmoRouterFixed is left as the original control. Because the patched redeem has a different selector, the patched Exploit reaches the old four-argument selector through IOmoRouterV1, so it still sends the same calldata."
+    "note": "Pashov H-01 recommends that owner be only msg.sender; its sample diff drops the owner argument, and the write-up's Remediation names either that or require(msg.sender == owner) before transferFrom. The patch takes the require form: one line inside the existing redeem, so the four-argument interface and the Exploit stay unchanged and the stranger's call stops at the check in OmoRouter. The PDF marks H-01 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. OmoRouterFixed is left as the original control."
   },
   "targets": [
     {
@@ -18,16 +18,15 @@
   "test": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "",
-    "label": "Reverts on the four-argument redeem: the victim keeps 1000 shares and the vault keeps 1000 assets"
+    "revertReason": "not owner",
+    "label": "Reverts with \"not owner\": the victim keeps 1000 shares and the vault keeps 1000 assets"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
-    "line": 170,
-    "occurrence": 4,
-    "title": "Fix: the four-argument redeem no longer exists",
-    "text": "The exploit still calls redeem(1, 1000e18, attacker, victim). The patched OmoRouter only has redeem(vaultId, shares, receiver), so that selector matches no function and the call reverts with empty data. The victim's 1000 shares stay put and the vault keeps its 1000 assets."
+    "line": 104,
+    "title": "Fix: redeem requires the caller to be the owner",
+    "text": "redeem(1, 1000e18, attacker, victim) now checks owner == msg.sender before transferFrom. The caller is the Exploit and owner is the victim, so the call reverts with \"not owner\". The victim's allowance is never spent, the victim keeps 1000 shares and the vault keeps 1000 assets."
   },
   "story": [
     {
@@ -63,15 +62,14 @@
       "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
       "line": 170,
       "title": "The attacker still sends the four-argument redeem",
-      "text": "redeem(1, 1000e18, attacker, victim). The caller is not the owner. receiver is the attacker. This is the same calldata as in the vulnerable run."
+      "text": "redeem(1, 1000e18, attacker, victim). The caller is not the owner. receiver is the attacker. Same call as in the vulnerable run."
     },
     {
-      "contract": "exploit",
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
-      "line": 170,
-      "occurrence": 4,
-      "title": "Fix: the call reverts",
-      "text": "The patched router has no four-argument redeem and no fallback, so the call reverts with empty data. The victim still holds 1000 shares and the vault still holds 1000 assets."
+      "line": 104,
+      "title": "Fix: the owner check reverts",
+      "text": "require(owner == msg.sender) fails: owner is the victim, msg.sender is the Exploit. The call reverts with \"not owner\" before transferFrom, so no shares move and the attacker still holds 0 assets."
     }
   ]
 }

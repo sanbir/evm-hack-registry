@@ -439,6 +439,16 @@ model.
      }
 ```
 
+The only other change is the comment on `liquidateBorrow()`'s price read, which no longer says the
+price is inflated:
+
+```diff
+         debtOf[borrower] -= repayAmount;
+ 
+-        uint256 priceWusdm = _priceWusdm1e18(); // <-- inflated by the attacker's donation, above
++        uint256 priceWusdm = _priceWusdm1e18(); // capped above: a donation no longer lifts it
+```
+
 **Why it stops the exploit.** The attack only pays because the donation raises the price of the
 attacker's own wUSDM debt, which makes the position liquidatable and inflates the seized
 collateral. With the cap, redeeming 400,000 wUSDM and donating the USDM still lifts the vault's
@@ -490,7 +500,8 @@ The PoC's original fork test, `test/Venus_ZKSync_exp.sol`, still fails in `setUp
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the capped price. "Go to the fix" lands on the self-liquidation call that now
-reverts; "View the fix" shows the capped `_priceWusdm1e18()`.
+reverts: the fix is inside the debt market, but its shim at vUSDM has no source view in the
+Playground, so the highlight is the call into it. "View the fix" shows the capped `_priceWusdm1e18()`.
 
 ---
 

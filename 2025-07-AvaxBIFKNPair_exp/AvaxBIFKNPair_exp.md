@@ -385,8 +385,9 @@ _shared/run_poc.sh 2025-07-AvaxBIFKNPair_exp --match-path test/AvaxBIFKNPair_pat
 | `test_patched_liquidityAndSwapsStillWork` (AMM still works) | PASS: 1 AVAX buys 26.0278 tokens; a 0.5 AVAX deposit mints exactly `deposit * supply / reserve` LP; removing it returns 0.4999… AVAX; selling the tokens back returns 0.9994 AVAX |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed pair. "Go to the fix" stops on the exploit's `flashSwap` call,
-which now reverts.
+same attack against the fixed pair. The fix removes code, so no fixed line runs: "Go to the fix" opens
+the pair's `BIFKN314Mintable` contract line, where the compiler places the function dispatcher.
+The exploit's `flashSwap` call enters there, finds no matching function, and reverts.
 
 ## How to reproduce
 

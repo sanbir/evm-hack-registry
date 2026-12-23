@@ -27,8 +27,8 @@
   "fix": {
     "contract": "exploit",
     "line": 340,
-    "title": "Fix: the self-liquidation now reverts",
-    "text": "The donation lifted the vault's live rate to 1.25, but the patched debt market prices wUSDM at min(live rate, capped rate), and the cap is still 1.00 at the snapshot time. The attacker's 1,599,000 wUSDM debt is worth $1,599,000 against $1,600,000 of borrowing power, so liquidateBorrow reverts with \"liquidate: position healthy\" and the whole flash-loan transaction rolls back."
+    "title": "Fix: the capped price makes this self-liquidation revert",
+    "text": "The fix is in MiniDebtMarket._priceWusdm1e18() (lines 230-238 of this file, marked in the diff): it now prices wUSDM at min(live rate, capped rate). The debt market shim at vUSDM has no source view in the Playground, so this highlight is the call into it where the fix takes effect. The donation lifted the vault's live rate to 1.25, but the cap is still 1.00 at the snapshot time, so the attacker's 1,599,000 wUSDM debt is worth $1,599,000 against $1,600,000 of borrowing power. liquidateBorrow reverts with \"liquidate: position healthy\" and the whole flash-loan transaction rolls back."
   },
   "story": [
     {

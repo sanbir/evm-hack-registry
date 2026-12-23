@@ -26,8 +26,8 @@
     "file": "test/62757-yuzu-nonatomic-updatepool.sol",
     "line": 23,
     "occurrence": 4,
-    "title": "Fix: the pool update reverts while the pool is not paused",
-    "text": "attack() calls updatePool() right after its donation. The patched updatePool() is `whenPaused` and the pool is still open for user operations, so the call reverts with ExpectedPause(); attack() passes the revert up and the whole attack, donation included, is undone."
+    "title": "Fix: updatePool() is now whenPaused (lines 7 and 10) and reverts here",
+    "text": "The changed code is in `Vulnerable`, lines 7-11 of this file (marked +): `updatePool()` on line 7 now carries `whenPaused`, and that modifier's check on line 10 reverts with ExpectedPause() while the pool is open. The Playground has no source view for the `Vulnerable` instance the Exploit deploys (0xedb6…0b5c), so the fix is shown where its revert surfaces: this updatePool() call in attack(), right after the donation. The call reverts, attack() passes the revert up, and the whole attack, donation included, is undone."
   },
   "story": [
     {

@@ -14,7 +14,9 @@
       "address": "0xc4113ae18e0d3213c6a06947a2ffc70ad3517c77",
       "chainId": 1,
       "contractName": "CauldronV4",
-      "files": ["src/cauldrons/CauldronV4.sol"]
+      "files": [
+        "src/cauldrons/CauldronV4.sol"
+      ]
     }
   ],
   "test": "test/MIMSpell2_patch.sol",
@@ -24,10 +26,12 @@
     "label": "Reverts (empty data): the cauldron has no repayForAll, so the flash loan unwinds and the cauldron keeps its 4,751,196.71 MIM"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 136,
-    "title": "Fix: repayForAll no longer exists",
-    "text": "The exploit's first move is `repayForAll(240,000 MIM, skim=true)`, which cut `totalBorrow.elastic` by 240,000 MIM (to about 8,851 MIM) while `base` stayed at about 232,358 parts. The patched master has no such function: the cauldron clone delegatecalls into it, the selector matches nothing and the call reverts with empty data. The revert unwinds the flash loan, so no debt is repaid, `base` is never inflated and nothing is borrowed."
+    "contract": "0xc4113ae18e0d3213c6a06947a2ffc70ad3517c77",
+    "file": "src/cauldrons/CauldronV4.sol",
+    "line": 38,
+    "occurrence": 2,
+    "title": "Fix: the CauldronV4 master's dispatcher has no repayForAll",
+    "text": "The fix removes `repayForAll()` from the CauldronV4 master, so the line that changes is a deleted function and no fixed line runs. This marker is on the contract declaration, which is where the compiler's function dispatcher is attributed. The cauldron clone delegatecalls the attacker's `repayForAll(240,000 MIM, skim=true)` into this master. The dispatcher finds no matching selector, the contract has no fallback, and the call reverts with empty data before `totalBorrow` is touched. The revert unwinds the flash loan: no debt is repaid, `base` is never inflated and nothing is borrowed."
   },
   "story": [
     {
@@ -51,8 +55,16 @@
     {
       "contract": "exploit",
       "line": 136,
-      "title": "Fix: repayForAll reverts",
-      "text": "The call that used to cut `elastic` without touching `base` finds no function in the patched master and reverts with empty data. The whole flash-loan transaction reverts: the cauldron's 4,751,196.71 MIM, its debt book (248,844.38 MIM over 232,357.69 parts) and its borrowers' positions are untouched."
+      "title": "Call repayForAll(240,000 MIM, skim=true)",
+      "text": "The exploit makes the call that, on the vulnerable code, cut `elastic` without touching `base`. The cauldron clone forwards it to the CauldronV4 master by delegatecall."
+    },
+    {
+      "contract": "0xc4113ae18e0d3213c6a06947a2ffc70ad3517c77",
+      "file": "src/cauldrons/CauldronV4.sol",
+      "line": 38,
+      "occurrence": 2,
+      "title": "Fix: no repayForAll in the master, the call reverts",
+      "text": "The master's dispatcher matches no function for the selector and reverts with empty data. The whole flash-loan transaction reverts: the cauldron's 4,751,196.71 MIM, its debt book (248,844.38 MIM over 232,357.69 parts) and its borrowers' positions are untouched."
     }
   ]
 }

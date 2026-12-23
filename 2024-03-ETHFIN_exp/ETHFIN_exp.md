@@ -405,8 +405,9 @@ _shared/run_poc.sh 2024-03-ETHFIN_exp -vv
 | `test_patched_schedulerStillRunsBuyback` (buyback still works) | PASS: after holder growth past 8,616, the admin's `WorkHelper(8)` runs the private `doBuyback()`: 2.6315 BNB buys ETHFIN, which is burned; pot 6.5787 → 3.9472 BNB, threshold 8,616 → 9,614; an outsider's direct call reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the attacker's `doBuyback()` call,
-which now reverts.
+same attack against the fixed token. "Go to the fix" stops in `EthernalFinanceII`'s selector
+dispatcher (shown on the contract declaration), where the attacker's `doBuyback()` call finds no
+external function and reverts; the changed line itself never runs.
 
 ---
 

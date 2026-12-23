@@ -14,7 +14,9 @@
       "address": "0x5b5913eec2031c9d8383e3afcfd269217e481ce1",
       "chainId": 43114,
       "contractName": "BIFKN314Mintable",
-      "files": ["contracts/BIFKN314.sol"]
+      "files": [
+        "contracts/BIFKN314.sol"
+      ]
     }
   ],
   "test": "test/AvaxBIFKNPair_patch.sol",
@@ -24,10 +26,11 @@
     "label": "Reverts at the flashSwap call: no LP is minted and the BIFKN314 pair keeps its AVAX and tokens"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 178,
+    "contract": "0x5b5913eec2031c9d8383e3afcfd269217e481ce1",
+    "file": "contracts/BIFKN314Mintable.sol",
+    "line": 6,
     "title": "Fix: the pair has no flashSwap() any more",
-    "text": "The exploit sends the same `flashSwap(exploit, 92.90 AVAX, 2,444.78 tokens, \"\")` call as before. The patched pair has no function for that selector and no fallback (only `receive()`, which does not take calldata), so the call reverts with empty data before any AVAX or token leaves the pool. The callback that ran `addLiquidity()` against the drained reserves never starts, and the revert unwinds the RadioShack flash swap and the Aave flash loan."
+    "text": "The fix removes `flashSwap()` from the pair, so no fixed line runs; this is where the call ends instead. The compiler attributes the pair's function dispatcher to this contract line. The exploit's `flashSwap(exploit, 92.90 AVAX, 2,444.78 tokens, \"\")` call enters here, the dispatcher finds no function for that selector and no fallback (`receive()` takes no calldata), and the pair reverts with empty data before any AVAX or token leaves it. The callback that ran `addLiquidity()` against the drained reserves never starts, and the revert unwinds the RadioShack flash swap and the Aave flash loan."
   },
   "story": [
     {
@@ -51,8 +54,15 @@
     {
       "contract": "exploit",
       "line": 178,
-      "title": "Fix: flashSwap() no longer exists",
-      "text": "The exploit asks the BIFKN314 pair for 92.90 AVAX and 2,444.78 tokens up front. The patched pair has no flashSwap(), so the call reverts with empty data. Nothing is paid out, addLiquidity() never runs against drained reserves, and the whole transaction rolls back: the pair keeps its AVAX and tokens."
+      "title": "Call flashSwap() on the patched pair",
+      "text": "The exploit asks the BIFKN314 pair for 92.90 AVAX and 2,444.78 tokens up front, with the same calldata as in the vulnerable run."
+    },
+    {
+      "contract": "0x5b5913eec2031c9d8383e3afcfd269217e481ce1",
+      "file": "contracts/BIFKN314Mintable.sol",
+      "line": 6,
+      "title": "Fix: the pair finds no flashSwap()",
+      "text": "The pair's dispatcher (attributed to the contract line) has no function for the flashSwap selector, so the call reverts with empty data. Nothing is paid out, addLiquidity() never runs against drained reserves, and the whole transaction rolls back: the pair keeps its AVAX and tokens."
     }
   ]
 }

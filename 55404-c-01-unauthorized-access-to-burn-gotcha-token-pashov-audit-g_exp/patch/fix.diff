@@ -1,5 +1,28 @@
 --- a/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol
 +++ b/test/55404-c-01-unauthorized-access-to-burn-gotcha-token-pashov-audit-g.sol
+@@ -1,15 +1,15 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Onchain Heroes GachaToken — burnFrom and burn pass a caller-chosen `by`
++/*  Onchain Heroes GachaToken — burnFrom and burn passed a caller-chosen `by`
+     into Solady ERC1155 `_burn` (Pashov, OnchainHeroes 2025-01-13, C-01).
+-    SYNTHETIC, cheatcode-free. The blamed authorization skip is preserved
+-    verbatim below (@> VULN).
++    SYNTHETIC, cheatcode-free. PATCHED copy: burnFrom is removed and burn
++    passes msg.sender as `by`, the change on the deployed GachaToken.
+ 
+-    Root cause: `_burn(address by, ...)` skips the approval check when `by`
+-    is the zero address. `burnFrom` lets the caller pick `by`. `burn` calls
+-    `_burn(from, id, amount)`, which forwards `by = address(0)`. Either way
+-    a stranger debits another holder's Gotcha balance. */
++    Root cause (before the fix): `_burn(address by, ...)` skips the approval
++    check when `by` is the zero address. `burnFrom` let the caller pick `by`,
++    and `burn` forwarded `by = address(0)`, so a stranger could debit another
++    holder's Gotcha balance. */
+ 
+ contract Endgame {
+     function mint(GachaToken token, address to, uint256 id, uint256 amount) external {
 @@ -36,15 +36,8 @@
          balanceOf[to][id] = bal + amount;
      }
@@ -17,6 +40,15 @@
      }
  
      /// @dev Equivalent to `_burn(address(0), from, id, amount)`.
+@@ -56,7 +49,7 @@
+     /// - If `by` is not the zero address, it must be either `from`,
+     ///   or approved to manage the tokens of `from`.
+     function _burn(address by, address from, uint256 id, uint256 amount) internal {
+-        // @> VULN: by == address(0) skips this approval check, so the debit below hits any holder.
++        // by == address(0) still skips this check, but no external entry point passes it any more.
+         if (by != address(0)) {
+             if (by != from && !isApprovedForAll[from][by]) revert NotOwnerNorApproved();
+         }
 @@ -86,7 +79,7 @@
          beforeMint = token.balanceOf(VICTIM, ID);
          endgame.mint(token, VICTIM, ID, AMOUNT);

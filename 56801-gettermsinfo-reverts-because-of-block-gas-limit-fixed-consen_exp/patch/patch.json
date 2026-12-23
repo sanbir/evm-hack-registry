@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Look up each terms record by index instead of scanning",
-  "summary": "`getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record, as MetaMask shipped in commit 49b57f4. `redeem` takes the same index and checks the token at that slot. The old scan selectors are gone, so a 200-record list no longer burns gas proportional to the token's position.",
+  "summary": "`getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record, as MetaMask shipped in commit 49b57f4. `redeem` takes the same index and checks the token at that slot, so the token in record 200 costs the same few thousand gas as the token in record 1 and redeems under the same gas cap.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/MetaMask/delegation-framework/commit/49b57f4a55f10d83fe9b1a990a0dd52cced186c8",
-    "note": "ConsenSys recommended passing an index into getTermsInfo. MetaMask shipped that in commit 49b57f4 / PR 104: getTermsInfo(_terms, _tokenIndex) reads one record, and beforeHook takes the index in _args and checks the configured token. This PoC's redeem stands in for that hook, so it takes _tokenIndex and the same token-mismatch check. The patched Exploit reaches the old getTermsInfo(bytes,address) and redeem(bytes,address,address) selectors through IMultiTokenPeriodEnforcerV1, so it still sends the same calldata. The file's existing MultiTokenPeriodEnforcerFixed control contract is unchanged."
+    "note": "ConsenSys recommended passing an index into getTermsInfo. MetaMask shipped that in commit 49b57f4 / PR 104: getTermsInfo(_terms, _tokenIndex) reads one record, and beforeHook takes the index in _args and checks the configured token. This PoC's redeem stands in for that hook, so it takes _tokenIndex and the same token-mismatch check. The old (bytes,address) selectors no longer exist, so the patched Exploit makes the same four calls in the same order under the same gas cap through the indexed API: index 0 for the one-record list, index 199 for the long list. The file's existing MultiTokenPeriodEnforcerFixed control contract is unchanged."
   },
   "targets": [
     {
@@ -17,46 +17,64 @@
   ],
   "test": "test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol",
   "outcome": {
-    "type": "revert",
-    "revertReason": "",
-    "label": "Reverts on the first getTermsInfo call: the scan selector is gone, so the late 1000 DGT is never left locked by a gas-capped redeem"
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Both redeems succeed under the same gas cap: the 1000 DGT at record 200 moves, 0 DGT is left locked in the enforcer"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 133,
-    "title": "Fix: the scanning getter no longer exists",
-    "text": "run() still calls getTermsInfo(shortTerms, token) with the old selector. The patched enforcer only has getTermsInfo(bytes,uint256), so the call hits no function and reverts with empty data. The 200-record scan never starts."
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol",
+    "line": 45,
+    "occurrence": 4,
+    "title": "Fix: the late token is read at its index",
+    "text": "The late redeem passes _tokenIndex 199. getTermsInfo checks that index against the 200 records here, then reads only the record at offset 199 * 116; there is no loop over the records before it. The lookup costs the same as for the one-record list, so redeem fits inside cap and transfers the 1000 DGT."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 119,
-      "title": "Same attack: the token is deployed",
-      "text": "run() starts exactly as before. It deploys the DGT token, then the patched enforcer."
-    },
-    {
-      "contract": "exploit",
-      "line": 121,
-      "title": "1100 DGT is minted to the enforcer",
-      "text": "The enforcer is funded with 100 DGT for the short list and 1000 DGT for the last record of the long list."
-    },
-    {
-      "contract": "exploit",
       "line": 125,
-      "title": "200 records are packed",
-      "text": "The valuable token is still the last 116-byte record, with periodAmount 1000 DGT. A second list holds that same token alone, for 100 DGT."
+      "title": "Same run: 200 records are packed",
+      "text": "run() starts as before. The valuable token is the last 116-byte record, with periodAmount 1000 DGT. A second list holds that same token alone, for 100 DGT."
     },
     {
       "contract": "exploit",
-      "line": 131,
-      "title": "The long list is stored",
-      "text": "longTerms now holds 200 packed records. The next step is the same getTermsInfo call the vulnerable run used to price the short list."
+      "line": 136,
+      "title": "The long list is priced by index",
+      "text": "The old scan selector is gone, so run() asks for record 199 directly. decodedLast is still 1000 DGT."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol",
+      "line": 45,
+      "occurrence": 2,
+      "title": "One record is read, not 200",
+      "text": "getTermsInfo checks index 199 against the 200 records, then slices that one record at offset 199 * 116. Nothing before it is read."
     },
     {
       "contract": "exploit",
-      "line": 133,
-      "title": "Fix: the scanning getter reverts",
-      "text": "run() still calls getTermsInfo(shortTerms, token) with the old selector. The patched enforcer only has getTermsInfo(bytes,uint256), so the call hits no function and reverts with empty data. The 200-record scan never starts."
+      "line": 143,
+      "title": "The short redeem fits in the cap",
+      "text": "cap is gasFirst + 45000. redeem of the one-record list at index 0 succeeds and pays 100 DGT."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol",
+      "line": 45,
+      "occurrence": 4,
+      "title": "Fix: the late token is read at its index",
+      "text": "The late redeem uses the same cap. The lookup jumps to record 199 instead of walking the list."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The long redeem succeeds",
+      "text": "lateOk is 1. The 1000 DGT moves to the receiver."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Nothing is left locked",
+      "text": "lockedLeft is 0: the enforcer paid out both the 100 DGT and the 1000 DGT."
     }
   ]
 }

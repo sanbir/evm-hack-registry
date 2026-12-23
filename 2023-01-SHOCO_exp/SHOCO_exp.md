@@ -428,8 +428,8 @@ _shared/run_poc.sh 2023-01-SHOCO_exp -vv
 | `test_patched_ownerCanStillDeliver` (functionality) | PASS: with an owner set, `deliver()` of half the owner's SHOCO still redistributes it (`totalFees` rises by the delivered amount, the pair gains 92,169,730,174,898.062 SHOCO) |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
-attack against the fixed token. "Go to the fix" stops on the exploit's `deliver()` call, which now
-reverts; "View the fix" shows the one-line diff in `Shoco.sol`.
+attack against the fixed token. "Go to the fix" stops on the patched `deliver()` line in `Shoco.sol`,
+whose `onlyOwner()` check now reverts the call; "View the fix" shows the one-line diff.
 
 ---
 

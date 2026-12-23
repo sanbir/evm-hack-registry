@@ -227,8 +227,8 @@ and the value the slot holds on chain today: the attack never reads that slot, s
 state does not hold it.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed PTM. "Go to the fix" jumps to the `addLiquidity` call in the attack
-contract, which now reverts.
+same attack against the fixed PTM. "Go to the fix" jumps to PTM's function dispatcher, where the
+attack's external `addLiquidity` call finds no matching function and reverts.
 
 ---
 

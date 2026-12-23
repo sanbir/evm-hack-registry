@@ -75,9 +75,8 @@ contract Middleware {
     }
 
     function initializeValidatorStakeUpdate(uint256 newStake) external {
-        nodePendingUpdate[validationID] = true;
         // FIX: store newStake in pendingStake; write nodeStakeCache only in completeStakeUpdate
-        pendingStake[validationID] = newStake;
+        (pendingStake[validationID], nodePendingUpdate[validationID]) = (newStake, true);
     }
 
     function completeStakeUpdate() external {

@@ -114,8 +114,8 @@ contract MockAMM {
 
     function swapRaForDs(uint256 amountIn, uint256 amountOutMin) external returns (uint256 amountOut) {
         amountOut = getAmountOut(amountIn);
-        // FIX: bind amountOutMin into the permit signature / require msg.sender == user.
-        if (amountOut < amountOutMin) { // @> VULN: amountOutMin caller-controlled; permit path sets 0
+        // Slippage check. On the permit path the router now only accepts the permit owner.
+        if (amountOut < amountOutMin) { // amountOutMin is chosen by the swapper (the permit owner)
             revert("InsufficientOutputAmount");
         }
         ra.transferFrom(msg.sender, address(this), amountIn);
@@ -146,8 +146,8 @@ contract FlashSwapRouter {
         ds = ds_;
     }
 
-    /// @dev Faithful reduction of swapRaforDs with permit: any caller may
-    ///      submit a valid user permit + arbitrary amountOutMin.
+    /// @dev Reduction of swapRaforDs with permit. Patched: only the permit owner
+    ///      may submit it, so only the owner chooses amountOutMin.
     function swapRaforDs(
         uint256 amount,
         uint256 amountOutMin,
@@ -159,9 +159,9 @@ contract FlashSwapRouter {
         ra.permit(user, address(this), amount, deadline, rawRaPermitSig);
         ra.transferFrom(user, address(this), amount);
         ra.approve(address(amm), amount);
-        // Swap; amountOutMin is the ATTACKER's parameter (not signed).
+        // Swap; amountOutMin is the permit owner's own parameter.
         amountOut = amm.swapRaForDs(amount, amountOutMin);
-        // Send DS to the user (victim receives whatever the manipulated pool gave).
+        // Send DS to the user (the permit owner, who set its own amountOutMin).
         ds.transfer(user, amountOut);
     }
 }

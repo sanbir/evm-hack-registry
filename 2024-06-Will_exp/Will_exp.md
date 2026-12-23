@@ -400,8 +400,9 @@ _shared/run_poc.sh 2024-06-Will_exp -vv
 | `test_patched_ownerSettlesExpiredShort` (functionality) | PASS: an honest short expires, `updateExpiredOrders()` arms 1,800 USDT, an outsider's settle reverts, the owner's settle spends 1,800 USDT for 20,081.79 WILL above its minimum |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `trading`. "Go to the fix" stops on the exploit's
-`settleExpiredPositions(0)` call, which now reverts; the diff marks `onlyOwner` on line 529.
+same attack against the fixed `trading`. "Go to the fix" stops on `require(msg.sender == owner)`
+in `onlyOwner` (`trading.sol` line 243), where the attacker's `settleExpiredPositions(0)` call now
+reverts; the diff marks `onlyOwner` on line 529.
 
 ---
 

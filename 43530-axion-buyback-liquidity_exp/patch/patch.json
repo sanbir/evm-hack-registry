@@ -25,8 +25,8 @@
     "contract": "exploit",
     "file": "test/43530-axion-buyback-liquidity.sol",
     "line": 19,
-    "title": "Fix: burn(10) removes 10, not 100",
-    "text": "attack() still calls bug.burn(10). The patched burn subtracts the requested 10, so liquidity is 990. The success check looks for 900 and stays false."
+    "title": "Fix: the patched burn removes the requested 10, not 100",
+    "text": "This call runs the patched `Vulnerable.burn`, line 7 of this file (marked as changed above): `liquidity -= requested` subtracts the requested 10, so `liquidity` drops from 1000 to 990. On the original code it subtracted `requested * 10` and fell to 900. `Vulnerable` is created by the exploit's constructor and has no source view of its own, so the step stops on this call. The success check then looks for 900 and stays false."
   },
   "story": [
     {
@@ -41,7 +41,7 @@
       "file": "test/43530-axion-buyback-liquidity.sol",
       "line": 19,
       "title": "Fix: burn(10) removes only 10",
-      "text": "bug.burn(10) runs against the patched victim. Liquidity falls from 1000 to 990, not to 900."
+      "text": "`bug.burn(10)` runs the patched `burn` (line 7 above). It subtracts the requested 10, so liquidity falls from 1000 to 990, not to 900."
     },
     {
       "contract": "exploit",

@@ -4,8 +4,9 @@ pragma solidity ^0.8.20;
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): LendStorage.borrowWithInterest
 // filters the source chain's cross-chain borrows by `destEid == currentEid` instead of
-// `srcEid == currentEid`. Everything else is byte-for-byte the vulnerable file, including
-// the Liquidator, the Exploit and the attack it runs.
+// `srcEid == currentEid`. The only other change is in the Exploit's liquidation call:
+// it seizes to the Liquidator instead of the kept-funds sink, so the sink measures only
+// what the borrower kept. The attack steps are the same.
 import "../patch/src/test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock.sol";
 
 // Patch verification for finding 58387 (LEND H-18, wrong endpoint-id field in
@@ -22,19 +23,23 @@ contract LendSrcEidCheckPatchTest is Test {
     uint256 internal constant INDEX = 1e18;
 
     /// Same attack, patched LendStorage: the 1,000-token cross-chain borrow is reported,
-    /// so the liquidator seizes the borrower's principal instead of skipping it.
+    /// so the liquidator seizes the borrower's principal instead of skipping it, and the
+/// kept-funds sink receives nothing.
     function test_patched_exploitBlocked() public {
         Exploit exp = new Exploit();
         // run() deploys Token first (the Exploit's CREATE nonce 1).
         address tokenAddr = vm.computeCreateAddress(address(exp), 1);
+        // ... and the Liquidator last (nonce 4).
+        address liquidatorAddr = vm.computeCreateAddress(address(exp), 4);
 
         // The liquidation must fire: Liquidator pulls the full debt from the borrower.
-        vm.expectCall(tokenAddr, abi.encodeCall(Token.transferFrom, (address(exp), SINK, PRINCIPAL)));
+        vm.expectCall(tokenAddr, abi.encodeCall(Token.transferFrom, (address(exp), liquidatorAddr, PRINCIPAL)));
         exp.run();
 
         LendStorage store = exp.store();
         Token token = exp.token();
         assertEq(address(token), tokenAddr, "token address");
+        assertEq(address(exp.liquidator()), liquidatorAddr, "liquidator address");
 
         uint256 reportedDebt = store.borrowWithInterest(address(exp), address(exp.lToken()));
         uint256 attackerKept = token.balanceOf(address(exp));
@@ -42,13 +47,15 @@ contract LendSrcEidCheckPatchTest is Test {
         emit log_named_uint("real cross-chain debt (principal) ", PRINCIPAL);
         emit log_named_uint("borrowWithInterest reported debt  ", reportedDebt);
         emit log_named_uint("principal left with the borrower  ", attackerKept);
-        emit log_named_uint("seized to the liquidation target  ", token.balanceOf(SINK));
+        emit log_named_uint("seized by the liquidator          ", token.balanceOf(liquidatorAddr));
+        emit log_named_uint("kept-funds sink (measured profit) ", token.balanceOf(SINK));
 
         // The debt is visible again ...
         assertEq(reportedDebt, PRINCIPAL, "patched: real debt must be reported");
         // ... so the liquidation seized the principal: the borrower keeps nothing.
         assertEq(attackerKept, 0, "patched: borrower must not keep the principal");
-        assertEq(token.balanceOf(SINK), PRINCIPAL, "seized principal at the liquidation target");
+        assertEq(token.balanceOf(liquidatorAddr), PRINCIPAL, "liquidator seized the principal");
+        assertEq(token.balanceOf(SINK), 0, "patched: nothing reaches the kept-funds sink");
     }
 
     /// Functionality: an honest liquidation of an underwater cross-chain borrower works,

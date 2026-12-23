@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 33,
     "title": "Fix: the over-balance transfer reverts",
-    "text": "The exploit sends transfer(0xBEEF, 3) as before. The patched OUSD.transfer first checks value <= balanceOf(msg.sender): 3 > 2, so it reverts with Transfer greater than balance before creditsDeducted is computed. run() reverts with it and the holder keeps its 1 credit."
+    "text": "The exploit sends transfer(0xBEEF, 3) as before. The changed line is line 19 of this same file, inside OUSD.transfer (marked in the diff): require(value <= balanceOf(msg.sender), \"Transfer greater than balance\"). OUSD is created by run() and has no source view of its own, so the run stops here on the call it rejects: 3 > 2, so transfer reverts before creditsDeducted is computed, run() reverts with it and the holder keeps its 1 credit."
   },
   "story": [
     {

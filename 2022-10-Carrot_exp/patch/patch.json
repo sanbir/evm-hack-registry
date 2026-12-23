@@ -14,7 +14,9 @@
       "address": "0xcff086ead392ccb39c49ecda8c974ad5238452ac",
       "chainId": 56,
       "contractName": "token",
-      "files": ["token.sol"]
+      "files": [
+        "token.sol"
+      ]
     }
   ],
   "test": "test/Carrot_patch.sol",
@@ -24,10 +26,11 @@
     "label": "Reverts on the first call: transReward() no longer exists, the Pool keeps its owner and the victim keeps its 310,344.74 CARROT"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 58,
+    "contract": "0xcff086ead392ccb39c49ecda8c974ad5238452ac",
+    "file": "token.sol",
+    "line": 1276,
     "title": "Fix: the token has no transReward() to relay the call",
-    "text": "The exploit sends the same `transReward(0xbf699b4b ‖ this)` call as before. The patched token no longer has that function and only a `receive()` for plain BNB, so no function matches the selector and the call reverts with empty data. The Pool is never called and its owner stays the legitimate one; `run()` reverts before `transferFrom` is reached."
+    "text": "The exploit sends the same `transReward(0xbf699b4b ‖ this)` call to the Carrot token as before. The patched token no longer defines `transReward(bytes)` (selector `0xbb7bf89f`). Its function dispatcher (attributed to the `contract token` line) finds no function for that selector, and the token has only a `receive()` for plain BNB and no fallback, so the call reverts with empty data. The token never calls the Pool, the Pool keeps its legitimate owner, and `run()` reverts before `transferFrom` is reached."
   },
   "story": [
     {
@@ -43,10 +46,11 @@
       "text": "run() calls `transReward(0xbf699b4b ‖ this)` on the Carrot token, the same selector and calldata that made the attacker the Pool's owner in the vulnerable run."
     },
     {
-      "contract": "exploit",
-      "line": 58,
-      "title": "Fix: the call reverts",
-      "text": "The patched token has no public relay into the Pool, so the call hits no function and reverts. Even if the attacker owned the Pool by other means, `_beforeTransfer` no longer hands out fee exemption and `transferFrom` always checks the allowance, so the zero-allowance `transferFrom` of step 2 would revert too."
+      "contract": "0xcff086ead392ccb39c49ecda8c974ad5238452ac",
+      "file": "token.sol",
+      "line": 1276,
+      "title": "Fix: the token rejects the call",
+      "text": "The patched token has no public relay into the Pool: its dispatcher matches no function for `transReward` and reverts. Even if the attacker owned the Pool by other means, `_beforeTransfer` no longer hands out fee exemption and `transferFrom` always checks the allowance, so the zero-allowance `transferFrom` of step 2 would revert too."
     }
   ]
 }

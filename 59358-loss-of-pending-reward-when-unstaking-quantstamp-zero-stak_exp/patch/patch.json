@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/zer0-os/zModules/commit/2557a3905791ef0390513453c72077e2d7b0ed25",
-    "note": "Quantstamp recommended either paying the rewards at once (if unlocked) or keeping a record of owed rewards that the delete cannot touch; Zero marked it Fixed in zModules 2557a39 (f4b922d only adjusts a test). That commit removes the `delete stakers[msg.sender]` from `unstake()`: an exit snapshots `owedRewards` and only decrements `amountStaked`, and `_baseClaim` deletes the struct only once nothing is staked and nothing is owed. The PoC's double has no separate claim(), so the patch keeps its non-exit full-unstake path (pay owed rewards, then delete) and routes an exit to the existing decrement branch; a later `unstake(0, false)` pays the kept rewards. The PoC's StakingERC20Fixed control contract and the Exploit are unchanged; layout and interface are unchanged."
+    "note": "Quantstamp recommended either paying the rewards at once (if unlocked) or keeping a record of owed rewards that the delete cannot touch; Zero marked it Fixed in zModules 2557a39 (f4b922d only adjusts a test). That commit removes the `delete stakers[msg.sender]` from `unstake()`: an exit snapshots `owedRewards` and only decrements `amountStaked`, and `_baseClaim` deletes the struct only once nothing is staked and nothing is owed. The PoC's double has no separate claim(), so the patch keeps its non-exit full-unstake path (pay owed rewards, then delete) and routes an exit to the existing decrement branch; a later `unstake(0, false)` pays the kept rewards. The PoC's StakingERC20Fixed control contract is unchanged; layout and interface are unchanged. The patched copy also corrects the Exploit's harm marker: the original mints the pre-unstake pendingRewards snapshot whatever happens, so the patched copy mints only the rewards actually wiped (snapshot minus owedRewards still recorded minus REWARD received), which is 100e18 on the original code and 0 on the patched one. The attack calls are unchanged."
   },
   "targets": [
     {
@@ -18,8 +18,8 @@
   "test": "test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak_patch.sol",
   "outcome": {
     "type": "no-profit",
-    "maxProfitWei": "100000000000000000000",
-    "label": "Completes, but the 100 REWARD stay in owedRewards, claimable later. The LOST-REWARDS marker still reads 100 because run() mints it from the pendingRewards snapshot taken before unstake, whether or not the rewards are then wiped"
+    "maxProfitWei": "0",
+    "label": "Completes with nothing wiped: the 100 REWARD stay in owedRewards, claimable later, so the LOST-REWARDS marker records 0"
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",

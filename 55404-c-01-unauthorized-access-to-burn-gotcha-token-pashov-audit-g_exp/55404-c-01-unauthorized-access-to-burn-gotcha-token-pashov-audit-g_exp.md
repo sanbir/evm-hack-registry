@@ -82,7 +82,7 @@ Delete `burnFrom`. Change `burn` so it calls `_burn(msg.sender, from, id, amount
 
 ## Fix
 
-**Delete `burnFrom` and pass `msg.sender` into `burn`.** `burnFrom` is removed, and `burn` now calls `_burn(msg.sender, from, id, amount)`. Storage layout, `mint`, and the internal `_burn` helpers are unchanged. This is the change on the deployed GachaToken ([verified source](https://explorer.mainnet.abs.xyz/address/0xb5ec907d0e80f9a1ca9c1942d69fb558e01140d4)): that contract has no `burnFrom`, and its `burn` passes `msg.sender`.
+**Delete `burnFrom` and pass `msg.sender` into `burn`.** `burnFrom` is removed, and `burn` now calls `_burn(msg.sender, from, id, amount)`. Storage layout, `mint`, and the internal `_burn` helpers are unchanged; only the comments above `_burn`'s check and in the file header are updated to describe the patched code. This is the change on the deployed GachaToken ([verified source](https://explorer.mainnet.abs.xyz/address/0xb5ec907d0e80f9a1ca9c1942d69fb558e01140d4)): that contract has no `burnFrom`, and its `burn` passes `msg.sender`.
 
 ```diff
 -    /// @dev `by` is caller-controlled.
@@ -124,7 +124,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; replaying `burnFrom` after a mint leaves the holder at 100 and `burned` at 0 |
 | `test_patched_holderBurnAndMintStillWork` (functionality) | PASS: Endgame still mints 100; a stranger's `burn` reverts `NotOwnerNorApproved`; the holder burns 40 then 60 and `burned` ends at 100 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the `burnFrom` call, which now reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on `contract GachaToken {`, where the token's function dispatcher finds no function for the `burnFrom` selector and reverts; the fix itself is the deleted `burnFrom` and the `msg.sender` argument in `burn`.
 
 ## How to reproduce
 

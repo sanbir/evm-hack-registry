@@ -33,7 +33,7 @@
     "line": 206,
     "occurrence": 2,
     "title": "Fix: send() unlocks the full 100 USDC option size",
-    "text": "Exercise now asks the pool to send option.lockedAmount (100 USDC) to the options contract. send() still subtracts the amount sent, so lockedAmount falls by 100 and returns to 0. The user is paid the partial profit afterwards, and the remainder returns to the pool."
+    "text": "The changed code is in BufferBinaryOptions._exercise (lines 395-399): it now calls pool.send(optionID, address(this), option.lockedAmount) instead of pool.send(optionID, user, profit). This Playground has no source view for the options contract (only the pool is mapped), so the locator stops here, on the pool line where the fix takes effect. send() still subtracts the amount sent, which is now the full 100 USDC, so lockedAmount returns to 0. The options contract then pays the 49.86 USDC profit to the user and returns the rest to the pool."
   },
   "story": [
     {

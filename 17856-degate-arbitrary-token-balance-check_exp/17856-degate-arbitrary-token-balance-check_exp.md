@@ -64,8 +64,9 @@ Validate external addresses and returned balances before updating state, and mak
 
 **Credit the balance change the exchange measured, for every token.** `deposit` credits
 `physicalBalance - beforeBalance`, the amount that actually arrived, instead of the nominal
-`amount`. That one line is the whole change: the owner's per-token `checkBalance` flag, the
-storage layout and the interface are as before.
+`amount`. That one line is the whole code change (the `// @> VULN` comment in `addToken` is
+reworded, since adding a token is harmless once deposits credit what arrives): the owner's
+per-token `checkBalance` flag, the storage layout and the interface are as before.
 
 ```diff
          if (checkBalance[token]) {
@@ -109,8 +110,10 @@ forge test --offline -vv
 | `test_patched_creditedDepositIsWithdrawable` (functionality) | PASS: deposits of 100 and 50 credit 90 + 45 = 135, all 135 withdraw; the owner's strict `checkBalance` still rejects a short transfer |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed exchange. "Go to the fix" stops on the deposit that is now credited
-at what arrived.
+same run against the fixed exchange. The changed line is `ExchangeV3` line 25 (marked + in the
+Source pane). The `ExchangeV3` that `Exploit` creates has no source view of its own in the
+Playground, so "Go to the fix" stops on the `exchange.deposit` call (line 47) that runs the
+patched deposit, now credited at the 90 that arrived.
 
 ## How to reproduce
 

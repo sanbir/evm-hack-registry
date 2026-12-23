@@ -124,7 +124,9 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed marketplace. "Go to the fix" stops on the exploit's
-`marketplace.finalize()` call, which now returns normally.
+`marketplace.finalize()` call, which now returns normally: the marketplace is created during the run
+and has no source view of its own, so the patched line that runs there (line 26,
+`owed[currency][msg.sender] += value;`) is shown in the callout and in the same file above.
 
 ## How to reproduce
 

@@ -7,7 +7,7 @@ contract ExchangeV3 {
     uint256 public creditedBalance;
 
     function addToken(address token) external {
-        // @> VULN: arbitrary users can add a token before its integration check is enabled.
+        // Anyone can still add a token with its check off; deposit now credits only what arrives.
         checkBalance[token] = false;
     }
 

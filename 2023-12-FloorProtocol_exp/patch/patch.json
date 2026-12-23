@@ -14,7 +14,10 @@
       "address": "0xc538d17a6aacc5271be5f51b891e2e92c8187edd",
       "chainId": 1,
       "contractName": "FlooringPeriphery",
-      "files": ["src/Multicall.sol", "src/interface/IMulticall.sol"]
+      "files": [
+        "src/Multicall.sol",
+        "src/interface/IMulticall.sol"
+      ]
     }
   ],
   "test": "test/FloorProtocol_patch.sol",
@@ -24,11 +27,11 @@
     "label": "Reverts with empty data: no extMulticall any more, the victim keeps all 36 Pudgy Penguins"
   },
   "fix": {
-    "contract": "exploit",
-    "file": "test/2023-12-FloorProtocol.sol",
-    "line": 61,
-    "title": "Fix: the periphery has no extMulticall to call",
-    "text": "The exploit sends the same `extMulticall(calls)` with 36 `safeTransferFrom(victim, attacker, id)` entries. The proxy delegatecalls into the patched `FlooringPeriphery`, which no longer has a function for that selector and only a `receive()`, so the call reverts with empty data before a single PPG transfer is attempted."
+    "contract": "0xc538d17a6aacc5271be5f51b891e2e92c8187edd",
+    "file": "src/FlooringPeriphery.sol",
+    "line": 24,
+    "title": "Fix: the periphery has no extMulticall to dispatch",
+    "text": "The proxy delegatecalls the same `extMulticall(calls)` into the patched `FlooringPeriphery`. Its function dispatcher, mapped to this contract line, finds no `extMulticall` selector any more (the fix deleted it from `Multicall`), and the contract has only a `receive()` and no `fallback()`, so the call reverts here with empty data before a single PPG transfer is attempted."
   },
   "story": [
     {
@@ -56,8 +59,15 @@
       "contract": "exploit",
       "file": "test/2023-12-FloorProtocol.sol",
       "line": 61,
-      "title": "Fix: extMulticall is gone, the call reverts",
-      "text": "The patched periphery has no `extMulticall`, so it never relays the calls. The revert unwinds `testExploit()`; the attacker ends with 0 PPG and the victim keeps all 36."
+      "title": "The exploit calls extMulticall",
+      "text": "The exploit sends `extMulticall(calls)` with its 36 transfer entries to the periphery proxy, which delegatecalls into the patched implementation."
+    },
+    {
+      "contract": "0xc538d17a6aacc5271be5f51b891e2e92c8187edd",
+      "file": "src/FlooringPeriphery.sol",
+      "line": 24,
+      "title": "Fix: no extMulticall, the call reverts",
+      "text": "The patched periphery's dispatcher has no `extMulticall` selector, so it never relays the calls and reverts. The revert unwinds `testExploit()`; the attacker ends with 0 PPG and the victim keeps all 36."
     }
   ]
 }

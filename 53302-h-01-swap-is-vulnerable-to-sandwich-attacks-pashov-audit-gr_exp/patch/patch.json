@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Pass the buyer's minimum out into purchase instead of 95% of the spot quote",
-  "summary": "`GachaTickets.purchase` now takes `minOut` from the buyer and uses it as the swap floor, instead of 95% of `getAmountOut` on the reserves read inside `_swap`. A same-transaction price move can no longer lower that floor, so the old no-argument `purchase` the sandwich called is gone.",
+  "summary": "`GachaTickets.purchase` now takes `minOut` from the buyer and uses it as the swap floor, instead of 95% of `getAmountOut` on the reserves read inside `_swap`. A same-transaction price move can no longer lower that floor: the router rejects a fill below the buyer's own minimum.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Gacha-security-review_2025-01-27.md",
-    "note": "Pashov H-01 recommends calculating minTokens on the frontend and passing it as an input to GachaTickets.purchase(). The report lists a fixes review commit (sleekcore/gacha fae67e93) but that repository is not public (404), so the shipped change could not be inspected. The patch implements the recommendation: purchase(minOut). The PoC's Victim still calls the old no-argument purchase(); the patched Victim sends that same calldata through IGachaTicketsV1 and the call reverts. GachaFixed in the original file is left unchanged. The forge test also runs the real-world order: minOut quoted before a 500,000 PAY front-run, purchase reverts on INSUFFICIENT_OUTPUT."
+    "note": "Pashov H-01 recommends calculating minTokens on the frontend and passing it as an input to GachaTickets.purchase(). The report lists a fixes review commit (sleekcore/gacha fae67e93) but that repository is not public (404), so the shipped change could not be inspected. The patch implements the recommendation: purchase(minOut). Because the entry point's signature changes, the patched copy of the PoC's Victim helper takes the buyer's minimum and forwards it (Victim.buy(gacha, minOut)), and Exploit.run passes statedMin, the 95% quote it computed on the fair pool before the front-run (86,127 MEME). The searcher's own steps are unchanged. GachaFixed in the original file is left unchanged."
   },
   "targets": [
     {
@@ -18,15 +18,15 @@
   "test": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "",
-    "label": "Reverts on the ticket purchase: the buyer receives 0 MEME, GachaTickets keeps its 100,000 PAY, and the searcher keeps 0 PAY"
+    "revertReason": "INSUFFICIENT_OUTPUT",
+    "label": "Reverts with INSUFFICIENT_OUTPUT: the buyer receives 0 MEME, GachaTickets keeps its 100,000 PAY, and the searcher keeps 0 PAY"
   },
   "fix": {
-    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
     "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
-    "line": 269,
-    "title": "Fix: purchase no longer derives its floor from the moved reserves",
-    "text": "Victim.buy still sends the same purchase() call as before, right after the front-run. The patched GachaTickets only has purchase(minOut): the minimum MEME is fixed by the buyer before sending, not computed from the reserves the searcher just moved. No function matches the old selector, so the call reverts with empty data and run() reverts with it."
+    "line": 189,
+    "title": "Fix: the swap floor is the buyer's minOut",
+    "text": "purchase now passes the buyer's minOut (86,127 MEME, quoted before the front-run) into _swap, which uses it as minTokens instead of 95% of getAmountOut on the reserves the searcher just moved. The swap would pay 41,591 MEME, so the router reverts with INSUFFICIENT_OUTPUT and run() reverts with it."
   },
   "story": [
     {
@@ -48,21 +48,36 @@
       "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
       "line": 110,
       "title": "The pair stores the worse reserves",
-      "text": "reserve0 is rewritten from the payment-token balance after the front-run. The ticket swap would have quoted this price."
+      "text": "reserve0 is rewritten from the payment-token balance after the front-run. A floor read from these reserves would be lower."
     },
     {
       "contract": "exploit",
       "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
       "line": 319,
-      "title": "The buyer purchases the ticket",
-      "text": "The exploit calls Victim.buy. The buyer never passed a minimum."
+      "title": "The buyer purchases with a minimum",
+      "text": "The exploit calls Victim.buy with statedMin: 86,127 MEME, 95% of the quote on the fair pool before the front-run."
     },
     {
       "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
       "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
       "line": 269,
-      "title": "Fix: the no-argument purchase reverts",
-      "text": "Victim.buy still forwards purchase() with no minOut. The patched GachaTickets has no such function, so the call reverts with empty data. The front-run is rolled back, the buyer receives 0 MEME, and GachaTickets keeps its 100,000 PAY."
+      "title": "The buyer calls purchase(minOut)",
+      "text": "Victim.buy forwards 86,127 as minOut into the patched GachaTickets.purchase."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
+      "line": 189,
+      "title": "Fix: _swap gets the buyer's floor",
+      "text": "purchase hands minOut to _swap, which uses it as minTokens. The moved reserves no longer set the floor."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol",
+      "line": 156,
+      "title": "The router rejects the short fill",
+      "text": "amountOut for 100,000 PAY on the moved pool is 41,591 MEME, below 86,127, so the swap reverts with INSUFFICIENT_OUTPUT. The whole run, front-run included, is rolled back.",
+      "occurrence": 4
     }
   ]
 }

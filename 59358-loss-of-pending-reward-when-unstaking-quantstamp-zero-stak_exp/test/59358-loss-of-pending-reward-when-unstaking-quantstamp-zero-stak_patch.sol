@@ -5,8 +5,9 @@ import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): StakingERC20.unstake() only
 // settles and deletes the Staker struct on a non-exit full unstake. An exit just lowers
 // amountStaked and keeps owedRewards in the struct for a later claim, the fix Zero shipped
-// in zModules commit 2557a39. Everything else is byte-for-byte the vulnerable file,
-// including the Exploit and the attack it runs.
+// in zModules commit 2557a39. The Exploit runs the same attack; in this copy its harm
+// marker counts only the rewards actually wiped (owed before the exit, minus what is still
+// on record, minus what was paid), which is 100e18 on the original code and 0 here.
 import "../patch/src/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol";
 
 // Patch verification for finding 59358 (Quantstamp / Zero Staking: loss of pending reward
@@ -27,6 +28,7 @@ contract LossOfPendingRewardPatchTest is Test {
         // run() creates: STAKE token (nonce 1), REWARD token (nonce 2), StakingERC20 (nonce 3).
         MiniToken rewardsToken = MiniToken(vm.computeCreateAddress(address(e), 2));
         StakingERC20 staking = StakingERC20(vm.computeCreateAddress(address(e), 3));
+        MiniToken marker = MiniToken(vm.computeCreateAddress(address(e), 4));
 
         assertEq(e.lostRewards(), 100e18, "100e18 accrued before the exit");
         assertEq(e.stakedReturned(), STAKE, "principal returned");
@@ -38,6 +40,7 @@ contract LossOfPendingRewardPatchTest is Test {
         assertEq(owedRewards, 100e18, "owedRewards kept, not wiped");
         assertEq(staking.pendingRewards(address(e)), 100e18, "still claimable");
         assertEq(rewardsToken.balanceOf(address(staking)), POOL, "reward pool still holds them");
+        assertEq(marker.balanceOf(address(0xD00d)), 0, "LOST-REWARDS marker: nothing wiped");
 
         // ...and the staker can collect them later (non-exit unstake of 0 settles and deletes).
         vm.prank(address(e));

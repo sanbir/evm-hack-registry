@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 5,
     "title": "Fix: redeeming for another user reverts",
-    "text": "Inside redeemYields the new `require(msg.sender == user)` fails: the caller is the Exploit contract, the `user` is 0xBEEF. The call reverts with \"caller is not user\" and the revert bubbles out of attack(), so the Exploit's bond is never debited, nothing is booked for 0xBEEF and `success` stays false."
+    "text": "The changed line is line 7 of this file: `Vulnerable.redeemYields` now begins with `require(msg.sender == user, \"caller is not user\")` (marked as added). The marker stops here, on the `redeemYields(0xBEEF, 10)` call, because the `Vulnerable` instance that `Exploit` creates has no source view of its own in the Playground. The check fails inside that call: the caller is the Exploit, the `user` is 0xBEEF. The revert bubbles out of attack(), so the Exploit's bond is never debited, nothing is booked for 0xBEEF and `success` stays false."
   },
   "story": [
     {
@@ -55,7 +55,7 @@
       "line": 19,
       "occurrence": 5,
       "title": "Fix: the cross-user redemption reverts",
-      "text": "The new check sees msg.sender (the Exploit) differ from user (0xBEEF) and reverts with \"caller is not user\". The whole attack is rolled back: no debit, no credit, success never set."
+      "text": "The require added on line 7 sees msg.sender (the Exploit) differ from user (0xBEEF) and reverts with \"caller is not user\"; the step shows the call that comes back with the revert, since Vulnerable has no source view. The whole attack is rolled back: no debit, no credit, success never set."
     }
   ]
 }

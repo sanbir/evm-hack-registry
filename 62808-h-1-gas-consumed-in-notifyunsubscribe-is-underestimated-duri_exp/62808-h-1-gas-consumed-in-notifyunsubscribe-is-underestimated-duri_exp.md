@@ -110,7 +110,8 @@ fetching the owner and current tick for unsubscribe. In this reduction the 80-da
 in `unsubscribeHeavy()` stands for that sync/accrue/claim work, so the patch removes it; the
 adapter here fetches no extra context, so it needs no change. The audit had recommended a deferred
 `pendingUnsubscribe` flag with the heavy cleanup done in a later call; the patch follows the shipped
-fix instead.
+fix instead. The patched file also rewords the comment on the Notifier's unchanged `try/catch` line
+(it drops the `@> VULN` marker); that is a comment-only change.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol](patch/src/test/62808-h-1-gas-consumed-in-notifyunsubscribe-is-underestimated-duri.sol);
@@ -128,8 +129,10 @@ forge test --offline -vv
 | `test_patched_subscribeAndUnsubscribeStillWork` (gauge still works) | PASS: two positions subscribe (12e21 booked); unsubscribing one removes exactly its 5e21; re-subscribing works |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed gauge. "Go to the fix" stops on the exploit's `notifyUnsubscribe`
-measurement, which now finishes far below the 300k stipend.
+same attack against the fixed gauge. "Go to the fix" stops in the gauge's `unsubscribeHeavy()` frame
+under the adapter's `notifyUnsubscribe`, which now only removes the liquidity and position state. The
+exploit creates the gauge at run time and the Playground has no source map for it, so that frame shows
+as bytecode only; the changed lines are in "View the fix".
 
 ## Taxonomy
 

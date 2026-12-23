@@ -93,7 +93,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `success` is false; `rewards(address(exploit))` stays 0 |
 | `test_patched_transferToOtherStillCreditsBoth` (honest transfers) | PASS: alice→bob of 5 credits both with 5; alice self-transfer leaves those credits; bob→alice of 3 raises both to 8 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `transfer`. "Go to the fix" stops on the `attack()` call to `transfer(address(this), 1)`, which no longer doubles the reward.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `transfer`. The changed line is line 7 of the same file, the `if (msg.sender != to)` guard in `Vulnerable.transfer` (marked in the Source pane). `Vulnerable` is created by the exploit's constructor and has no source view of its own, so "Go to the fix" stops on the executed `attack()` call to `transfer(address(this), 1)`, where that guard skips both credits and the reward is no longer doubled.
 
 ## How to reproduce
 

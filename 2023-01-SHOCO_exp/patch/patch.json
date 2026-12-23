@@ -26,10 +26,11 @@
     "label": "Reverts with \"Ownable: caller is not the owner\": the SHOCO buy unwinds and the SHOCO/WETH pair keeps its 4.30 WETH"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 131,
-    "title": "Fix: deliver() is owner-only, so this call reverts",
-    "text": "Shoco's deliver() now runs the contract's own onlyOwner() modifier first (Shoco.sol line 952 in the patched source). The exploit contract is not the owner (ownership was renounced, so nobody is), so the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's SHOCO balanceOf never rises above its reserve0, and the revert unwinds the SHOCO buy."
+    "contract": "0x31a4f372aa891b46ba44dc64be1d8947c889e9c6",
+    "file": "Shoco.sol",
+    "line": 952,
+    "title": "Fix: deliver() is owner-only",
+    "text": "The patch adds the contract's own onlyOwner() modifier to deliver(); this is the only changed line. The exploit contract calls deliver() as before, but onlyOwner() runs first and requires _owner == _msgSender(). Ownership was renounced, so nobody is the owner, and the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's SHOCO balanceOf never rises above its reserve0, and the revert unwinds the SHOCO buy."
   },
   "story": [
     {

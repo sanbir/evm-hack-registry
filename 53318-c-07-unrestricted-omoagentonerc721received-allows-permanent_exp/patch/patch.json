@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
-    "note": "Pashov C-07 recommends removing the position-tracking call from OmoAgent.onERC721Received because depositPosition already adds the id. The PDF marks C-07 Resolved at fixes-review commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository is not public (GitHub 404), so the shipped source could not be inspected. The patch applies the recommendation to this PoC: the hook no longer calls _addPositionId. The commented positionManager check is left commented; restoring it would be a caller allowlist and is not what the finding asked for. The PoC-only trackOnReceive flag stays in storage so the layout is unchanged. via-IR inlines the now-empty hook into the caller, so the Playground fix locator sits on the exploit call that now returns without tracking."
+    "note": "Pashov C-07 recommends removing the position-tracking call from OmoAgent.onERC721Received because depositPosition already adds the id. The PDF marks C-07 Resolved at fixes-review commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository is not public (GitHub 404), so the shipped source could not be inspected. The patch applies the recommendation to this PoC: the hook no longer calls _addPositionId. The commented positionManager check is left commented; restoring it would be a caller allowlist and is not what the finding asked for. The PoC-only trackOnReceive flag stays in storage so the layout is unchanged. The patched hook compiles to a bare selector return with no source-mapped line, so the Playground fix locator sits on OmoAgent.positionCount (line 71), the read the run makes after the hook call, where the fix shows as a count that stays 1."
   },
   "targets": [
     {
@@ -22,11 +22,12 @@
     "label": "Reverts with fake tracked: the hook leaves positionCount at 1, so the PoC's require(positionCount == 2) fails and the 1000 is not locked"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
-    "line": 134,
-    "title": "Fix: the hook call returns without tracking id 2",
-    "text": "The attacker still calls onERC721Received with token id 2. The patched hook returns the selector and does not write _positionIds, so positionCount stays 1."
+    "line": 71,
+    "occurrence": 2,
+    "title": "Fix: positionCount still returns 1 after the hook call",
+    "text": "The patched onERC721Received returns the selector without writing _positionIds, so the attacker's call with token id 2 adds nothing. When the run reads positionCount again, it still returns 1 and the run's fake tracked check fails."
   },
   "story": [
     {
@@ -54,8 +55,8 @@
       "contract": "exploit",
       "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
       "line": 134,
-      "title": "Fix: the hook call does not track id 2",
-      "text": "The attacker still calls onERC721Received with token id 2. The patched hook returns the selector and leaves ownedPositions unchanged."
+      "title": "Call the hook with id 2",
+      "text": "The attacker still calls onERC721Received with token id 2. The patched hook returns the selector and does not write _positionIds."
     },
     {
       "contract": "exploit",
@@ -68,8 +69,16 @@
       "contract": "exploit",
       "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
       "line": 136,
-      "title": "The fake-id check reverts",
-      "text": "positionCount is still 1, so require(positionCount == 2) reverts with fake tracked. The whole run rolls back and the 1000 is not left stuck in the agent."
+      "title": "Read positionCount again",
+      "text": "The run asks the agent for positionCount to confirm id 2 was tracked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 71,
+      "occurrence": 2,
+      "title": "Fix: the count is still 1",
+      "text": "positionCount returns 1 because the hook added nothing. require(positionCount == 2) reverts with fake tracked, the whole run rolls back, and the 1000 is not left stuck in the agent."
     }
   ]
 }

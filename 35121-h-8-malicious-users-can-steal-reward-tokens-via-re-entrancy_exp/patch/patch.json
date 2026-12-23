@@ -23,11 +23,10 @@
     "label": "Reverts with ReentrancyGuard: reentrant call: the re-entrant claim is refused and no reward is paid, instead of 200 for a 100 entitlement"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 15,
-    "title": "Fix: the re-entrant claim reverts",
-    "text": "Inside the reward callback the exploit called `rewarder.claim()` a second time. The first claim still holds the new lock, so `nonReentrant` reverted with `ReentrancyGuard: reentrant call`, and that revert is what comes back to this line. It propagates through the callback and the outer claim, so `payouts` stays 0 instead of reaching 200.",
-    "occurrence": 4
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "occurrence": 2,
+    "title": "Fix: the lock refuses the nested claim",
+    "text": "This is the Rewarder's second `claim()`, the one the exploit sends from inside `onReward()` while the first claim is still open. The patched modifier (line 7) runs `require(!_entered, \"ReentrancyGuard: reentrant call\")` first; the outer claim still holds the lock, so this frame reverts before the callback or the payout. The exploit creates the Rewarder at run time and the Playground has no source map for it, so the Source pane keeps the calling line in `onReward()` highlighted; the changed lines are 6-8 of the same file. The revert unwinds the whole run: `payouts` stays 0 instead of reaching 200."
   },
   "story": [
     {
@@ -43,11 +42,10 @@
       "text": "onReward() runs while the first claim is still open (`claimed` is false, nothing paid yet) and calls `rewarder.claim()` again, the step that paid 100 a second time on the original code."
     },
     {
-      "contract": "exploit",
-      "line": 15,
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "occurrence": 2,
       "title": "Fix: the lock refuses the second claim",
-      "text": "The lock is still held, so the nested claim reverts with `ReentrancyGuard: reentrant call` before it reaches the callback or the payout. The revert comes back to onReward() and is re-thrown.",
-      "occurrence": 4
+      "text": "Execution enters the Rewarder's nested `claim()`. The lock taken by the outer claim is still set, so `nonReentrant` (line 7) reverts with `ReentrancyGuard: reentrant call` before the callback or the payout. The Rewarder has no source map here, so the Source pane shows the calling line in `onReward()`."
     },
     {
       "contract": "exploit",

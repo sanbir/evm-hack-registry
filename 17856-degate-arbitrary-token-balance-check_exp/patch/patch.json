@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 47,
     "title": "Fix: the deposit credits only what arrived",
-    "text": "The exploit deposits 100 of the freshly added token, whose checkBalance flag is still off. The patched ExchangeV3.deposit credits physicalBalance - beforeBalance, the 90 that arrived after the 10% burn, not the nominal 100. Credit and holdings stay equal at 90."
+    "text": "The fix is ExchangeV3 line 25 in the same file (marked +): deposit credits physicalBalance - beforeBalance, the 90 that arrived after the 10% burn, not the nominal 100. The ExchangeV3 that Exploit's constructor creates has no source view in this Playground, so the locator stops on this call, which runs the patched deposit. Credit and holdings stay equal at 90."
   },
   "story": [
     {
@@ -44,7 +44,7 @@
       "contract": "exploit",
       "line": 47,
       "title": "Fix: the deposit credits what arrived",
-      "text": "deposit(token, 100): only 90 arrives (the token burns 10%). The patched exchange credits the measured change, 90, instead of 100, so creditedBalance equals physicalBalance."
+      "text": "deposit(token, 100): only 90 arrives (the token burns 10%). The patched deposit (ExchangeV3 line 25) credits the measured change, 90, instead of 100, so creditedBalance equals physicalBalance."
     },
     {
       "contract": "exploit",

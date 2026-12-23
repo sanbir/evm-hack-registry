@@ -58,7 +58,9 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 `testFinalizeSettlement()` is deleted from `HarTokenSale`, as Shieldify recommended for H-01
 ("Remove `testFinalizeSettlement()` in production"; Harmonix's response: Fixed). The internal
 `_finalizeSettlement()`, `purchase()`, the storage layout and the rest of the interface are
-unchanged. The deleted lines are replaced by comments, so the line numbers stay the same.
+unchanged. The deleted lines are replaced by comments, so the line numbers stay the same. The
+banner comment above `contract HarTokenSale` now says the hook is removed instead of calling the
+contract vulnerable.
 
 ```diff
 -    // ── VERBATIM vulnerable function from the finding (contracts/token_sales/
@@ -115,8 +117,9 @@ forge test --offline -vv
 | `test_patched_purchaseStillWorks` | PASS: two purchases add up to 1000e18 and the payment is pulled; a zero amount reverts with `Sale: zero amount` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed sale. "Go to the fix" stops on the exploit's finalize call, which
-now reverts.
+same attack against the fixed sale. Because the fix deletes a function, no fixed line runs; "Go
+to the fix" stops on the `contract HarTokenSale {` line, the contract's function dispatcher, where
+the finalize call finds no function and reverts.
 
 ## PoC
 

@@ -6,7 +6,7 @@ contract Rewarder { uint256 public reward=100; uint256 public payouts; bool publ
     bool private _entered; // FIX: reentrancy lock, appended after the last state variable
     modifier nonReentrant() { require(!_entered, "ReentrancyGuard: reentrant call"); _entered = true; _; _entered = false; }
     function claim(address receiver) external nonReentrant { require(!claimed,"claimed"); // FIX: nonReentrant
-        // @> external transfer/callback happens before the account reward state is updated
+        // the callback still runs before the reward state is updated; the nonReentrant lock refuses a nested claim
         IRewardReceiver(receiver).onReward(); claimed=true; payouts+=reward; }
 }
 contract Exploit is IRewardReceiver { Rewarder public rewarder; uint256 public callbacks; bool public harmed; event Proof(uint256 payouts);

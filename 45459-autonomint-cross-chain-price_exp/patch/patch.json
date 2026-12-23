@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 19,
     "title": "Fix: setA(200) updates both chains",
-    "text": "The exploit calls `bug.setA(200)` as before. The patched `setA` writes 200 to `lastEthPriceA` and also to `lastEthPriceB`, the other chain's copy, so the price update is synced instead of staying local to chain A. (The victim is created by the exploit and has no separate source view; its code is the `Vulnerable` contract at the top of this file, line 7.)"
+    "text": "The exploit calls `bug.setA(200)` as before. The patched `setA` writes 200 to `lastEthPriceA` and also to `lastEthPriceB`, the other chain's copy, so the price update is synced instead of staying local to chain A. The changed line is the `setA` body of the `Vulnerable` contract, line 7 of this same file (marked as changed). The page's recorded data has no source view for the victim the exploit creates, so the fix is shown from this call."
   },
   "story": [
     {

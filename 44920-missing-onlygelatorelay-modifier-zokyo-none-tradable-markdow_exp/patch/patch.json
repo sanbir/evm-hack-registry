@@ -22,10 +22,11 @@
     "label": "Reverts on the withdrawal request: the vault keeps its 1000 TOK and the caller gets 0"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 97,
-    "title": "Fix: the ForUser withdrawal no longer exists",
-    "text": "The exploit sends the same `withdrawalRequestForUser(Margin, token, 1000e18)` call as before, but the patched `TradableSideVault` has no such function and no fallback. The call reverts with empty data, `run()` reverts with it, and no token leaves the vault."
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 28,
+    "occurrence": 4,
+    "title": "Fix: the vault has no withdrawalRequestForUser any more",
+    "text": "Execution enters the patched `TradableSideVault` with the same `withdrawalRequestForUser(Margin, token, 1000e18)` calldata. The function was removed (the `FIX` comment at lines 44-45 marks where it was), so the contract's dispatcher finds no matching selector and, with no fallback, reverts with empty data. `run()` reverts with it and no token leaves the vault."
   },
   "story": [
     {
@@ -41,10 +42,11 @@
       "text": "The exploit asks the vault for a margin withdrawal of 1000 TOK, with the same selector and arguments as in the vulnerable run."
     },
     {
-      "contract": "exploit",
-      "line": 97,
-      "title": "Fix: the call reverts",
-      "text": "The relay entry point was removed, so the vault has no function for that selector and reverts. The vault keeps all 1000 TOK and the caller holds 0."
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 28,
+      "occurrence": 4,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "The patched vault's dispatcher has no `withdrawalRequestForUser` selector (the function was removed, see lines 44-45) and no fallback, so it reverts. The vault keeps all 1000 TOK and the caller holds 0."
     }
   ]
 }

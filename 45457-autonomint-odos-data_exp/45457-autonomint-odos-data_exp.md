@@ -115,7 +115,9 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed code. "Go to the fix" stops on the `bug.execute(999)` call that now
-reverts.
+reverts. The added check itself is line 7 of the same file (`Vulnerable.execute`, marked as
+changed); the step sits on the calling line because the Playground has no source view for the
+`Vulnerable` instance the exploit creates.
 
 ## How to reproduce
 

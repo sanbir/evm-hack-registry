@@ -113,7 +113,8 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed contract. "Go to the fix" stops on the `bug.withdrawUser(10)` call in
-`attack()`, which now deducts the whole deposit.
+`attack()`; the fixed line it runs is `withdrawUser` on line 7 of the same file (marked +), shown
+through the call because the created `Vulnerable` instance has no source view of its own.
 
 ## How to reproduce
 

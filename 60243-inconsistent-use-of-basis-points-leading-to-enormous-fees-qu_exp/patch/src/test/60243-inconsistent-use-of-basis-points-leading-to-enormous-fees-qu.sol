@@ -3,9 +3,9 @@ pragma solidity ^0.8.27;
 
 /*
  * AuditVault 60243 — Altr Lending.sol (Quantstamp).
- * PRECISION is 10000 and MAX_REPAY_GRACE_FEE is 4 * PRECISION (the documented 4% cap).
+ * PATCHED: PRECISION is 10000 (= 100%) and MAX_REPAY_GRACE_FEE is 400 (the documented 4% cap).
  * repay does platformFee += (totalPayable * repayGraceFee) / PRECISION, so a 1,000
- * debt at that cap is charged 4,000 — four times the debt — instead of 40.
+ * debt at that cap is charged 40 (4%).
  */
 
 contract Asset {
@@ -65,7 +65,7 @@ contract Lending {
 
     function repay(uint256 totalPayable) external {
         uint256 platformFee;
-        // @> VULN:
+        // fee = repayGraceFee basis points of totalPayable (400 = 4%)
         platformFee += (totalPayable * repayGraceFee) / PRECISION;
         feeCharged = platformFee;
         token.transferFrom(msg.sender, feeTo, platformFee);

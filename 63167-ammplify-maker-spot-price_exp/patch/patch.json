@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 4,
     "title": "Fix: the deposit is valued at the TWAP, not the pushed-down spot price",
-    "text": "`bug.depositMaker(100)` now prices the deposit at `max(spotPrice, twapPrice)`. The swap just moved the spot price to 1, but the TWAP still holds the pre-swap 100, so the deposit is valued at 100 * 100 = 10000. The check `== 100` is false and `success` stays false."
+    "text": "The changed code is `depositMaker` in `Vulnerable`, line 7 of this file (marked +): it now returns `amount * max(spotPrice, twapPrice)`. The exploit creates `Vulnerable` itself and the Playground has no separate source view for that instance, so the marker sits on the exploit line that calls it. The swap just moved the spot price to 1, but the TWAP still holds the pre-swap 100, so `bug.depositMaker(100)` is valued at 100 * 100 = 10000. The check `== 100` is false and `success` stays false."
   },
   "story": [
     {
@@ -47,7 +47,7 @@
       "line": 19,
       "occurrence": 4,
       "title": "Fix: the deposit is priced at the larger of spot and TWAP",
-      "text": "`bug.depositMaker(100)` takes `max(1, 100) = 100` as the price and values the deposit at 10000, the same as without the swap."
+      "text": "`bug.depositMaker(100)` runs the patched line 7 of `Vulnerable` (marked + above): it takes `max(1, 100) = 100` as the price and values the deposit at 10000, the same as without the swap. The marker is on this calling line because the created `Vulnerable` has no source view of its own."
     },
     {
       "contract": "exploit",

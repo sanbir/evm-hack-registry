@@ -109,8 +109,8 @@ contract BuyBurner {
         address[] memory path = new address[](2);
         path[0] = token0;
         path[1] = token1;
-        uint256[] memory returnedParam = router.getAmountsOut(tokenAmount, path); // @> VULN: spot reserves set the floor
-        // FIX: take amountOutMin from the caller, or quote a TWAP / Chainlink price.
+        uint256[] memory returnedParam = router.getAmountsOut(tokenAmount, path); // spot quote: a view helper only, buy() no longer uses it
+        // The swap floor now comes from buy()'s minBeamOut argument, set before the transaction.
         return returnedParam[1];
     }
 

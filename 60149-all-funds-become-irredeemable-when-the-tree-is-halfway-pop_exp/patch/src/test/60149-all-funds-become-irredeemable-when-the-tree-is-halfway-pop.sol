@@ -36,7 +36,7 @@ contract MiniMerkleBuggy {
     uint256 public leafCount;
 
     // Loop bound the buggy caller feeds insertOne(). For a >half-full tree this
-    // is one level short of the true root level, so the top root is dropped.
+    // is one level short of the true root level; insertOne stores the top root one level up.
     uint256 internal constant TWO_POWER = 3;
 
     function hash(uint256 a, uint256 b) internal pure returns (uint256) {
@@ -161,6 +161,6 @@ contract Exploit {
         // Non-fund-to-attacker harm: every commitment is un-nullifiable, so all
         // deposited funds are permanently locked. Mint a MARKER == locked amount
         // to the SINK to record the magnitude of the loss.
-        marker.mint(SINK, totalLocked);
+        marker.mint(SINK, allFundsLocked ? totalLocked : 0);
     }
 }

@@ -14,7 +14,9 @@
       "address": "0xde698b5bbb4a12ddf2261bbdf8e034af34399999",
       "chainId": 56,
       "contractName": "AbsToken",
-      "files": ["AbsToken.sol"]
+      "files": [
+        "AbsToken.sol"
+      ]
     }
   ],
   "test": "test/ARK_patch.sol",
@@ -24,10 +26,11 @@
     "label": "Reverts on the first burn call (the function is no longer public): the pair keeps its 1,136.43 ARK and 377.20 WBNB, the attacker gains nothing"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 60,
-    "title": "Fix: the burn is no longer callable from outside",
-    "text": "The exploit sends the same `autoBurnLiquidityPairTokens()` call as before, but in the patched ARK that function is `internal`. No public function matches the selector and the token has only a `receive()`, so the call reverts with empty data and `run()` reverts with it. The pair's ARK reserve is never touched."
+    "contract": "0xde698b5bbb4a12ddf2261bbdf8e034af34399999",
+    "file": "AbsToken.sol",
+    "line": 280,
+    "title": "Fix: no public burn for the call to land on",
+    "text": "The exploit sends the same `autoBurnLiquidityPairTokens()` call, and ARK's function dispatcher (shown on the `contract AbsToken` line) looks for a public function with that selector. In the patched ARK the burn is `internal`, so nothing matches; the token has only a `receive()`, so the call reverts with empty data and `run()` reverts with it. The fixed line itself (`function autoBurnLiquidityPairTokens() internal`) never runs from outside, which is the point: the burn now happens only from a sell in `_transfer()`, at most once per hour, and the pair's ARK reserve is never touched."
   },
   "story": [
     {

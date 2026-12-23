@@ -124,7 +124,7 @@ abstract contract TrustedCodehashAccess {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VULNERABLE StakeManager (audited/pre-fix state). Exploit-path functions and
+// PATCHED StakeManager (fix 5e93ecb applied). Exploit-path functions and
 // their internals are VERBATIM; Pausable/Emergency reduced to real boolean gates.
 // ─────────────────────────────────────────────────────────────────────────────
 contract StakeManager is TrustedCodehashAccess {
@@ -233,7 +233,7 @@ contract StakeManager is TrustedCodehashAccess {
         _updateGlobalState();
         address[] memory accountVaults = vaults[account];
         uint256 redeemed = 0;
-        for (uint256 i = 0; i < accountVaults.length; i++) { // @> unbounded loop over attacker-inflated array → OOG DoS
+        for (uint256 i = 0; i < accountVaults.length; i++) { // unchanged: vaults[account] now grows only through the vault factory
             _updateVault(accountVaults[i], false);
             VaultData storage vault = vaultData[accountVaults[i]];
 

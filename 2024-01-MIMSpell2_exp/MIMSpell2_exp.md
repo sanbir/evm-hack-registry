@@ -493,8 +493,8 @@ _shared/run_poc.sh 2024-01-MIMSpell2_exp --match-path test/MIMSpell2_patch.sol -
 | `test_patched_borrowAndRepayStillWork` (functionality) | PASS: a third party repays half a borrower's debt (13.69 MIM, `elastic` and `base` both drop); a new user posts 1.2753 yvCurve-3Crypto, borrows 500 MIM and repays it in full |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed master. "Go to the fix" stops on the exploit's `repayForAll` call, which now
-reverts.
+same attack against the fixed master. "Go to the fix" stops in the CauldronV4 master on its contract
+declaration, where the function dispatcher runs: it finds no `repayForAll` selector and reverts with empty data.
 
 ---
 

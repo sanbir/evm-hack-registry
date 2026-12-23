@@ -74,8 +74,8 @@ contract MiniToken is IERC20 {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VULNERABLE contract — testFinalizeSettlement() is the finding's verbatim body,
-// unprotected `external`. purchase() is guarded by require(!settlementFinalized).
+// PATCHED contract — the public testFinalizeSettlement() hook is removed (see FIX
+// below). purchase() is guarded by require(!settlementFinalized).
 // ─────────────────────────────────────────────────────────────────────────────
 contract HarTokenSale {
     IERC20 public paymentToken;

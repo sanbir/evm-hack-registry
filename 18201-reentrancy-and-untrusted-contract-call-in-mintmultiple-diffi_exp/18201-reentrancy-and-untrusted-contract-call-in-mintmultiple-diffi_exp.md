@@ -145,8 +145,10 @@ forge test --offline -vv
 | `test_patched_mintMultipleAndMintStillWork` (vault still works) | PASS: `mintMultiple` with two honest assets pulls 100 and 250 and settles the imbalance to 0; the lock is released, so two later `mint` calls succeed (`rebaseCount` 2, imbalance 10) |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the guarded vault. "Go to the fix" stops on the `mintMultiple` call that now
-reverts.
+same attack against the guarded vault. "Go to the fix" stops on the `mintMultiple` call in
+`Exploit` (line 76) that now reverts. `VaultCore` is created during the run and has no separate
+source view, so the guard itself sits higher up in the same file: `nonReentrant` on lines 12
+and 24, and the check that reverts on line 42.
 
 ## How to reproduce
 

@@ -67,8 +67,9 @@ The browser Playground replays the same synthetic opcode-for-opcode and measures
 
 **Credit the amount the deposit pool reports instead of a same-call balance diff.**
 `receiveFromDepositPool` now takes an `amount` argument from the deposit pool and adds it to
-`claimableAssets[asset]`. The rest of the vault is unchanged: same storage layout, same
-`onlyDepositPool` guard, same `AssetsReceivedFromDepositPool` event and the same `claim` path.
+`claimableAssets[asset]`, and the deposit pool passes the amount it transferred. The rest of the
+vault is unchanged: same storage layout, same `onlyDepositPool` guard, same
+`AssetsReceivedFromDepositPool` event and the same `claim` path.
 
 ```diff
 -    function receiveFromDepositPool(address asset) external onlyDepositPool {
@@ -87,30 +88,31 @@ The browser Playground replays the same synthetic opcode-for-opcode and measures
      }
 ```
 
-The patched copy of the PoC's `Exploit` (the deposit pool in this model) still sends the same
-one-argument `receiveFromDepositPool(address)` calldata. It goes through a one-function
-interface appended to the file, because the patched vault no longer declares that function:
+The other side of the fix is the caller. In this PoC the `Exploit` contract plays the deposit
+pool, so its call now passes the amount it just transferred, as the deposit pool's
+`transferAssetToUnstakingVault` would after the fix:
 
 ```diff
 -        vault.receiveFromDepositPool(address(asset));
-+        IElytraUnstakingVaultV1Old(address(vault)).receiveFromDepositPool(address(asset));
++        vault.receiveFromDepositPool(address(asset), AMOUNT);
 ```
 
 **Why it stops the exploit.** The vulnerable vault measured the transfer with two balance reads
 inside the same call, after the pool had already moved the tokens, so it credited 0 while
 10e18 WHYPE sat in the vault and every claim paid 0. With the fix the credit no longer depends
 on a balance diff: a pool that passes the transferred amount gets the full 10e18 credited and
-the withdrawer claims all of it. The PoC's run, which still sends the old one-argument call,
-finds no matching function and no fallback in the patched vault, so the call reverts with empty
-data and `run()` reverts with it: the vault holds 0 WHYPE, `claimableAssets` is 0 and the sink
-holds 0 LOCKED-WHYPE (10e18 in the vulnerable run).
+the withdrawer claims all of it. In the PoC's run the pool moves 10e18 WHYPE in and reports it,
+so `claimableAssets` becomes 10e18 and the PoC's own `require(buggyClaimable == 0, ...)` fails:
+`run()` reverts with "claimable must stay 0 under the bug", nothing is stranded and the sink holds
+0 LOCKED-WHYPE (10e18 in the vulnerable run).
 
 **Provenance.** This is the [Pashov Audit Group report's](https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md)
 recommendation for C-01: take an explicit `amount` from the deposit pool and add it to
 `claimableAssets`. The report marks the finding Resolved and lists a fixes-review commit
 (`0722d6f`) in `ElytraProtocol/contracts`, but that repository is not public, so the shipped
 code could not be checked. The recommendation's sample drops the event; the patch keeps it and
-emits the credited amount.
+emits the credited amount. The only change outside the vault is the deposit pool's call, which
+the new signature requires.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol](patch/src/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol);
@@ -124,10 +126,10 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_receivedAlwaysZero_assetsLockedForever` (control, original code) | PASS: `claimableAssets` stays 0, the claim pays 0, 10e18 WHYPE locked in the vault, 10e18 LOCKED-WHYPE at the sink |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; vault holds 0 WHYPE, `claimableAssets` 0, sink 0 LOCKED-WHYPE |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with "claimable must stay 0 under the bug" because 10e18 was credited; afterwards the vault holds 0 WHYPE and the sink 0 LOCKED-WHYPE |
 | `test_patched_depositPoolCreditsAndUserClaimsFull` | PASS: the pool transfers 10e18 and reports it; 10e18 is credited and the withdrawer claims all of it, nothing stranded |
 | `test_patched_batchesAccumulateAndOnlyDepositPoolCredits` | PASS: 3e18 + 7e18 batches accumulate to 10e18 and are paid out; an outside caller is rejected with `not deposit pool` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed vault. "Go to the fix" stops on the deposit pool's
-`receiveFromDepositPool(asset)` call, which now reverts.
+same run against the fixed vault. "Go to the fix" stops in the vault on `uint256 received = amount;`,
+which credits the 10 WHYPE the pool transferred.

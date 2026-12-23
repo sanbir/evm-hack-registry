@@ -110,7 +110,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `owner checked`; replayed setup, `validate(key1, SCW2)` is false and SCW1 still owns `key1` |
 | `test_patched_ownerWalletStillValidates` (functionality) | PASS: SCW1 validates `key1`; SCW2 is rejected; an uninstalled key is rejected |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops when `validate(key1, SCW2)` returns false.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" jumps to the patched `return` in `SessionModule.validate`, where `wallet == sessionOwner[key]` is false for SCW2, so `validate(key1, SCW2)` returns false.
 
 ## How to reproduce
 

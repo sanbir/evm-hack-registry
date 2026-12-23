@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 2,
     "title": "Fix: the withdrawal debits the 10 underlying the shares are worth",
-    "text": "`bug.withdraw(10)` now computes `r = 10 * 100 / 100 = 10` before burning, then burns the 10 shares and subtracts `r` from `assets`, so both drop from 100 to 90. On the original code only the shares were burned and `assets` stayed at 100."
+    "text": "This call runs the patched `Vulnerable.withdraw`, line 7 of this file (marked as changed above): it computes `r = 10 * 100 / 100 = 10` before burning, burns the 10 shares and subtracts `r` from `assets`, so both drop from 100 to 90. On the original code only the shares were burned and `assets` stayed at 100. `Vulnerable` is created by the exploit's constructor and has no source view of its own, so the step stops on this call."
   },
   "story": [
     {

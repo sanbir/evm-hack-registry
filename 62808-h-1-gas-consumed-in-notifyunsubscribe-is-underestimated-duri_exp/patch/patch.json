@@ -22,10 +22,10 @@
     "label": "Reverts with \"notify must exceed 300k gas stipend\": the unsubscribe cleanup now fits the Notifier's 300k cap, so no force-unsubscribe can leave phantom gauge liquidity"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 126,
-    "title": "Fix: the unsubscribe cleanup is now cheap",
-    "text": "This call runs DailyEpochGauge.unsubscribeHeavy(), which on the patched gauge no longer walks 80 days x 8 incentives to sync and accrue rewards. It only removes the position's liquidity and state (rewards are forfeited), so the whole notifyUnsubscribe costs well under 100k gas instead of more than 1.2M, comfortably inside the 300k stipend the Uniswap Notifier gives it."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "occurrence": 3,
+    "title": "Fix: this cleanup now only removes liquidity and state",
+    "text": "This is the gauge's `unsubscribeHeavy()` frame, called by the adapter's `notifyUnsubscribe()` (the gauge's first two entries are the exploit's `subscribed()` and `poolLiquidity()` reads). On the patched gauge the 80-day x 8-incentive reward walk is gone: after the FIX comment (lines 48-50) it runs only `poolLiquidity[pid] -= liq;` (line 51) and clears the position (lines 52-53); unclaimed rewards are forfeited, as in Deli's fix. The exploit creates the gauge at run time and the Playground has no source map for it, so the Source pane shows it as bytecode only; the changed lines are 42-53 of the same file (View the fix). The gauge call now costs 21,505 gas (patch test), far below the Notifier's 300k cap."
   },
   "story": [
     {
@@ -37,8 +37,14 @@
     {
       "contract": "exploit",
       "line": 126,
-      "title": "Fix: the cleanup the attack relies on is now cheap",
-      "text": "The exploit measures a full notifyUnsubscribe. On the patched gauge it removes the liquidity and position state without the multi-day reward walk, so it finishes far below 300k gas."
+      "title": "The exploit measures a full notifyUnsubscribe",
+      "text": "As before, run() calls the adapter's notifyUnsubscribe for token 2 with unlimited gas to measure what the cleanup costs."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "occurrence": 3,
+      "title": "Fix: the gauge cleanup only removes liquidity and state",
+      "text": "The adapter calls the gauge's unsubscribeHeavy(). On the patched gauge it no longer walks 80 days x 8 incentives; it subtracts the liquidity and clears the position (lines 51-53), so it finishes far below 300k gas."
     },
     {
       "contract": "exploit",

@@ -110,30 +110,29 @@ Write `nodeStakeCache` only after `completeValidatorWeightUpdate` succeeds. Unti
 
 ## Fix
 
-**Write the stake cache only after P-Chain confirmation.** `initializeValidatorStakeUpdate` now stores `newStake` in `pendingStake` and leaves `nodeStakeCache` unchanged. `completeStakeUpdate` writes `nodeStakeCache[currentEpoch + 1]` after confirmation. The `pendingStake` mapping is appended after `nodePendingUpdate`. `MiddlewareFixed` is unchanged.
+**Write the stake cache only after P-Chain confirmation.** `initializeValidatorStakeUpdate` now stores `newStake` in `pendingStake` (and sets the pending flag, in one tuple assignment) and leaves `nodeStakeCache` unchanged. `completeStakeUpdate` writes `nodeStakeCache[currentEpoch + 1]` after confirmation. The `pendingStake` mapping is appended after `nodePendingUpdate`. `MiddlewareFixed` is unchanged.
 
 ```diff
      mapping(bytes32 => bool) public nodePendingUpdate;
 +    mapping(bytes32 => uint256) public pendingStake;
  
      function initializeValidatorStakeUpdate(uint256 newStake) external {
--        uint48 currentEpoch = getCurrentEpoch();
-         nodePendingUpdate[validationID] = true;
--        // FIX: store newStake in _pendingStake and write nodeStakeCache only in completeStakeUpdate
--        // @> VULN: next-epoch stake is cached before the P-Chain confirms the weight update
--        nodeStakeCache[currentEpoch + 1][validationID] = newStake;
 +        // FIX: store newStake in pendingStake; write nodeStakeCache only in completeStakeUpdate
-+        pendingStake[validationID] = newStake;
-     }
++        (pendingStake[validationID], nodePendingUpdate[validationID]) = (newStake, true);
++    }
 +
 +    function completeStakeUpdate() external {
 +        require(nodePendingUpdate[validationID], "no pending");
-+        uint48 currentEpoch = getCurrentEpoch();
+         uint48 currentEpoch = getCurrentEpoch();
+-        nodePendingUpdate[validationID] = true;
+-        // FIX: store newStake in _pendingStake and write nodeStakeCache only in completeStakeUpdate
+-        // @> VULN: next-epoch stake is cached before the P-Chain confirms the weight update
+-        nodeStakeCache[currentEpoch + 1][validationID] = newStake;
 +        // FIX: cache the new stake only after the P-Chain confirms
 +        nodeStakeCache[currentEpoch + 1][validationID] = pendingStake[validationID];
 +        nodePendingUpdate[validationID] = false;
 +        delete pendingStake[validationID];
-+    }
+     }
 ```
 
 **Why it stops the exploit.** The run seeds the node at 10 ether, requests 50 ether, then requires the epoch-2 cache to equal 50 ether. With the fix that cache stays 10 ether, so `require(cachedStake == NEW_STAKE, "unconfirmed stake cached")` reverts. The whole `run()` is rolled back: no reward is paid and the operator receives 0 extra RWD. After confirmation, `completeStakeUpdate` writes 50 ether into the following epoch, and a later reward pays 5 RWD.
@@ -152,4 +151,4 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `unconfirmed stake cached`; operator balance 0; epoch-2 cache stays 10 ether and `pendingStake` holds 50 ether |
 | `test_patched_rewardUsesConfirmedStakeUntilComplete` (functionality) | PASS: pending update pays 1 RWD; after `completeStakeUpdate`, epoch 3 pays 5 RWD |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed middleware. "Go to the fix" stops on the epoch-2 cache read, which now returns the confirmed 10 ether.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed middleware. "Go to the fix" stops in `Middleware.initializeValidatorStakeUpdate` on the line that stores 50 ether in `pendingStake`; the epoch-2 cache is left at the confirmed 10 ether.

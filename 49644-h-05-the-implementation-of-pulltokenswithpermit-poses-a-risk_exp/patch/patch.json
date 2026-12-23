@@ -22,10 +22,10 @@
     "label": "Reverts on the permit pull: nothing is pulled into the router or swept, the attacker gets 0 BAKER"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 145,
-    "title": "Fix: the router no longer spends a permit",
-    "text": "The exploit sends the same `pullTokensWithPermit(victim, 1000, …, v, r, s)` call as before, but the patched VaultRouter has no such function and no fallback. The call reverts with empty data and `run()` reverts with it, so the permit is never applied, nothing is transferred to the router and there is nothing to sweep."
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: the router has no permit pull left",
+    "text": "The fix deletes `pullTokensWithPermit` from `VaultRouter` (the removed lines sat where the `// FIX` comment now is, at lines 94-95), so no line of it can run. This frame is the router's function dispatcher, which execution enters at `contract VaultRouter {`: it finds no function for the `pullTokensWithPermit` selector and, with no fallback, reverts with empty data. The permit is never applied, nothing is transferred to the router and `sweepTokens` is never reached."
   },
   "story": [
     {
@@ -47,10 +47,10 @@
       "text": "Same selector, same owner, amount and signature as in the vulnerable run."
     },
     {
-      "contract": "exploit",
-      "line": 145,
-      "title": "Fix: the call reverts",
-      "text": "The router no longer has `pullTokensWithPermit`, so the call reverts with empty data. No permit is applied, the victim's nonce stays 0, and `sweepTokens` is never reached: the attacker ends with 0 BAKER."
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: the router has no such function",
+      "text": "`pullTokensWithPermit` was removed, so the router's dispatcher finds no match for the selector and reverts with empty data. No permit is applied, the victim's nonce stays 0, and `run()` reverts before `sweepTokens`: the attacker ends with 0 BAKER."
     }
   ]
 }

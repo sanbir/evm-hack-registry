@@ -11,7 +11,7 @@ pragma solidity ^0.8.24;
     domain A is accepted on every chain deployment, enabling cross-chain
     replay at matching nonces and unauthorized EURF transfers.
 
-    Vulnerable _verifySig body preserved (@> VULN).
+    Patched copy: _verifySig checks the domain separator (see FIX).
     ECDSA signatures are supplied via setDualSig (playground setup / forge vm.sign).
 //////////////////////////////////////////////////////////////////////////*/
 

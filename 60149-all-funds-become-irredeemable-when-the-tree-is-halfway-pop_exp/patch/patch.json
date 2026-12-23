@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Store the root computed at the top level once the tree is past halfway",
-  "summary": "When an insert reaches the top level on the right-hand branch, `insertOne` now writes the hash it just computed, which is the root of the whole tree, to `tree[twoPower + 1]` instead of only keeping it in the local `prevHash`. A tree that is more than half full then publishes its real root, so every commitment can be proven against it. One line is added; storage layout and interface are unchanged.",
+  "summary": "When an insert reaches the top level on the right-hand branch, `insertOne` now writes the hash it just computed, which is the root of the whole tree, to `tree[twoPower + 1]` instead of only keeping it in the local `prevHash`. A tree that is more than half full then publishes its real root, so every commitment can be proven against it. One line is added to `insertOne`; storage layout and interface are unchanged.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/Hinkal-Protocol/Hinkal-Contracts-Circuits/blob/e3a8f672caff1621aaf46f2a35864c9ad6bd7789/contracts/Merkle.sol#L77-L91",
-    "note": "Quantstamp recommended updating insertOne()/insertTwo() so tree[twoPower] holds the correct root once the tree is more than half full; Hinkal marked it Fixed in commit cea4d112 (\"Updated insert methods to have root update when tree is at least half full\"). That commit is not public, but Hinkal's published Merkle.sol shows the shipped change: the store branch is taken for `currentNodeIndex % 2 == 0 || currentNodeIndex == 1`, i.e. the root node (heap index 1) is written to storage instead of being cached as a right child. Hinkal numbers nodes heap-style (leaves start at 2^(LEVELS-1)), so its loop visits the root level. The PoC's reduction numbers leaves from 0 and its loop stops one level below the root, where the top-level right-hand hash is already the root; the literal `|| currentNodeIndex == 1` would there overwrite tree[3] with a half-subtree hash. The patch therefore applies the shipped fix's intent in the reduction's terms: on the top level's right-hand branch, store the computed root in tree[twoPower + 1] (tree[4], the level the PoC reads). Only line 57's `@>` marker comment changes and line 58 is added."
+    "note": "Quantstamp recommended updating insertOne()/insertTwo() so tree[twoPower] holds the correct root once the tree is more than half full; Hinkal marked it Fixed in commit cea4d112 (\"Updated insert methods to have root update when tree is at least half full\"). That commit is not public, but Hinkal's published Merkle.sol shows the shipped change: the store branch is taken for `currentNodeIndex % 2 == 0 || currentNodeIndex == 1`, i.e. the root node (heap index 1) is written to storage instead of being cached as a right child. Hinkal numbers nodes heap-style (leaves start at 2^(LEVELS-1)), so its loop visits the root level. The PoC's reduction numbers leaves from 0 and its loop stops one level below the root, where the top-level right-hand hash is already the root; the literal `|| currentNodeIndex == 1` would there overwrite tree[3] with a half-subtree hash. The patch therefore applies the shipped fix's intent in the reduction's terms: on the top level's right-hand branch, store the computed root in tree[twoPower + 1] (tree[4], the level the PoC reads). In MiniMerkleBuggy only line 57's `@>` marker comment and the line-39 comment change and line 58 is added. Outside the fix, the patched copy's `run()` mints the LOCKED-DEPOSIT marker only when `allFundsLocked` is true (line 164): the original mints `totalLocked` unconditionally, which would report 10 ETH locked even when the root is published. The deposits themselves are unchanged."
   },
   "targets": [
     {
@@ -18,8 +18,8 @@
   "test": "test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop_patch.sol",
   "outcome": {
     "type": "no-profit",
-    "maxProfitWei": "10000000000000000000",
-    "label": "Completes: the published root tree[4] is the real root of the 10 commitments (allFundsLocked = false), so all 10 deposits stay provable and redeemable. The LOCKED-DEPOSIT marker still reads 10 because run() mints totalLocked unconditionally, whether or not the root was stored"
+    "maxProfitWei": "0",
+    "label": "Completes: the published root tree[4] is the real root of the 10 commitments (allFundsLocked = false), so all 10 deposits stay provable and redeemable; the LOCKED-DEPOSIT marker is 0"
   },
   "fix": {
     "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
@@ -60,7 +60,13 @@
       "contract": "exploit",
       "line": 157,
       "title": "Published root is set: nothing is locked",
-      "text": "`publishedRoot = tree(4)` is now the real root (the same value an independent rebuild of the tree gives), so `allFundsLocked` is false and every commitment has a valid membership proof. The marker mint that follows still records 10 ETH, because `run()` mints it unconditionally."
+      "text": "`publishedRoot = tree(4)` is now the real root (the same value an independent rebuild of the tree gives), so `allFundsLocked` is false and every commitment has a valid membership proof."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Nothing locked: marker is 0",
+      "text": "`allFundsLocked` is false, so `run()` mints 0 LOCKED-DEPOSIT to the probe instead of the 10 the vulnerable run records. All 10 ETH of deposits stay redeemable."
     }
   ]
 }

@@ -87,7 +87,8 @@ how the records are actually stored:
 **Filter the source chain's cross-chain borrows by destEid, not srcEid.** One condition in
 `LendStorage.borrowWithInterest()` changes: a `crossChainBorrows` record counts when
 `destEid == currentEid`, which is how the source chain stores it. The collaterals branch,
-the storage layout and the external interface are unchanged.
+the storage layout and the external interface are unchanged. The patched copy of the PoC
+also changes one harness line (below), not part of the fix.
 
 ```diff
              for (uint256 i = 0; i < borrows.length; i++) {
@@ -107,9 +108,19 @@ the storage layout and the external interface are unchanged.
 **Why it stops the exploit.** The attack relies on the liquidator reading 0 debt for a borrow
 recorded as `srcEid = ChainB, destEid = ChainA`. With the fix the record matches on `destEid`,
 `borrowWithInterest()` returns the real 1,000e18, and `tryLiquidate()` seizes the full
-1,000e18 from the borrower, who keeps 0. The run still completes: the PoC seizes to the same
-sink address it uses for "kept" funds, so the sink holds 1,000e18 in both versions, but in the
-patched run it got there through the liquidation.
+1,000e18 from the borrower, who keeps 0. The run still completes, and the kept-funds sink
+(the measured profit) ends with 0 instead of 1,000e18.
+
+The original PoC passes the kept-funds sink as the liquidation's seize address too, so the
+sink would read 1,000e18 in both versions. In the patched copy, the `Exploit` seizes to the
+`Liquidator` instead, so the sink counts only what the borrower kept:
+
+```diff
+-        // Liquidation attempt: reads 0 debt (bug) → no seizure.
+-        liquidator.tryLiquidate(address(this), address(lToken), SINK);
++        // Liquidation attempt: seized debt goes to the liquidator, not the kept-funds sink.
++        liquidator.tryLiquidate(address(this), address(lToken), address(liquidator));
+```
 
 **Provenance.** The main Sherlock issue (#831) has no mitigation. Its duplicate
 [#299](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/299)
@@ -129,7 +140,7 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_attacker_evadesLiquidation` (control, original code) | PASS: reported debt 0 against a real 1,000e18 borrow; liquidation skipped, principal kept |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reported debt 1,000e18; the liquidator's `transferFrom(borrower, sink, 1,000e18)` fires; borrower keeps 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reported debt 1,000e18; the liquidator's `transferFrom(borrower, liquidator, 1,000e18)` fires; borrower keeps 0, kept-funds sink 0 |
 | `test_patched_liquidatesUnderwaterBorrowerWithInterest` (functionality) | PASS: index 1.1 → debt 1,100e18, liquidation seizes 1,100e18 |
 | `test_patched_otherChainRecordsAndHealthyAccountsUnaffected` (functionality) | PASS: a record with `destEid = ChainB` is still excluded (debt 250e18 of 1,250e18 recorded); an account with no debt reads 0 and is not liquidated |
 

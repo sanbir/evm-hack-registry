@@ -23,10 +23,10 @@
     "label": "Reverts with BLSCommitteeKeyNotRegistered: no forged price is written and no USDC is borrowed"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 222,
-    "title": "Fix: the zero-signature proof is rejected before the pairing check",
-    "text": "verifyOracleProofV2 hands the root, sigs=[0,0] and committee 2 to requireHashVerified_V2. Committee 2 has no registered key, so the lookup returns four zero coordinates (the G2 identity). The patched verifier now checks for that first and reverts with BLSCommitteeKeyNotRegistered before calling the pairing precompile; a zero signature against a registered key would revert with BLSIdentitySignature. The revert unwinds the whole attack: no price is written for pair 425 and borrowUSDC never runs."
+    "contract": "0x700b3ca0f77be9547d6c3f4a23438f08b7a726c5",
+    "occurrence": 2,
+    "title": "Fix: the patched verifier rejects committee 2's missing key",
+    "text": "This step is the patched VulnerableSupraVerifier (0x700b…26c5) entering requireHashVerified_V2, called by verifyOracleProofV2 (occurrence 2: its first entry is its own deployment). The page has no source map for the contracts the exploit deploys, so the Source pane shows bytecode here; the fixed lines are 107-108 of test/2026-07-BonzoLend.sol, shown in View the fix. Line 107 loads committee 2's key, which is four zero coordinates because no key was ever registered, and line 108 reverts with BLSCommitteeKeyNotRegistered before the pairing precompile is called. The revert unwinds the whole attack: no price is written for pair 425 and borrowUSDC never runs."
   },
   "story": [
     {
@@ -50,8 +50,14 @@
     {
       "contract": "exploit",
       "line": 222,
-      "title": "Fix: the zero-signature update reverts",
-      "text": "verifyOracleProofV2 with sigs=[0,0], committee 2, pair 425 and price 1e30 reaches the patched requireHashVerified_V2, which reverts with BLSCommitteeKeyNotRegistered: committee 2 has no registered key. Nothing reaches the pairing precompile, no forged price is stored, and the 6,634,528.202695 USDC borrow never happens."
+      "title": "The zero-signature update is sent",
+      "text": "verifyOracleProofV2 is called with sigs=[0,0], committee 2, pair 425 and price 1e30, exactly as in the vulnerable run. The oracle passes the root and signature on to the patched verifier."
+    },
+    {
+      "contract": "0x700b3ca0f77be9547d6c3f4a23438f08b7a726c5",
+      "occurrence": 2,
+      "title": "Fix: the verifier reverts with BLSCommitteeKeyNotRegistered",
+      "text": "requireHashVerified_V2 (fixed lines 107-108, bytecode only on this page) finds no registered key for committee 2 and reverts before the pairing precompile. No forged price is stored, and the 6,634,528.202695 USDC borrow never happens."
     }
   ]
 }

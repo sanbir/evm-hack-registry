@@ -8,27 +8,25 @@
  
      constructor() {
          validationID = bytes32(uint256(1));
-@@ -74,12 +75,19 @@
+@@ -74,11 +75,17 @@
      }
  
      function initializeValidatorStakeUpdate(uint256 newStake) external {
--        uint48 currentEpoch = getCurrentEpoch();
-         nodePendingUpdate[validationID] = true;
--        // FIX: store newStake in _pendingStake and write nodeStakeCache only in completeStakeUpdate
--        // @> VULN: next-epoch stake is cached before the P-Chain confirms the weight update
--        nodeStakeCache[currentEpoch + 1][validationID] = newStake;
 +        // FIX: store newStake in pendingStake; write nodeStakeCache only in completeStakeUpdate
-+        pendingStake[validationID] = newStake;
-     }
++        (pendingStake[validationID], nodePendingUpdate[validationID]) = (newStake, true);
++    }
 +
 +    function completeStakeUpdate() external {
 +        require(nodePendingUpdate[validationID], "no pending");
-+        uint48 currentEpoch = getCurrentEpoch();
+         uint48 currentEpoch = getCurrentEpoch();
+-        nodePendingUpdate[validationID] = true;
+-        // FIX: store newStake in _pendingStake and write nodeStakeCache only in completeStakeUpdate
+-        // @> VULN: next-epoch stake is cached before the P-Chain confirms the weight update
+-        nodeStakeCache[currentEpoch + 1][validationID] = newStake;
 +        // FIX: cache the new stake only after the P-Chain confirms
 +        nodeStakeCache[currentEpoch + 1][validationID] = pendingStake[validationID];
 +        nodePendingUpdate[validationID] = false;
 +        delete pendingStake[validationID];
-+    }
+     }
  }
  
- contract MiddlewareFixed {

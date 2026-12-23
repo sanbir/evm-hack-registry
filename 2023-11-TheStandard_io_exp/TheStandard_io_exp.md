@@ -479,8 +479,10 @@ _shared/run_poc.sh 2023-11-TheStandard_io_exp --match-path test/TheStandard_io_p
 | `test_patched_indebtedVaultRejectsUnderpayingPool` (functionality) | PASS: the same kind of vault swapping into the attacker's mis-priced pool reverts and keeps its 1 WBTC |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" jumps to the attacker's `vault.swap(...)` call,
-where the patched vault's minimum-output check makes the router revert with `Too little received`.
+same attack against the fixed code. "Go to the fix" jumps to `new SmartVaultV2(...)` in the patched
+`SmartVaultDeployerV2`, the line that creates the attacker's vault from the fixed code (the Playground
+shows no source for a vault created mid-run, so the `SmartVaultV2.sol` change itself is under "View
+the fix"); that vault's `swap()` later makes the router revert with `Too little received`.
 
 ---
 

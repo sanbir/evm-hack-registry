@@ -69,7 +69,12 @@ Every user who approved Blueprint for a payment token can lose the full allowanc
 
 ## Fix
 
-**Make payWithERC20 internal.** `payWithERC20` changes from `public` to `internal`, the one-line change Crestal shipped in [crestal-omni-contracts pull 16](https://github.com/crestalnetwork/crestal-omni-contracts/pull/16) (commit `37ed043`). `fromAddress` stays a parameter. The storage layout and the rest of the function body are unchanged. The patched `Exploit` still sends the pre-fix selector, through a one-function interface, because `Payment` no longer exposes `payWithERC20`.
+**Make payWithERC20 internal.** `payWithERC20` changes from `public` to `internal`, the one-line change Crestal shipped in [crestal-omni-contracts pull 16](https://github.com/crestalnetwork/crestal-omni-contracts/pull/16) (commit `37ed043`). `fromAddress` stays a parameter. The storage layout and the rest of the function body are unchanged; the only other edits drop the two `// @> VULN` comments. The patched `Exploit` still sends the pre-fix selector, through a one-function interface, because `Payment` no longer exposes `payWithERC20`.
+
+```diff
+-        require(token.transferFrom(from, to, amount), "safeTransferFrom"); // @> VULN: public payWithERC20 inlines this pull of any approved fromAddress
++        require(token.transferFrom(from, to, amount), "safeTransferFrom");
+```
 
 ```diff
 -    function payWithERC20(address erc20TokenAddress, uint256 amount, address fromAddress, address toAddress) public {
@@ -79,8 +84,9 @@ Every user who approved Blueprint for a payment token can lose the full allowanc
          require(toAddress != address(0), "Invalid to address");
          require(amount > 0, "Amount must be greater than 0");
          IERC20 token = IERC20(erc20TokenAddress);
-         token.safeTransferFrom(fromAddress, toAddress, amount); // @> VULN: public pull of any payer who approved this contract
+-        token.safeTransferFrom(fromAddress, toAddress, amount); // @> VULN: public pull of any payer who approved this contract
 -        // FIX: make payWithERC20 internal and set fromAddress = msg.sender
++        token.safeTransferFrom(fromAddress, toAddress, amount);
 +        // FIX: internal: only this contract's own code can pull an approved payer.
      }
 ```
@@ -107,7 +113,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; victim keeps `1000000000000000000000`, attacker balance 0, allowance stays `1000000000000000000000` |
 | `test_patched_honestPaymentStillWorks` (functionality) | PASS: a child contract pays 250 USDC from the caller; user left with `750000000000000000000`, recipient holds `250000000000000000000`; the old selector reverts with empty data and that leftover stays put |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `payWithERC20` call in `run()`, which reverts with empty data.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `contract Payment {`, the line Payment's function dispatcher maps to: no external function matches the `payWithERC20` selector there, so Payment reverts with empty data. The changed `payWithERC20` (now `internal`) never runs.
 
 ## How to reproduce
 

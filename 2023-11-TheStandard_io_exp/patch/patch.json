@@ -14,7 +14,9 @@
       "address": "0xcf0cff5283ca10cb44a68417165530b5e8cffa14",
       "chainId": 42161,
       "contractName": "SmartVaultDeployerV2",
-      "files": ["contracts/SmartVaultV2.sol"]
+      "files": [
+        "contracts/SmartVaultV2.sol"
+      ]
     }
   ],
   "test": "test/TheStandard_io_patch.sol",
@@ -24,10 +26,11 @@
     "label": "Reverts with \"Too little received\": no EUROs minted, the vault keeps its 10 WBTC, the whole transaction unwinds"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 152,
-    "title": "Fix: the vault's swap now has a minimum output",
-    "text": "The patched SmartVaultV2.swap() computes calculateMinimumAmountOut() first. The vault owes 291,450 EUROs (290,000 + 0.5% fee), so at 110% it needs 320,595 EUR of collateral; swapping away all 10 WBTC leaves nothing, so the PAXG out must be worth 320,595 EUR by itself: about 175 PAXG at the Chainlink price. The attacker's pool pays 99,999,998,982 wei of PAXG (about 0.0000001 PAXG), and the Uniswap router reverts with \"Too little received\". The revert unwinds the whole flash-loan callback."
+    "contract": "0xcf0cff5283ca10cb44a68417165530b5e8cffa14",
+    "file": "contracts/SmartVaultDeployerV2.sol",
+    "line": 18,
+    "title": "Fix: every new vault is built from the patched SmartVaultV2",
+    "text": "The fix lives in SmartVaultV2.swap() (open \"View the fix\" for the SmartVaultV2.sol diff), but the attacker's vault is created during this run, and the Playground has no source view for a contract created mid-run. So the fix is anchored on the line that creates that vault: `new SmartVaultV2(...)` in the patched deployer now deploys a vault whose swap() first calls calculateMinimumAmountOut() and passes the result as amountOutMinimum instead of 0. Later in the run the vault owes 291,450 EUROs (290,000 + 0.5% fee), so at 110% it must keep 320,595 EUR of collateral; swapping away all 10 WBTC leaves nothing, so the PAXG out must be worth 320,595 EUR by itself, about 175 PAXG. The attacker's pool pays 99,999,998,982 wei of PAXG (about 0.0000001 PAXG), the Uniswap router reverts with \"Too little received\", and the revert unwinds the whole flash-loan callback."
   },
   "story": [
     {

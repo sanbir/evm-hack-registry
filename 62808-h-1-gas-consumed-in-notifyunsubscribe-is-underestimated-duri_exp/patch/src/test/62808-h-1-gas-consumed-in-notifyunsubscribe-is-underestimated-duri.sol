@@ -93,9 +93,9 @@ contract PositionManager {
         address sub = address(subscriber);
         if (sub.code.length > 0) {
             if (gasleft() < unsubscribeGasLimit) revert("GasLimitTooLow");
-            // FIX (Deli): keep notify under (300k*63/64), or defer cleanup.
-            // try/catch + hard gas cap: heavy notify OOGs silently while uni still unsubscribes
-            try PositionManagerAdapter(sub).notifyUnsubscribe{gas: unsubscribeGasLimit}(tokenId) {} catch {} // @> VULN
+            // Uniswap side unchanged: try/catch + hard gas cap. With the patched gauge the notify
+            // costs far less than the cap (see unsubscribeHeavy), so it completes instead of OOGing.
+            try PositionManagerAdapter(sub).notifyUnsubscribe{gas: unsubscribeGasLimit}(tokenId) {} catch {}
         }
         isSubscribed[tokenId] = false;
     }

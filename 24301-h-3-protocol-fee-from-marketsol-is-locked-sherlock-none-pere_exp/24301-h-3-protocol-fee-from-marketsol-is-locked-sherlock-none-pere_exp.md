@@ -81,7 +81,7 @@ Add a withdraw on `MarketFactory` that pushes the token balance to the treasury,
 
 ## Fix
 
-**Pay the protocol fee to the factory owner.** `claimFee` pays `factory().owner()` instead of the factory, and `MarketFactory.fund` is removed. This is the fix Perennial shipped ([perennial-v2#79](https://github.com/equilibria-xyz/perennial-v2/pull/79)). Storage gains one `owner` variable after the existing fields. `claimFee`'s oracle, risk, and donation branches are unchanged. The synthetic factory did not inherit the real `Factory` owner, so `owner` is set to the deployer in the constructor.
+**Pay the protocol fee to the factory owner and remove MarketFactory.fund.** `claimFee` pays `factory().owner()` instead of the factory, and `MarketFactory.fund` is removed. This is the fix Perennial shipped ([perennial-v2#79](https://github.com/equilibria-xyz/perennial-v2/pull/79)). Storage gains one `owner` variable after the existing fields. `claimFee`'s oracle, risk, and donation branches are unchanged. The synthetic factory did not inherit the real `Factory` owner, so `owner` is set to the deployer in the constructor.
 
 ```diff
  interface IMarketFactory {
@@ -137,7 +137,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; market holds 250000000000000000000 TOK, factory 0, `protocolFee` 250000000000000000000 |
 | `test_patched_ownerClaimsProtocolFee` (functionality) | PASS: a stranger's `claimFee` and a call to `fund` leave the 250 TOK escrowed; the owner then receives 250000000000000000000 TOK and the factory balance stays 0 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `fund` call, which now reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" opens `MarketFactory` at its contract line, where the dispatcher finds no `fund` and reverts; `claimFee` (line 117) now pays `factory().owner()`.
 
 ## How to reproduce
 

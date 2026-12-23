@@ -26,8 +26,8 @@
     "file": "test/61872-resolv-self-transfer-rewards.sol",
     "line": 19,
     "occurrence": 1,
-    "title": "Fix: the self-transfer no longer doubles rewards",
-    "text": "attack() still calls transfer(address(this), 1). The patched transfer sees msg.sender == to and skips both reward credits, so rewards(address(this)) stays 0 rather than 2."
+    "title": "Fix: transfer() skips both credits when msg.sender == to",
+    "text": "The fix is the `if (msg.sender != to)` guard on line 7 of this file, inside `Vulnerable.transfer` (marked + in the diff). `Vulnerable` is created by the Exploit's constructor and has no source view of its own, so this step stops on the executed call into it: attack() still calls bug.transfer(address(this), 1), the guard sees msg.sender == to and skips both reward credits, and rewards(address(this)) stays 0 rather than 2."
   },
   "story": [
     {
@@ -43,8 +43,8 @@
       "file": "test/61872-resolv-self-transfer-rewards.sol",
       "line": 19,
       "occurrence": 1,
-      "title": "Fix: self-transfer skips both reward credits",
-      "text": "attack() still calls bug.transfer(address(this), 1). The patched transfer sees msg.sender == to and skips both credits, so rewards stays 0 instead of 2."
+      "title": "Fix: line 7's msg.sender != to guard skips both credits",
+      "text": "attack() still calls bug.transfer(address(this), 1). Inside Vulnerable.transfer (line 7 above), the new `if (msg.sender != to)` branch is false for a self-transfer, so neither rewards[msg.sender] nor rewards[to] is credited and rewards stays 0 instead of 2. Vulnerable has no source view, so the step is shown at this call."
     },
     {
       "contract": "exploit",

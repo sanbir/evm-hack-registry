@@ -67,8 +67,8 @@ The browser Playground replays the same synthetic opcode-for-opcode and measures
 
 **Fold each feed rate into the composite price with a 512-bit mulDiv.** `getPrice()` now computes
 `compositePrice * rate / SCALING_FACTOR` with `Math.mulDiv`, which keeps the intermediate product in
-512 bits, instead of a plain `*` followed by `/`. Only that statement changes (two lines, same line
-numbers); storage layout, the interface, the `Exploit` and the `ChainlinkOracleCompositeFixed`
+512 bits, instead of a plain `*` followed by `/`. In the oracle only that statement changes (two
+lines, same line numbers); storage layout, the interface and the `ChainlinkOracleCompositeFixed`
 control are unchanged. This is the fix NUTS Finance shipped for Pike
 ([commit cb343179](https://github.com/nutsfinance/pike-local-markets/commit/cb343179e874e8e9d3ad22fbb50580b575821c34)).
 
@@ -84,14 +84,26 @@ control are unchanged. This is the fix NUTS Finance shipped for Pike
          return compositePrice;
 ```
 
+The patched copy also changes one line of the `Exploit`'s harm probe, so the LOCKED-COLL marker
+counts the market's collateral only while the market is frozen (the original mints it
+unconditionally, which made the marker read 1000 whether or not the market worked). The attack's
+calls are unchanged, and on the original code the probe still records 1000 COLL:
+
+```diff
+         // --- record the frozen magnitude on the LOCKED marker at the SINK ---
+-        lockedCollateral = collateral.balanceOf(address(market));
++        lockedCollateral = marketFrozen ? collateral.balanceOf(address(market)) : 0; // patched probe: only frozen collateral counts
+         marker.mint(SINK, lockedCollateral);
+```
+
 **Why it stops the exploit.** For the $1,000,000 feed answer (`1e14` at 8 decimals), `rate` is
 `1e14 * 10**28 = 1e42`. The original `compositePrice * rate` is `1e36 * 1e42 = 1e78`, above 2^256
 (about 1.16e77), so `getPrice()` reverted with Panic 0x11 and `LendingMarket.liquidate()` reverted
 with it. `Math.mulDiv` keeps the 1e78 product in 512 bits and divides by `1e36`, so `getPrice()`
 returns `1e42`, the same value as the `ChainlinkOracleCompositeFixed` control. In the same run,
 `buggyReverted` and `marketFrozen` are both false, and the market values the 1000 COLL at
-`1e42 * 1000e18 / 1e36 = 1e27`. Results below the overflow point are unchanged: the $50,000 feed
-still gives `5e40`.
+`1e42 * 1000e18 / 1e36 = 1e27`; the LOCKED-COLL marker records 0 frozen collateral instead of
+1000. Results below the overflow point are unchanged: the $50,000 feed still gives `5e40`.
 
 **Provenance.** MixBytes (NUTS Finance Pike audit, High 1) recommended OpenZeppelin's 512-bit
 `mulDiv` or a smaller `SCALING_DECIMALS`. The client replied that it would use OZ `mulDiv`, and the
@@ -107,7 +119,7 @@ patched. It calls the OpenZeppelin `mulDiv` already inlined in the PoC file (the
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol](patch/src/test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu.sol);
 [test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu_patch.sol](test/62694-arithmetic-overflow-in-getprice-when-feeds-return-large-valu_patch.sol)
-runs the same `Exploit` against it.
+runs the same `Exploit.run()` attack against it.
 
 ```bash
 forge test --offline -vv
@@ -117,11 +129,11 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_largeFeedPrice_bricksOracle_freezesMarket` (control, original code) | PASS: `getPrice()` reverts on the $1M feed, the market is frozen with 1000e18 COLL inside |
 | `test_directOverflow_and_fixIsFinite` (control, original code) | PASS: `getPrice()` reverts with the arithmetic-overflow panic |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `getPrice()` = `1e42` on the $1M feed, `buggyReverted` and `marketFrozen` false, `liquidate()` values the collateral at `1e27` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `getPrice()` = `1e42` on the $1M feed, `buggyReverted` and `marketFrozen` false, `liquidate()` values the collateral at `1e27`, LOCKED-COLL marker 0 |
 | `test_patched_compositePriceMatchesOriginalAndScales` (functionality) | PASS: a two-feed composite ($3,000 x 1.05) gives `3.15e39` as before; at $1B per unit it gives `1.05e45` and a market prices its collateral |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `ChainlinkOracleComposite`. "Go to the fix" stops on line 172 in the
 first `getPrice()` call, where the `1e78` product goes through `mulDiv` instead of overflowing. The
-LOCKED-COLL marker reads 1000 in both modes: `run()` mints the market's collateral balance
-unconditionally; in the patched run the market is not frozen.
+LOCKED-COLL result reads 1000 in the vulnerable run and 0 in the patched run, where the market is
+not frozen.

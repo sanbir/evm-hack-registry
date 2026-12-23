@@ -1,5 +1,14 @@
 --- a/test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol
 +++ b/test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol
+@@ -11,7 +11,7 @@
+     domain A is accepted on every chain deployment, enabling cross-chain
+     replay at matching nonces and unauthorized EURF transfers.
+ 
+-    Vulnerable _verifySig body preserved (@> VULN).
++    Patched copy: _verifySig checks the domain separator (see FIX).
+     ECDSA signatures are supplied via setDualSig (playground setup / forge vm.sign).
+ //////////////////////////////////////////////////////////////////////////*/
+ 
 @@ -107,13 +107,25 @@
          bytes memory sig
      ) internal view {

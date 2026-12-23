@@ -1,5 +1,14 @@
 --- a/test/17856-degate-arbitrary-token-balance-check.sol
 +++ b/test/17856-degate-arbitrary-token-balance-check.sol
+@@ -7,7 +7,7 @@
+     uint256 public creditedBalance;
+ 
+     function addToken(address token) external {
+-        // @> VULN: arbitrary users can add a token before its integration check is enabled.
++        // Anyone can still add a token with its check off; deposit now credits only what arrives.
+         checkBalance[token] = false;
+     }
+ 
 @@ -22,7 +22,7 @@
          if (checkBalance[token]) {
              require(physicalBalance - beforeBalance == amount, "balance check");

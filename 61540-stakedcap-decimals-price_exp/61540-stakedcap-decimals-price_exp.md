@@ -87,7 +87,7 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `decimal mismatch not reproduced`; `confirmed` stays false; `price(2e18, 6, 18)` returns `2e6` |
 | `test_patched_priceNormalizesHonestQuotes` (functionality) | PASS: 18/18 and 6/6 leave `2e18`; 6/18 of `2e18` is `2e6`; 18/6 of `2e6` is `2e18` |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed adapter. "Go to the fix" stops on the `price` call that now returns `2e6`.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed adapter. The fix is line 11 of the same source file (`StakedCapAdapter.price`). `Exploit` creates the adapter, and the Playground has no separate source view for it, so "Go to the fix" stops on the `adapter.price(2e18, 6, 18)` call in `run()` (line 34), which runs line 11 and now returns `2e6`.
 
 ## How to reproduce
 

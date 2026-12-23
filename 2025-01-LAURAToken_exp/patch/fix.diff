@@ -1,12 +1,10 @@
 --- a/contracts/PumpToken.sol
 +++ b/contracts/PumpToken.sol
-@@ -568,6 +568,9 @@
- function removeLiquidityWhenKIncreases() public {
+@@ -215,6 +215,7 @@ contract PumpToken is ERC20, Ownable, Initializable {
+ }
  
- 
-+require(bondingCurve, "K maintenance only runs on the bonding curve");
-+
-+
- (uint256 tokenReserve, uint256 wethReserve) = getReservesSorted();
- 
+ function removeLiquidityWhenKIncreases() public {
++require(bondingCurve, "K maintenance only runs on the bonding curve");
+ (uint256 tokenReserve, uint256 wethReserve) = getReservesSorted();
+ uint256 currentK = tokenReserve * wethReserve;
  

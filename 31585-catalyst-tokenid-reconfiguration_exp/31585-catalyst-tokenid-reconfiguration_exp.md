@@ -111,8 +111,8 @@ forge test --offline -vv
 | `test_patched_configureOnceFundWithdrawStillWorks` (functionality) | PASS: `configure(0)` is rejected; token 7 is configured once, funded with 100 and withdrawn (100); a later `configure(8)` reverts |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" stops on the second `bug.configure(1)` call,
-which now reverts.
+same attack against the fixed code. "Go to the fix" opens the patched `Vulnerable` source on the
+`require(tokenId == 0, ...)` in `configure`, where the second `configure(1)` reverts.
 
 ## How to reproduce
 

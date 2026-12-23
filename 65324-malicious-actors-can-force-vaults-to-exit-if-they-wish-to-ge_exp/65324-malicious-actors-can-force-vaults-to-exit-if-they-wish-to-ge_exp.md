@@ -107,7 +107,8 @@ layout of the existing variables is unchanged. This is the fix StatusL2 shipped
 ```
 
 The full diff also adds the `vaultFactory` variable, the `StakeManager__Unauthorized` error and
-the `VaultFactorySet` event, and drops the `@>` marker comment on `vaults[owner].push(vault)`.
+the `VaultFactorySet` event, drops the `@>` marker comments on `vaults[owner].push(vault)` and
+on the `redeemRewards` loop, and relabels the contract's header comment as patched.
 In the vault double, `register()` now calls the old `registerVault()` through a one-function
 interface (`IStakeManagerV1`), because the patched manager no longer declares it; the calldata
 is the same as in the vulnerable run.
@@ -151,8 +152,9 @@ forge test --offline -vv
 | `test_patched_factoryRegistrationAndRedeemWork` (functionality) | PASS: the factory registers vaults for their creators, codehash and duplicate checks still apply, only the admin sets the factory, rewards of two vaults redeemed in one call |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed StakeManager. "Go to the fix" stops on the vault's self-registration
-call, which now reverts.
+same attack against the fixed StakeManager. "Go to the fix" stops in StakeManager's function
+dispatcher (its contract header line), where the vault's old `registerVault()` call finds no
+matching function and reverts; the new `registerVault(address vault)` is never reached.
 
 ## PoC
 

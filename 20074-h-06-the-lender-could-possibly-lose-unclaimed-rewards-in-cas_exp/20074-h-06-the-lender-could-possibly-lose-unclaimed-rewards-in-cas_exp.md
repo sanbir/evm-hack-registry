@@ -107,4 +107,4 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same liquidation, patched code) | PASS: after bankruptcy, `calculateRewards` is still 140.775803109829697076 AJNA and `unstake` pays that amount; `getLP` stays 0 |
 | `test_patched_solventUnstakePaysAccruedRewards` (bucket never bankrupts) | PASS: unstake pays the same 140.775803109829697076 AJNA and the LP stays tracked |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed rewards manager. "Go to the fix" stops on `calculateRewards` after bankruptcy, where the earned AJNA is still returned and the wipe assertion reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed rewards manager. "Go to the fix" stops on `calculateRewards` after bankruptcy, where the earned AJNA is still returned and the wipe assertion reverts. `RewardsManager` is created by the exploit and has no source view here; **View the fix** shows its diff.

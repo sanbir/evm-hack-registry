@@ -69,7 +69,7 @@ contract TaikoL2Like {
 
     // ============================================================
     //  _calc1559BaseFee — VERBATIM reduction of
-    //  TaikoL2.sol:L252-297 — THE BUG.
+    //  TaikoL2.sol:L252-297 (patched: see the FIX in anchor()).
     // ============================================================
     function _calc1559BaseFee(Config memory _config, uint64 _l1BlockId, uint32 _parentGasUsed)
         internal
@@ -88,7 +88,7 @@ contract TaikoL2Like {
             }
 
             if (numL1Blocks > 0) {
-                uint256 issuance = numL1Blocks * _config.gasTargetPerL1Block; // @> VULN: numL1Blocks is measured against a STALE lastSyncedBlock (only advances every BLOCK_SYNC_THRESHOLD blocks), so consecutive anchor() calls double- and triple-count already-issued blocks
+                uint256 issuance = numL1Blocks * _config.gasTargetPerL1Block; // numL1Blocks counts only the L1 blocks since the previous anchor(), because anchor() now advances lastSyncedBlock on every new L1 block (see FIX below)
                 excess = excess > issuance ? excess - issuance : 1;
             }
 
@@ -133,7 +133,7 @@ contract TaikoL2Like {
 
         uint256 basefee;
         (basefee, gasExcess) = _calc1559BaseFee(config, _l1BlockId, _parentGasUsed);
-        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // @> the liveness brick: once gasExcess has diverged, this reverts every block, forever
+        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // with the FIX below gasExcess stays on the correct trajectory, so a correct basefee passes this check
 
         if (_l1BlockId > lastSyncedBlock) { // FIX: advance lastSyncedBlock on every new L1 block (Taiko PR #16543), so numL1Blocks counts only the L1 blocks since the previous anchor()
             lastSyncedBlock = _l1BlockId;

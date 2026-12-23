@@ -110,7 +110,9 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed contract. "Go to the fix" stops on the second `withdrawProfit()`
-call in `attack()`, where the patched check reverts.
+call in `attack()` (line 19), where the patched check reverts. The changed code is
+`Vulnerable.withdrawProfit()` on line 7 of the same file, marked in the source pane; the step
+stays on the call because `Vulnerable` is created by the exploit and has no source view of its own.
 
 ## How to reproduce
 

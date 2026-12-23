@@ -124,8 +124,10 @@ forge test --offline -vv
 | `test_patched_equalIncreasesGetEqualShares` (functionality) | PASS: 32 ETH then 32 ETH gives 32e18 then 64e18 shares (not 48e18); 1 wei is not rounded away; a zero increase mints nothing |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed contract. "Go to the fix" stops on the `bug.increaseBalance(100)`
-call in `attack()`, which now mints the full 100 shares.
+same attack against the fixed contract. The changed line is line 7 (`Vulnerable.increaseBalance`),
+marked in the Source pane. The Playground has no separate source view for the `Vulnerable` instance
+the exploit creates, so "Go to the fix" stops on the `bug.increaseBalance(100)` call in `attack()`
+that runs it, which now mints the full 100 shares.
 
 ## How to reproduce
 

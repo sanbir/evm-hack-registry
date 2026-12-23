@@ -4,8 +4,8 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): FlashSwapRouter.swapRaforDs
 // requires msg.sender == user, so only the permit owner can submit the swap. Cork
-// shipped the same rule in commits 60ae32a (RA) and 6d55cca (DS). Everything else is
-// byte-for-byte the vulnerable file, including the Exploit and the attack it runs.
+// shipped the same rule in commits 60ae32a (RA) and 6d55cca (DS). Apart from comments
+// that described the old caller rule, the file is unchanged, including the Exploit.
 import "../patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol";
 
 // Patch verification for finding 53124 (permit swap accepts a caller-chosen amountOutMin).

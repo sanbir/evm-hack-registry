@@ -461,8 +461,9 @@ _shared/run_poc.sh 2022-07-SpaceGodzilla_exp --match-path test/SpaceGodzilla_pat
 | `test_patched_autoLiquifyStillWorks` | PASS: a holder-to-holder transfer still triggers the auto-liquify sale (83,333,363,731.97 SGZ), identical to the original code |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the exploit's first call,
-`swapTokensForOther(...)`, which now reverts.
+same attack against the fixed token. "Go to the fix" stops in SpaceGodzilla's function dispatcher
+(`contract SpaceGodzilla is ERC20 {`), where the exploit's first call, `swapTokensForOther(...)`,
+now matches no public function and reverts; the function itself is now `private`.
 
 ---
 

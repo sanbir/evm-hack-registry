@@ -25,8 +25,8 @@
     "contract": "exploit",
     "line": 242,
     "occurrence": 4,
-    "title": "Fix: the third-party permit swap reverts",
-    "text": "The Attacker is not the permit owner, so the patched router reverts swapRaforDs with not permit owner. The revert returns to run() at this call and unwinds the dump as well: the victim still holds 10 RA, the pool stays 100/100, and the attacker extracts no DS."
+    "title": "Fix: the router's require(msg.sender == user) reverts the swap",
+    "text": "FlashSwapRouter.swapRaforDs now starts with require(msg.sender == user, \"not permit owner\") (line 158, marked as added). The Attacker is not the permit owner, so this require reverts and unwinds the dump: the victim still holds 10 RA, the pool stays 100/100, and the attacker extracts no DS. The router has no source map in this Playground (only the Exploit and MockAMM are mapped), so the fix is shown where the reverted call returns to run()."
   },
   "story": [
     {
@@ -64,7 +64,7 @@
       "line": 242,
       "occurrence": 4,
       "title": "Fix: the call reverts, victim keeps 10 RA",
-      "text": "The router requires msg.sender == user. The Attacker is not the permit owner, so the swap reverts with not permit owner. The dump is rolled back with it: victim RA stays 10, pool stays 100/100, attacker holds no DS."
+      "text": "The router's require(msg.sender == user) on line 158 fails: the Attacker is not the permit owner, so the swap reverts with not permit owner. The dump is rolled back with it: victim RA stays 10, pool stays 100/100, attacker holds no DS."
     }
   ]
 }

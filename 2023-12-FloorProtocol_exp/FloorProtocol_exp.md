@@ -441,8 +441,9 @@ _shared/run_poc.sh 2023-12-FloorProtocol_exp -vv
 | `test_patched_multicallStillWorks` (batching kept) | PASS: `multicall(bytes[])` still batches the periphery's own calls |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed periphery. "Go to the fix" stops on the `extMulticall(calls)` call,
-which now reverts before the periphery relays a single transfer.
+same attack against the fixed periphery. "Go to the fix" stops in the patched `FlooringPeriphery`
+(`src/FlooringPeriphery.sol` line 24), where the dispatcher finds no `extMulticall` and reverts
+before the periphery relays a single transfer.
 
 ---
 

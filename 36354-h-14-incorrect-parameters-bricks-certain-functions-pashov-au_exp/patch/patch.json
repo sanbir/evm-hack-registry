@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Take dynamic arrays in setWeightBands and setRamp and loop over the array passed",
-  "summary": "The array parameters of `setWeightBands` and `setRamp` become `uint256[] calldata` and each loop runs over the array that was passed instead of all `MAX_NUM_TOKENS` (32) slots. The admin of a 3-token pool passes 3 entries and the call succeeds; the forced 32-slot call that could only revert with `Pool__IndexOutOfBounds` no longer exists.",
+  "summary": "The array parameters of `setWeightBands` and `setRamp` become `uint256[] calldata` and each loop runs over the array that was passed instead of all `MAX_NUM_TOKENS` (32) slots. A 3-token pool's admin can pass 3 entries (shown by the Foundry functionality tests); the forced 32-slot call that could only revert with `Pool__IndexOutOfBounds` no longer exists.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md",
@@ -22,10 +22,10 @@
     "label": "Reverts with setWeightBands reverted for the wrong reason: the 32-slot call no longer hits Pool__IndexOutOfBounds, no brick is reproduced and SINK gets 0 BRICKED"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 164,
-    "title": "Fix: the forced 32-slot entry point is gone",
-    "text": "The exploit sends the same `setWeightBands` call with three 32-element arrays. The patched Pool takes `uint256[] calldata` arrays, so it has no function for that fixed-size selector and the call fails with empty data instead of reverting with `Pool__IndexOutOfBounds` at t == 3. An admin now passes one entry per token (3 here) and the call succeeds."
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 59,
+    "title": "Fix: Pool's setters take dynamic arrays",
+    "text": "`setWeightBands` and `setRamp` now take `uint256[] calldata` arrays (lines 90 and 105), and their loops stop at the array's length (lines 94 and 112). The fixed-size `uint256[32]` selectors are gone, so the exploit's 32-slot call matches no function: `Pool`'s dispatcher (this line) reverts with empty data and no setter body runs, so there is no `Pool__IndexOutOfBounds` at t == 3. The highlight is on `contract Pool` because no line inside the changed functions executes in this run."
   },
   "story": [
     {
@@ -49,7 +49,7 @@
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 59,
-      "title": "Fix: no function for the fixed-size selector",
+      "title": "No function for the fixed-size selector",
       "text": "The patched `Pool` takes `uint256[] calldata` arrays, so its dispatcher finds no match for the 32-slot selector and reverts with empty data. The loop never runs, so there is no `Pool__IndexOutOfBounds` at t == 3."
     },
     {

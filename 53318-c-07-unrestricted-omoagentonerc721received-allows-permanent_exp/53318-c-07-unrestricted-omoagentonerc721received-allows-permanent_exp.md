@@ -112,8 +112,8 @@ forge test --offline -vv
 | `test_patched_depositAndTopOffStillWork` (functionality) | PASS: deposit records position 1, a hook call with id 2 leaves the count at 1, `topOffToAgent` pays 1000 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed agent. "Go to the fix" stops on the hook call that now returns
-without tracking token id 2.
+same attack against the fixed agent. "Go to the fix" stops in `OmoAgent.positionCount` after
+the hook call with token id 2: the count is still 1, so the run's `fake tracked` check fails.
 
 ## How to reproduce
 

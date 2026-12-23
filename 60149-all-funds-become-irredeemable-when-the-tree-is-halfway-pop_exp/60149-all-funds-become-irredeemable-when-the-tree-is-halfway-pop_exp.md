@@ -64,8 +64,11 @@ Persist the computed top root to storage on every insert (write it to `tree[twoP
 the top level of the loop (`i == twoPower`) on the right-hand branch, the hash it has just computed
 is the root of the whole tree. `insertOne` now writes it to `tree[twoPower + 1]` (`tree[4]`, the
 level the PoC publishes) instead of keeping it only in the local `prevHash`. One line is added and
-the `@>` marker comment on line 57 is dropped; storage layout, interface, the `Exploit` and the
-`MiniMerkleFixed` control contract are unchanged. This adapts the fix Hinkal shipped
+the `@>` marker comment on line 57 is dropped (the line-39 comment that said the root is dropped
+is updated too); storage layout, interface and the `MiniMerkleFixed`
+control contract are unchanged. The `Exploit` makes the same deposits; its `run()` now mints the
+LOCKED-DEPOSIT marker only when `allFundsLocked` is true, because the original mints `totalLocked`
+whether or not anything is locked. This adapts the fix Hinkal shipped
 ([published Merkle.sol](https://github.com/Hinkal-Protocol/Hinkal-Contracts-Circuits/blob/e3a8f672caff1621aaf46f2a35864c9ad6bd7789/contracts/Merkle.sol#L77-L91))
 to the PoC's reduced tree (see Provenance).
 
@@ -83,6 +86,11 @@ to the PoC's reduced tree (see Provenance).
          }
 ```
 
+```diff
+-        marker.mint(SINK, totalLocked);
++        marker.mint(SINK, allFundsLocked ? totalLocked : 0);
+```
+
 **Why it stops the exploit.** From the ninth deposit on, the node index at level 3 is 1, so the
 top iteration takes the right-hand branch and `prevHash = hash(tree[3], prevHash)` is the root of
 the 16-leaf tree. On the original code the loop then ends and that root is lost, leaving `tree[4]`
@@ -90,7 +98,7 @@ at 0. With the fix it is written to `tree[4]` on the ninth and again on the tent
 same 10 deposits the published root is
 `105606353894817482974964047798322499413868105280563890738679685209086386730293`, equal to an
 independent rebuild of the tree, `allFundsLocked` is false, and all 10 commitments have valid
-membership proofs against it, so none of the 10 ETH is locked. Up to half full nothing changes:
+membership proofs against it, so none of the 10 ETH is locked and the LOCKED-DEPOSIT marker is 0. Up to half full nothing changes:
 the root is `tree[3]` and `tree[4]` is not touched.
 
 **Provenance.** Quantstamp recommended updating `insertOne()` and `insertTwo()` so that
@@ -120,13 +128,13 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_funds_irredeemable_when_tree_half_full` (control, original code) | PASS: published root `tree[4]` = 0 after 10 deposits, 10 ETH recorded locked |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: published root = the reference root (and the `MiniMerkleFixed` root), `allFundsLocked` false, all 10 commitments provable |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: published root = the reference root (and the `MiniMerkleFixed` root), `allFundsLocked` false, all 10 commitments provable, LOCKED-DEPOSIT marker 0 |
 | `test_patched_rootTracksEveryInsert` (fill the tree 1 to 16 leaves) | PASS: up to 8 leaves the root is `tree[3]` and `tree[4]` stays 0; from 9 to 16 `tree[4]` equals the reference root after every insert and the first and newest leaves are provable |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `MiniMerkleBuggy`. "Go to the fix" stops on line 58 during the ninth
-deposit, where the root is written to `tree[4]`. The LOCKED-DEPOSIT marker still reads 10 in both
-modes: `run()` mints `totalLocked` unconditionally; in the patched run `allFundsLocked` is false.
+deposit, where the root is written to `tree[4]`. The patched run ends with the LOCKED-DEPOSIT
+marker at 0 instead of 10.
 
 ## References
 

@@ -174,8 +174,10 @@ forge test --offline -vv
 | `test_patched_vaultConfigAndCustodyUnchanged` | PASS: the vault stores the token and relay addresses and receives and holds 1000e18 of deposits |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed vault. "Go to the fix" stops on the withdrawal request, which now
-reverts.
+same attack against the fixed vault. "Go to the fix" stops in the patched `TradableSideVault`
+(`contract TradableSideVault {`), where the vault's dispatcher finds no `withdrawalRequestForUser`
+selector for the exploit's call and reverts; the `FIX` comment a few lines below marks where the
+function was removed.
 
 ## PoC
 

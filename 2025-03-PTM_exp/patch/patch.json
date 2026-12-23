@@ -26,10 +26,12 @@
     "label": "Reverts with \"flash failed\": the forced addLiquidity() call has no target, the flash loan unwinds and PTM keeps its fee PTM and USDT"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 84,
-    "title": "Fix: addLiquidity() is no longer callable from outside",
-    "text": "The exploit sends the same `addLiquidity(contractPtm, contractUsdt)` call as before, but in the patched PTM the function is `internal`: no function matches the selector and PTM has no fallback, so the call reverts with empty data. The revert unwinds the flash callback and the flash loan, and `run()` stops at `require(success, \"flash failed\")`. The PTM contract's own PTM and USDT stay where they were."
+    "contract": "0x2e13771622b967e9afbf0dc6c7736c6b7544b0b7",
+    "file": "PTM.sol",
+    "line": 1308,
+    "occurrence": 7,
+    "title": "Fix: PTM no longer has an external addLiquidity()",
+    "text": "This is the PTM contract's function dispatcher handling the exploit's `addLiquidity(contractPtm, contractUsdt)` call. The fix is on line 1236: `addLiquidity()` is now `internal`, so it has no entry in the dispatcher's selector table. No function matches the selector and PTM has no fallback, so the call reverts here with empty data. The revert unwinds the flash callback and the flash loan, `run()` stops at `require(success, \"flash failed\")`, and the PTM contract's own PTM and USDT stay where they were. The internal `swapAndLiquify()` still calls `addLiquidity()` directly."
   },
   "story": [
     {
@@ -53,8 +55,16 @@
     {
       "contract": "exploit",
       "line": 84,
-      "title": "Fix: the forced liquidity call reverts",
-      "text": "addLiquidity() is now internal, so this external call matches no function and reverts. Nothing is added to the pair, the attacker never gets to sell into a re-priced pool, and the whole flash loan is rolled back."
+      "title": "Call addLiquidity() from outside, as before",
+      "text": "The exploit sends the same external `addLiquidity(contractPtm, contractUsdt)` call to the PTM contract as in the vulnerable run."
+    },
+    {
+      "contract": "0x2e13771622b967e9afbf0dc6c7736c6b7544b0b7",
+      "file": "PTM.sol",
+      "line": 1308,
+      "occurrence": 7,
+      "title": "Fix: no function matches the selector",
+      "text": "`addLiquidity()` is now internal, so PTM's dispatcher finds no match for the selector and reverts. Nothing is added to the pair, the attacker never sells into a re-priced pool, and the whole flash loan is rolled back."
     }
   ]
 }

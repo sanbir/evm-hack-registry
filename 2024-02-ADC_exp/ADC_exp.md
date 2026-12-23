@@ -383,9 +383,9 @@ _shared/run_poc.sh 2024-02-ADC_exp --match-path test/ADC_patch.sol -vv
 | `test_patched_honestPlayerJoinsSettlesAndWithdraws` (game still works) | PASS: an honest player buys ADC, joins with 15 ETH, settles 0.15 ETH of static income after two days and withdraws exactly 0.15 ETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `MainPool`. "Go to the fix" jumps to the `new Help_` line in the
-exploit, where the deployment fails once `calcStepIncome()` reverts; "View the fix" shows the
-one-word diff.
+same attack against the fixed `MainPool`. "Go to the fix" jumps to `MainPool`'s dispatcher (the
+`contract MainPool` line), where the outside `calcStepIncome()` call now finds no function and
+reverts; "View the fix" shows the one-word diff.
 
 ---
 

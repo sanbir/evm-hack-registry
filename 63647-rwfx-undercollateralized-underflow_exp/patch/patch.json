@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 19,
     "title": "Fix: loadSwapState answers 0 instead of reverting",
-    "text": "This entry is attack() issuing loadSwapState() while debt (2) exceeds collateral (1). The clamp is what the callee does during that call: it returns 0 when collateral <= debt, so the subtraction that underflowed on the original code never runs.",
+    "text": "The changed line is `Vulnerable` line 7, higher up in this file (marked + in View the fix): `if (collateral <= debt) return 0;` before the subtraction. The Playground has no source view for the `Vulnerable` instance that the exploit creates, so the marker sits on this call in `attack()`, the moment that check runs with `collateral` 1 and `debt` 2. It returns 0, so `1 - 2` is never evaluated and the call no longer reverts.",
     "occurrence": 2
   },
   "story": [
@@ -45,15 +45,15 @@
       "contract": "exploit",
       "line": 19,
       "occurrence": 2,
-      "title": "Fix: attack() issues loadSwapState",
-      "text": "attack() issues the loadSwapState() call here, while debt (2) exceeds collateral (1). The comparison itself runs in the callee during this call."
+      "title": "The call reaches the patched check",
+      "text": "`attack()` issues `loadSwapState()` here while `debt` (2) exceeds `collateral` (1). In the callee, `Vulnerable` line 7 of this file, `if (collateral <= debt) return 0;` now runs before the subtraction (no source view for the created instance, so the step is shown at the call)."
     },
     {
       "contract": "exploit",
       "line": 19,
       "occurrence": 3,
       "title": "No denial of service",
-      "text": "The call returns 0 and ok is true, so success = !ok stores false. The patched callee returned 0 because collateral <= debt, instead of reverting on 1 - 2. The operations that depend on the swap state, including the ones that would raise the collateral ratio, are no longer blocked."
+      "text": "The call returns 0 and `ok` is true, so `success = !ok` stores false: no denial of service. The operations that depend on the swap state, including the ones that would raise the collateral ratio, are no longer blocked."
     }
   ]
 }

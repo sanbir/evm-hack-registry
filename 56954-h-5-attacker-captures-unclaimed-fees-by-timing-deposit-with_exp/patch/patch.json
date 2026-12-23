@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://github.com/sherlock-audit/2025-04-burve-judging/issues/288",
-    "note": "Sherlock H-5 / issue 288 was acknowledged as Won't Fix; no fix commit exists. The finding's mitigation is operational (add a small weighted wide range so some range stays in range); with only one-sided token1 on the contract, collectAndCalcCompound still min-gates to ~0, so that alone does not close this PoC. The patch removes the root cause in share pricing instead: idle balances are an asset of the current shares, so mint counts their value (amount0 * price + amount1, divided by the value of one compound unit from getCompoundAmountsPerUnitNominalLiqX64 at the same price). Valued at the mint-time price this is never less than the liquidity those balances can later compound into, so a mint cannot buy a share of them below cost. burn, compounding and storage are unchanged."
+    "note": "Sherlock H-5 / issue 288 was acknowledged as Won't Fix; no fix commit exists. The finding's mitigation is operational (add a small weighted wide range so some range stays in range); with only one-sided token1 on the contract, collectAndCalcCompound still min-gates to ~0, so that alone does not close this PoC. The patch removes the root cause in share pricing instead: idle balances are an asset of the current shares, so mint counts their value (amount0 * price + amount1, divided by the value of one compound unit from getCompoundAmountsPerUnitNominalLiqX64 at the same price). Valued at the mint-time price this is never less than the liquidity those balances can later compound into, so a mint cannot buy a share of them below cost. burn, compounding and storage are unchanged. Harness: run()'s 'fair' reference was bobShares * totalNominalLiq / totalShares, which equals the 40,000 nominal liquidity bob paid for only while mint ignores the idle fees; the patched copy uses that 40,000 directly (same value on the original code, identical calls), so run() measures the attacker's real gain."
   },
   "targets": [
     {
@@ -17,9 +17,9 @@
   ],
   "test": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with_patch.sol",
   "outcome": {
-    "type": "no-profit",
-    "maxProfitWei": "25321232968304208828",
-    "label": "Completes without a gain: the 25.32 T1 run() sends to the sink is the attacker's own deposit (its shares cost the idle-fee value), and it ends 0.46 token poorer"
+    "type": "revert",
+    "revertReason": "no fee capture",
+    "label": "Reverts with \"no fee capture\": the burn returns 239.53 token1, less than the 239.99 that the 40,000 liquidity it paid for is worth, so nothing reaches the sink"
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
@@ -62,14 +62,14 @@
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
       "line": 4503,
       "title": "The delayed compound fires",
-      "text": "The withdraw-time compound turns the 100 token1 into liquidity. The attacker already paid for its slice of it at mint."
+      "text": "The withdraw-time compound turns the 100 token1 into liquidity. The attacker already paid for its slice of it at mint, so its 34,245.94 shares redeem 239.53 token1."
     },
     {
       "contract": "exploit",
       "file": "test/56954-h-5-attacker-captures-unclaimed-fees-by-timing-deposit-with.sol",
-      "line": 5059,
-      "title": "The 'skim' is the attacker's own money",
-      "text": "run() measures fairness as shares * totalNominalLiq / totalShares, which leaves out what the shares paid for the idle fees. The 25.32 token1 it sends to the sink comes out of the 239.99 token0 it deposited; it withdrew 239.53 token1."
+      "line": 5053,
+      "title": "No fees captured: run() reverts",
+      "text": "The attacker gets back 239.53 token1 against 239.99 for the 40,000 liquidity it paid for, so the check w1 > fairToken1 fails with \"no fee capture\" and the sink receives nothing."
     }
   ]
 }

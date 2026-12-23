@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "expected exactly 3x over-issuance",
-    "label": "Reverts with expected exactly 3x over-issuance: 5 L1 blocks issue 300,000,000 gas, not 900,000,000, and gasExcess stays on the correct trajectory"
+    "label": "Reverts with \"expected exactly 3x over-issuance\" (the PoC's harm check fails): 5 L1 blocks issue 300,000,000 gas, not 900,000,000, and gasExcess stays on the correct trajectory"
   },
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
@@ -57,7 +57,7 @@
       "contract": "exploit",
       "line": 220,
       "title": "The 3x over-issuance never happens",
-      "text": "The run requires cumulative issuance to be 3x the fair 300,000,000. It equals it, so require reverts with expected exactly 3x over-issuance and the run is rolled back. gasExcess has not diverged, so a node setting the correct block.basefee is accepted on every block."
+      "text": "The run requires cumulative issuance to be 3x the fair 300,000,000. It equals it, so the PoC's harm check fails with \"expected exactly 3x over-issuance\" and the run is rolled back. gasExcess has not diverged, so a node setting the correct block.basefee is accepted on every block."
     }
   ]
 }

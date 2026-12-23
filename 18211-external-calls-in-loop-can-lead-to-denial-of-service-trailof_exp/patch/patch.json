@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 46,
     "title": "Fix: the approval loop survives the paused asset",
-    "text": "The exploit calls safeApproveAllTokens exactly as before. The healthy asset approves; the paused asset's approve reverts with \"paused asset\", but the patched loop catches that, emits ApprovalFailed for it and carries on. The call returns ok = true instead of reverting."
+    "text": "The fix itself is in AaveStrategy.safeApproveAllTokens (line 21: try ... catch { emit ApprovalFailed(...) }) and the new removeAsset (lines 28-37), marked + above in this file. The exploit CREATEs AaveStrategy and this Playground has no source view for that created contract, so its lines cannot be stepped or highlighted; the locator therefore sits on the call into it. Here the healthy asset approves, the paused asset's approve reverts with \"paused asset\", the patched loop catches it, emits ApprovalFailed and carries on, and the call returns ok = true instead of reverting."
   },
   "story": [
     {

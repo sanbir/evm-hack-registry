@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 2,
     "title": "Fix: the claim goes through with a 1-hour heartbeat",
-    "text": "The exploit calls `claim()` exactly as before. The patched contract's heartbeat is 3600 seconds instead of 0, so the freshness check passes, `claimed` is set to true and the low-level call returns `ok = true`."
+    "text": "This call runs the patched `Vulnerable.claim()`. The change is line 7 of this file (marked as changed above): `heartbeat` is declared as `1 hours` instead of 0, so `require(heartbeat != 0, \"zero heartbeat\")` passes, `claimed` is set to true and the call returns `ok = true`. On the original code the same require reverted. `Vulnerable` is created by the exploit's constructor and has no source view of its own, so the step stops on this call."
   },
   "story": [
     {
@@ -46,7 +46,7 @@
       "line": 19,
       "occurrence": 2,
       "title": "Fix: the freshness check accepts the price",
-      "text": "With a non-zero heartbeat the check passes and `claim()` records the claim. On the original code the heartbeat was 0 and the same call reverted with \"zero heartbeat\"."
+      "text": "This call enters the patched `Vulnerable.claim()` (line 7, marked as changed): with `heartbeat` = 3600 the `require(heartbeat != 0)` check passes and the claim is recorded. On the original code the heartbeat was 0 and the same call reverted with \"zero heartbeat\"."
     },
     {
       "contract": "exploit",

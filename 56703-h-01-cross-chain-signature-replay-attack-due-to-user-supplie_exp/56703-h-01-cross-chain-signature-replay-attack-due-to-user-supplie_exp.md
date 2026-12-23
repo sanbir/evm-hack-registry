@@ -130,5 +130,5 @@ forge test --offline -vv
 | `test_patched_honestMetaTxStillWorks` (honest gasless transfer) | PASS: a signature under `getDomainSeparator()` pays the recipient 1000 EURF and advances the nonce to 1 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed Forwarder. "Go to the fix" stops on `fwdA.execute`, which now
-reverts because `DOMAIN_A` is not this deployment's domain.
+same attack against the fixed Forwarder. "Go to the fix" stops inside the first Forwarder on the new `require` in `_verifySig`,
+where `DOMAIN_A` fails the comparison with `getDomainSeparator()` and the call reverts.

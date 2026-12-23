@@ -44,11 +44,11 @@ contract Vertex {
     }
 }
 
-/// @dev Faithful closure: returns the taxed remove amount + the nominal tax.
-///      (removedBalance already has the tax deducted; nominalTax is separate.)
+/// @dev Closure: returns the full (untaxed) remove amount + the nominal tax.
+///      (FIX: removedBalance no longer has the tax deducted; nominalTax is separate.)
 contract Closure {
     uint256 public constant FEE_BPS = 100; // 1% closure tax
-    /// @notice Returns (removedBalance = gross - tax, nominalTax = tax).
+    /// @notice Returns (removedBalance = gross, nominalTax = tax).
     function removeValueSingle(uint256 grossAmount) external pure returns (uint256 removedBalance, uint256 nominalTax) {
         nominalTax = (grossAmount * FEE_BPS) / 10_000;
         removedBalance = grossAmount; // FIX: tax is not deducted; the facet withdraws the full remove
@@ -56,7 +56,7 @@ contract Closure {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VULNERABLE facet — withdraws only `removedBalance`, never `+ realTax`.
+// Facet — withdraws the full remove, so the vault also releases `realTax`.
 // ─────────────────────────────────────────────────────────────────────────────
 contract ValueFacet {
     Vertex public immutable vertex;
@@ -72,13 +72,13 @@ contract ValueFacet {
         (uint256 removedBalance, uint256 nominalTax) = closure.removeValueSingle(grossAmount);
         uint256 realTax = nominalTax; // the tax that must be booked as earnings
 
-        vertex.withdraw(removedBalance); // @> VULN: withdraws only removedBalance; the mitigation requires withdrawing removedBalance + realTax, so the vault releases `realTax` fewer tokens than the op needs
+        vertex.withdraw(removedBalance); // FIX effect: Closure now returns the gross amount, so this withdraw covers payout + tax
 
         // the facet now owes: the user their payout AND `realTax` booked as earnings,
-        // but it only pulled `removedBalance` out of the vault
+        // and it pulled both out of the vault above
         token.transfer(recipient, removedBalance - realTax); // FIX: pay net of tax, matching realRemoved - realTax
         userReceived = removedBalance - realTax;
-        earningsBooked = realTax; // booked as protocol earnings — but no tokens were withdrawn to back it
+        earningsBooked = realTax; // booked as protocol earnings, backed by the realTax kept from the withdraw
     }
 }
 

@@ -98,11 +98,11 @@ flowchart TD
      }
 ```
 
-**Why it stops the exploit.** The attack prices the lists and then redeems with the old `getTermsInfo(bytes,address)` and `redeem(bytes,address,address)` selectors. Those selectors are gone, so the first `getTermsInfo` call reverts with empty data and `run()` reverts with it. The 200-record scan never starts, and the gas-capped late redeem never runs. An honest caller who passes index 199 still moves the 1000 DGT; that indexed redeem used 181568 gas, under the 200000-gas bound the original control already used.
+**Why it stops the exploit.** The PoC prices both lists and then redeems both under the same `cap` (`gasFirst + 45000`). In the original, the token at record 200 is found only after slicing the 199 records before it, so the late redeem runs out of gas inside `cap` and 1000 DGT stays locked. With the fix, the same calls pass the index (0 for the one-record list, 199 for the long list) and `getTermsInfo` reads that single record, so the lookup costs the same wherever the token sits. In the patched Foundry run, `cap` is 48339, both redeems succeed (`earlyOk` 1, `lateOk` 1), the receiver gets 1100 DGT, and `lockedLeft` is 0.
 
-**Provenance.** ConsenSys recommended an index parameter. MetaMask shipped that change: `getTermsInfo(bytes,uint256)` reads one record and returns the token, and the hook takes the index in `_args` and checks `token-mismatch`. This PoC's `redeem` is the stand-in for that hook, so it takes `_tokenIndex` and the same check. The patched `Exploit` reaches the old selectors through `IMultiTokenPeriodEnforcerV1` so it still sends the same calldata. The file's existing `MultiTokenPeriodEnforcerFixed` control contract is unchanged. The rest of the protocol commit (allowance hash keys, duplicate-token accounting) is outside this model.
+**Provenance.** ConsenSys recommended an index parameter. MetaMask shipped that change: `getTermsInfo(bytes,uint256)` reads one record and returns the token, and the hook takes the index in `_args` and checks `token-mismatch`. This PoC's `redeem` is the stand-in for that hook, so it takes `_tokenIndex` and the same check. The old `(bytes,address)` selectors no longer exist, so the patched `Exploit` makes the same four calls in the same order under the same gas cap through the indexed API; that is the only change to it. The file's existing `MultiTokenPeriodEnforcerFixed` control contract is unchanged. The rest of the protocol commit (allowance hash keys, duplicate-token accounting) is outside this model.
 
-**Verified with Foundry.** The patched copy is [patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol](patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol); [test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol](test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol) runs the same `Exploit` against it.
+**Verified with Foundry.** The patched copy is [patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol](patch/src/test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen.sol); [test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol](test/56801-gettermsinfo-reverts-because-of-block-gas-limit-fixed-consen_patch.sol) runs that file's `Exploit` (same calls, indexed API) against it.
 
 ```bash
 forge test --offline -vv
@@ -111,7 +111,7 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_late_token_stays_locked` (control, original code) | PASS: gasFirst 3504, gasLast 199182, cap 48504; 1000 DGT stays locked |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; old `redeem(bytes,address,address)` leaves 1000 DGT in the enforcer |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: gasFirst 3339, cap 48339; `earlyOk` 1, `lateOk` 1, receiver gets 1100 DGT, 0 DGT left in the enforcer |
 | `test_patched_indexedRedeemStillWorks` (functionality) | PASS: index 199 pays 1000 DGT in 181568 gas; bad index and token mismatch revert |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the first `getTermsInfo` call, which now reverts because the scan selector is gone.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops in the patched `getTermsInfo` during the late redeem, where index 199 is checked and that one record is read instead of walking the list.

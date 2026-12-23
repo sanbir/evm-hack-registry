@@ -201,7 +201,7 @@ contract VaultEscrow {
         l1WithdrawState_.lastWithdraws += assets_;
 
         // Ensure we havent exceeded requests for the current L1 block
-        require(vaultEquity_ >= l1WithdrawState_.lastWithdraws, Errors.INSUFFICIENT_VAULT_EQUITY()); // @> VULN: equity excludes donated tokens counted in tvl(), so donation-inflated redemptions always revert
+        require(vaultEquity_ >= l1WithdrawState_.lastWithdraws, Errors.INSUFFICIENT_VAULT_EQUITY()); // with the fix, tvl() no longer counts donations, so redemptions priced from it stay within equity
 
         // Withdraw from L1 vault
         _withdrawFromL1Vault(assets_);
@@ -281,7 +281,7 @@ contract HyperEvmVault {
         uint256 escrowLength = $.escrows.length;
         for (uint256 i = 0; i < escrowLength; ++i) {
             VaultEscrow escrow = VaultEscrow($.escrows[i]);
-            assets_ += escrow.tvl(); // @> VULN: total assets counts escrow.tvl(), which includes raw donated balance never backed by L1 equity
+            assets_ += escrow.tvl(); // FIX: tvl() now adds internal assetBalance, so a donation to the escrow no longer inflates this sum
         }
 
         if ($.lastL1Block == l1Block()) {

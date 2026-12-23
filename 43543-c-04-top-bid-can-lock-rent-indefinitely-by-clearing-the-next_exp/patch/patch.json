@@ -22,10 +22,11 @@
     "label": "Reverts on cancelNextBid: the outbidder stays next, the 1000 fee tokens stay in AmAmm"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 128,
-    "title": "Fix: cancelNextBid no longer exists",
-    "text": "The exploit sends the same cancelNextBid(address(this)) call as before, but the patched AmAmm has no function for that selector and no fallback, so the call reverts with empty data. The bid that replaced the outbidder is rolled back with the rest of run()."
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 44,
+    "occurrence": 57,
+    "title": "Fix: cancelNextBid was removed, so AmAmm's dispatcher reverts",
+    "text": "The patch deletes cancelNextBid from AmAmm (the struck-out block before line 91). No line of that function is left to run, so this marker sits on `contract AmAmm {`, the line the compiler maps the selector dispatcher to. The exploit's cancelNextBid(address) call enters the dispatcher here, no function matches the selector and AmAmm has no fallback, so it reverts with empty data. run() reverts with it and the manager's bid is unwound."
   },
   "story": [
     {
@@ -50,13 +51,14 @@
       "contract": "exploit",
       "line": 128,
       "title": "The manager tries to cancel that next bid in the same transaction",
-      "text": "The exploit sends the same cancelNextBid calldata as in the vulnerable run."
+      "text": "The exploit sends the same cancelNextBid calldata as in the vulnerable run, through a one-function interface because the patched AmAmm no longer declares it."
     },
     {
-      "contract": "exploit",
-      "line": 128,
-      "title": "Fix: the cancel call reverts",
-      "text": "AmAmm has no cancelNextBid. The call reverts with empty data, run() reverts with it, and the earlier bid is unwound. The outbidder is still next, and the 1000 fee tokens stay in AmAmm."
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 44,
+      "occurrence": 57,
+      "title": "Fix: AmAmm has no cancelNextBid, its dispatcher reverts",
+      "text": "No function matches the selector and there is no fallback, so AmAmm reverts with empty data. run() reverts with it and the earlier bid is unwound. The outbidder is still next, and the 1000 fee tokens stay in AmAmm."
     }
   ]
 }

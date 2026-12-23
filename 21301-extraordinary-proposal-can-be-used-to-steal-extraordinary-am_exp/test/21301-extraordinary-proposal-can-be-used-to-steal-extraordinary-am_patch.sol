@@ -3,9 +3,9 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): voteExtraordinary
-// takes only a proposal id and counts msg.sender, the fix Ajna shipped for
-// TOB-AJNA-6 in ajna-grants commit d4749c5. The Exploit still sends the old
-// voteExtraordinary(address,uint256) selector through IVoteExtraordinary.
+// requires account_ == msg.sender, so a caller counts only its own delegated
+// balance (the rule Ajna shipped for TOB-AJNA-6 in ajna-grants commit d4749c5).
+// The Exploit contract is unchanged.
 import "../patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol";
 
 // Patch verification for finding 21301 (extraordinary proposal votes any account).
@@ -14,8 +14,8 @@ import "../patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extr
 //
 // Run offline: forge test --offline -vv
 contract ExtraordinaryProposalPatchTest is Test {
-    /// Same attack, patched fund: the first voteExtraordinary(address,uint256)
-    /// call hits no function and reverts, so the treasury is not transferred.
+    /// Same attack, patched fund: the vote for Alice fails the
+    /// account_ == msg.sender check, so the treasury is not transferred.
     function test_patched_exploitBlocked() public {
         Exploit exploit = new Exploit();
         AjnaToken token = exploit.token();
@@ -25,7 +25,7 @@ contract ExtraordinaryProposalPatchTest is Test {
         assertEq(token.votes(address(exploit.alice())), 60 ether, "setup: alice delegated");
         assertEq(token.votes(address(exploit.bob())), 40 ether, "setup: bob delegated");
 
-        vm.expectRevert(bytes(""));
+        vm.expectRevert(bytes("account is not caller"));
         exploit.run();
 
         assertEq(token.balanceOf(address(this)), 0, "attacker still holds nothing");
@@ -42,7 +42,7 @@ contract ExtraordinaryProposalPatchTest is Test {
     }
 
     /// A holder votes only their own delegated balance. The threshold, the
-    /// one-vote rule, and execution still work. The old selector does not.
+    /// one-vote rule, and execution still work. Voting for someone else does not.
     function test_patched_holderVotesOwnBalanceAndProposalExecutes() public {
         AjnaToken token = new AjnaToken();
         Holder alice = new Holder();
@@ -58,7 +58,7 @@ contract ExtraordinaryProposalPatchTest is Test {
         // vote is counted and execution still reverts.
         uint256 bobId = fund.proposeExtraordinary(address(this), 1 ether);
         vm.prank(address(bob));
-        assertEq(fund.voteExtraordinary(bobId), 40 ether, "bob casts his own votes");
+        assertEq(fund.voteExtraordinary(address(bob), bobId), 40 ether, "bob casts his own votes");
         assertTrue(fund.hasVoted(bobId, address(bob)), "bob recorded");
         assertFalse(fund.hasVoted(bobId, address(alice)), "alice not voted by bob");
         vm.expectRevert(bytes("threshold"));
@@ -67,25 +67,29 @@ contract ExtraordinaryProposalPatchTest is Test {
         assertFalse(bobExecuted, "under threshold stays unexecuted");
 
         uint256 id = fund.proposeExtraordinary(address(this), 25 ether);
-        (bool ok,) = address(fund).call(
-            abi.encodeWithSignature("voteExtraordinary(address,uint256)", address(alice), id)
-        );
-        assertFalse(ok, "old selector is gone");
-        assertFalse(fund.hasVoted(id, address(alice)), "alice not marked by the old call");
 
+        // A third party cannot vote Alice's balance, and neither can Bob.
+        vm.expectRevert(bytes("account is not caller"));
+        fund.voteExtraordinary(address(alice), id);
+        vm.expectRevert(bytes("account is not caller"));
+        vm.prank(address(bob));
+        fund.voteExtraordinary(address(alice), id);
+        assertFalse(fund.hasVoted(id, address(alice)), "alice not marked by others");
+
+        // A caller with no delegated votes casts nothing.
         vm.expectRevert(bytes("no votes"));
-        fund.voteExtraordinary(id);
+        fund.voteExtraordinary(address(this), id);
 
         vm.prank(address(alice));
-        uint256 aliceCast = fund.voteExtraordinary(id);
+        uint256 aliceCast = fund.voteExtraordinary(address(alice), id);
         assertEq(aliceCast, 60 ether, "alice casts her own votes");
 
         vm.expectRevert(bytes("voted"));
         vm.prank(address(alice));
-        fund.voteExtraordinary(id);
+        fund.voteExtraordinary(address(alice), id);
 
         vm.prank(address(bob));
-        assertEq(fund.voteExtraordinary(id), 40 ether, "bob casts his own votes on the second proposal");
+        assertEq(fund.voteExtraordinary(address(bob), id), 40 ether, "bob casts his own votes on the second proposal");
 
         (uint256 votes, bool executed, address recipient, uint256 amount) = fund.proposals(id);
         assertEq(votes, 100 ether, "60 + 40, each holder once");

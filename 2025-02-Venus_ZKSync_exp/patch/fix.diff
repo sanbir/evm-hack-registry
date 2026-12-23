@@ -24,3 +24,12 @@
      }
  
      function _debtValueUsd(address user) internal view returns (uint256) {
+@@ -254,7 +262,7 @@
+         IMiniToken(WUSDM_ADDR).transferFrom(msg.sender, address(this), repayAmount);
+         debtOf[borrower] -= repayAmount;
+ 
+-        uint256 priceWusdm = _priceWusdm1e18(); // <-- inflated by the attacker's donation, above
++        uint256 priceWusdm = _priceWusdm1e18(); // capped above: a donation no longer lifts it
+         uint256 repayValueUsd = (repayAmount * priceWusdm) / 1 ether;
+         uint256 seizeValueUsd = (repayValueUsd * INCENTIVE_1E18) / 1 ether;
+         uint256 seizeWeth = (seizeValueUsd * 1 ether) / PRICE_WETH_1E18;

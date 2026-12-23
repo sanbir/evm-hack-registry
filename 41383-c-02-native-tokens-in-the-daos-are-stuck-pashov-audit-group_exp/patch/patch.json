@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Forward the named value on a DAO execution call",
-  "summary": "`updateProposalAndExecution` takes `_value` and sends it with `call{value: _value}`, and the function is payable so fresh ETH can be attached without spending a deposit. The exploit still sends the old two-argument selector, which matches no function, so `run()` reverts and the 1 ETH deposit is not left on the DAO.",
+  "summary": "`updateProposalAndExecution` takes `_value`, is payable, and sends `_value` with `call{value: _value}`, so a proposal can move the native deposit the DAO holds. In the patched run the execution call names the 1 ETH deposit, the DAO forwards it to the sink, and the PoC's own `require(forwarded == 0, \"value moved\")` reverts.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://basescan.org/address/0xa7f9b3ba235d7f406b0815068cb4ed1342f8cc36#code",
-    "note": "StationX's ERC20DAO at 0xa7f9b3ba235d7f406b0815068cb4ed1342f8cc36 (Base, Sourcify exact match) changed updateProposalAndExecution to (address,bytes,uint256), marked it payable, and forwards _value with call{value: _value}. That deployment also reverts when the target is address(0) or the emitter (Pashov M-15). This model has no emitter, so that check is not included. onlyGnosis and nonReentrant are already on the production function and were omitted here, as in the original PoC, so the execution path can run; the exploit constructs the DAO with itself as factoryAddress, so onlyGnosis would not block this run. The patched Exploit still sends the pre-fix selector through IERC20DAOVuln."
+    "note": "StationX's ERC20DAO at 0xa7f9b3ba235d7f406b0815068cb4ed1342f8cc36 (Base, Sourcify exact match) changed updateProposalAndExecution to (address,bytes,uint256), marked it payable, and forwards _value with call{value: _value}. That deployment also reverts when the target is address(0) or the emitter (Pashov M-15). This model has no emitter, so that check is not included. onlyGnosis and nonReentrant are already on the production function and were omitted here, as in the original PoC, so the execution path can run. Because the fixed function takes the amount as a third argument, the patched Exploit's execution call (line 74) names the 1 ETH deposit as _value; nothing else in the Exploit changes."
   },
   "targets": [
     {
@@ -18,20 +18,20 @@
   "test": "test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "",
-    "label": "Reverts on the old two-argument execution call: the 1 ETH deposit rolls back and the DAO balance stays 0"
+    "revertReason": "value moved",
+    "label": "Reverts with \"value moved\": the patched DAO forwarded the 1 ETH deposit to the sink, so the PoC's stuck-funds check fails and nothing is left stuck"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 74,
-    "title": "Fix: the old execution call no longer matches",
-    "text": "The exploit sends the same updateProposalAndExecution(sink, data) calldata as before. The patched ERC20DAO only has the three-argument payable function, which forwards _value. Nothing matches the old selector and there is no fallback, so the call reverts with empty data and run() reverts with it. The 1 ETH buy is rolled back, and the DAO keeps 0."
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 29,
+    "title": "Fix: the execution call forwards the named value",
+    "text": "The patched updateProposalAndExecution takes _value and calls the target with call{value: _value}. The exploit names the 1 ETH deposit, so this call sends that ETH to the sink instead of 0. The deposit is no longer stuck on the DAO."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 72,
-      "title": "Same attack: the buyer pays 1 ETH",
+      "title": "Same run: the buyer pays 1 ETH",
       "text": "run() starts as before. The factory buy is invoked with 1 ETH, and the DAO is configured to custody the native token."
     },
     {
@@ -42,15 +42,27 @@
     },
     {
       "contract": "exploit",
-      "line": 73,
-      "title": "The sink calldata is built as before",
-      "text": "The exploit encodes Sink.take() and is about to ask the DAO to execute it, with the same two arguments as the vulnerable run."
+      "line": 74,
+      "title": "A proposal names the value to forward",
+      "text": "The patched function takes the amount as _value. The exploit asks the DAO to call the sink and names the 1 ETH deposit."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 29,
+      "title": "Fix: the call sends the named value",
+      "text": "call{value: _value} sends the 1 ETH from the DAO's balance with the sink call. Before the fix this call sent nothing."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 14,
+      "title": "The target records 1 ETH",
+      "text": "The sink's payable function stores msg.value. It is 1 ETH now, where the vulnerable run recorded 0."
     },
     {
       "contract": "exploit",
-      "line": 74,
-      "title": "Fix: the old execution call reverts",
-      "text": "The call is the pre-fix selector updateProposalAndExecution(address,bytes). The patched DAO only accepts (address,bytes,uint256) and forwards that _value. No function matches, the call reverts with empty data, and the 1 ETH deposit rolls back with run()."
+      "line": 76,
+      "title": "Nothing is stuck, so the run reverts",
+      "text": "forwarded reads 1 ETH from the sink and the DAO balance is now 0. The next line, require(forwarded == 0, \"value moved\"), reverts, and the whole run rolls back with it."
     }
   ]
 }

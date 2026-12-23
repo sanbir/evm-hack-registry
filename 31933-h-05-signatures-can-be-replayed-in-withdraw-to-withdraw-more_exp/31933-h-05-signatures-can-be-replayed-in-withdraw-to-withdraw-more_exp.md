@@ -140,8 +140,9 @@ forge test --offline -vv
 | `test_patched_oldSelectorRemoved` | PASS: a direct call to `withdraw(address,bytes)` fails and moves nothing |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed pool. "Go to the fix" stops on the first `withdraw(TO, SIG)` call,
-which now reverts.
+same attack against the fixed pool. "Go to the fix" stops in the patched pool, on the
+`contract TimelockTokenPool {` line where its dispatcher finds no function for the nonce-less
+`withdraw(TO, SIG)` and reverts, before the nonce check is reached.
 
 ## How to reproduce
 

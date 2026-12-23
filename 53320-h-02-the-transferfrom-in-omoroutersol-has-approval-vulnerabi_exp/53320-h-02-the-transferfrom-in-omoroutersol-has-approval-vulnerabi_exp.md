@@ -97,29 +97,20 @@ forge test -vv
 
 ## Fix
 
-**Spend only the caller's shares in `OmoRouter.transferFrom`.** The function drops the caller-supplied `from` and forwards `msg.sender` into the vault. Storage layout is unchanged. The patched router exposes `transferFrom(uint256,address,uint256)` instead of the four-argument form. `OmoRouterFixed` in the same file is left as the original control.
+**Require `from` to be the caller in `OmoRouter.transferFrom`.** The router now reverts unless the caller-supplied `from` equals `msg.sender`, so it can only spend the caller's own shares. The function signature, storage layout and the rest of the file are unchanged; `OmoRouterFixed` stays as the original control and the `Exploit` contract is untouched.
 
 ```diff
--    function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool) {
-+    function transferFrom(uint256 vaultId, address to, uint256 amount) external returns (bool) {
+     function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool) {
          address vault = vaultFactory.getVault(vaultId);
 -        // @> VULN: `from` is caller-supplied, so the router's allowance spends the victim
--        return IOmoVault(vault).transferFrom(from, to, amount);
-+        // FIX: only the caller's own shares can be spent
-+        return IOmoVault(vault).transferFrom(msg.sender, to, amount);
++        require(from == msg.sender, "OmoRouter: from must be the caller");
+         return IOmoVault(vault).transferFrom(from, to, amount);
      }
 ```
 
-The patched copy of the PoC's `Exploit` still sends the same `transferFrom(uint256,address,address,uint256)` calldata. It goes through a one-function interface, because the patched contract no longer declares that function:
+**Why it stops the exploit.** The attack needs the router to spend `allowance[victim][router]` for a caller who is not the victim. The exploit still sends `transferFrom(1, victim, attacker, 1000)`, but its `msg.sender` at the router is the exploit contract, so the new check reverts with `OmoRouter: from must be the caller` before the vault is called. `run()` reverts with it: the mint of 1000 and the victim's approval roll back and the caller receives 0 shares. After a completed setup the same call still reverts, and the victim keeps 1000 shares and the unused 1000-share allowance. A caller who holds 100 shares, has approved the router and passes `from = msg.sender` still moves only those 100.
 
-```diff
--        router.transferFrom(1, address(victim), msg.sender, STOLEN);
-+        IOmoRouterV1(address(router)).transferFrom(1, address(victim), msg.sender, STOLEN);
-```
-
-**Why it stops the exploit.** The attack needs the router to spend `allowance[victim][router]` on a caller who is not the victim. With the fix that four-argument selector matches no function and there is no fallback, so `run()` reverts with empty data. The mint of 1000 and the victim's approval are rolled back with it, and the caller receives 0 shares. After a completed setup the same old selector still fails: the victim keeps 1000 shares and the 1000-share allowance is unused. A caller who holds 100 shares and has approved the patched router still moves only those 100.
-
-**Provenance.** Pashov Audit Group's [Omo review](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md) (H-02) recommends removing `from` and calling `IOmoVault.transferFrom(msg.sender, to, amount)`. The PDF marks H-02 Resolved at fixes-review commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`, but that repository is not public, so the shipped source could not be checked. The patch implements the recommendation.
+**Provenance.** Pashov Audit Group's [Omo review](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md) (H-02) recommends that the router spend only `msg.sender`'s shares; its sample removes `from` and calls `IOmoVault.transferFrom(msg.sender, to, amount)`. The PDF marks H-02 Resolved at fixes-review commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`, but that repository is not public, so the shipped source could not be checked. This patch implements the same rule while keeping the four-argument entry point: it rejects any `from` other than the caller, so with the check passed the vault call is the one the recommendation makes.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol](patch/src/test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol); [test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi_patch.sol](test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi_patch.sol) runs the same `Exploit` against it.
 
@@ -130,8 +121,8 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_router_spends_victims_allowance` (control, original code) | PASS: caller receives 1000, victim holds 0, router allowance spent |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; caller holds 0 shares, `taken` stays 0 |
-| `test_patched_victimAllowanceCannotBeSpent` | PASS: after the victim holds 1000 and has approved 1000, the old four-argument call fails; victim still holds 1000 and the allowance is unused |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OmoRouter: from must be the caller`; caller holds 0 shares, `taken` stays 0 |
+| `test_patched_victimAllowanceCannotBeSpent` | PASS: with the victim holding 1000 and the router approved for 1000, `transferFrom(1, victim, caller, 1000)` reverts; victim still holds 1000 and the allowance is unused |
 | `test_patched_callerMovesOnlyOwnShares` (functionality) | PASS: a caller with 100 approved shares moves only those 100; the victim stays at 1000 |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the exploit's four-argument `transferFrom` call, which now reverts.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the router's new `require`, which rejects `from = victim` and reverts the steal.

@@ -84,30 +84,20 @@ Replace the `account_` argument with `msg.sender`, so a caller can cast only the
 
 ## Fix
 
-**Count only the caller's own delegated votes.** `voteExtraordinary` no longer takes an `account_` argument. It passes `msg.sender` into `_extraordinaryFundingVote`, so a caller casts only their own delegated balance. The storage layout is unchanged, and `proposeExtraordinary` and `executeExtraordinary` are unchanged. This is the fix Ajna shipped for TOB-AJNA-6 ([ajna-grants commit d4749c5](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)). That commit also inlines the helper; this patch keeps `_extraordinaryFundingVote` and removes the account argument.
+**Count only the caller's own delegated votes.** `voteExtraordinary` now requires `account_ == msg.sender` before it counts any votes, so a caller can cast only its own delegated balance. The function signature, the storage layout, `proposeExtraordinary`, `executeExtraordinary` and the `Exploit` contract are unchanged. The rule is the one Ajna shipped for TOB-AJNA-6 ([ajna-grants commit d4749c5](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)), which votes `msg.sender`; this patch keeps the account argument and checks it instead of removing it.
 
 ```diff
--    function voteExtraordinary(address account_, uint256 proposalId_) external returns (uint256 votesCast_) {
+     function voteExtraordinary(address account_, uint256 proposalId_) external returns (uint256 votesCast_) {
 -        votesCast_ = _extraordinaryFundingVote(account_, proposalId_); // @> VULN: account_ is not msg.sender, so any caller votes for every delegate
 -        // FIX: replace account_ with msg.sender
-+    function voteExtraordinary(uint256 proposalId_) external returns (uint256 votesCast_) {
-+        votesCast_ = _extraordinaryFundingVote(msg.sender, proposalId_); // FIX: only msg.sender's delegated balance is counted
-+        // account_ is removed: a caller cannot name another holder.
++        require(account_ == msg.sender, "account is not caller"); // FIX: a caller votes only its own delegated balance
++        votesCast_ = _extraordinaryFundingVote(account_, proposalId_);
      }
 ```
 
-The patched `Exploit` still sends `voteExtraordinary(address,uint256)`. The call goes through a one-function interface, because the patched `GrantFund` no longer declares that function:
+**Why it stops the exploit.** The attack calls `voteExtraordinary` with Alice and then Bob, so their 60 and 40 delegated votes are counted and `executeExtraordinary` transfers 250000000 AJNA. After the fix the first call, for Alice, fails the new check because the caller is the `Exploit`, not Alice. It reverts with `account is not caller`, and `run()` reverts with it. The proposal rolls back. The attacker balance stays 0, the fund keeps 250000000 AJNA, and neither holder is marked as having voted.
 
-```diff
--        fund.voteExtraordinary(address(alice), proposalId); // S2
--        fund.voteExtraordinary(address(bob), proposalId);
-+        IVoteExtraordinary(address(fund)).voteExtraordinary(address(alice), proposalId); // S2
-+        IVoteExtraordinary(address(fund)).voteExtraordinary(address(bob), proposalId);
-```
-
-**Why it stops the exploit.** The attack calls `voteExtraordinary` with Alice and then Bob, so their 60 and 40 delegated votes are counted and `executeExtraordinary` transfers 250000000 AJNA. After the fix the fund has no function for `voteExtraordinary(address,uint256)` and no fallback. The call for Alice reverts with empty data, and `run()` reverts with it. The proposal rolls back. The attacker balance stays 0 and the fund keeps 250000000 AJNA. Neither holder is marked as having voted.
-
-**Provenance.** Trail of Bits recommended replacing the account argument with `msg.sender` (TOB-AJNA-6). Ajna shipped that in PR [#57](https://github.com/ajna-finance/ajna-grants/pull/57) ([commit d4749c548c3f2fc64a3a3613fcc8db33a36cbb02](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)): `voteExtraordinary(uint256)` votes `msg.sender`. The commit inlines `_extraordinaryFundingVote`; this synthetic keeps the helper, because passing `msg.sender` is the change that stops one caller from voting as every holder. Ajna later removed extraordinary funding in PR [#91](https://github.com/ajna-finance/ajna-grants/pull/91). This patch is the argument change from commit d4749c5. The interface is only on the patched `Exploit`, so the same selector is still sent.
+**Provenance.** Trail of Bits recommended replacing the account argument with `msg.sender` (TOB-AJNA-6). Ajna shipped that in PR [#57](https://github.com/ajna-finance/ajna-grants/pull/57) ([commit d4749c548c3f2fc64a3a3613fcc8db33a36cbb02](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)): `voteExtraordinary(uint256)` votes `msg.sender`, and the helper is inlined. This patch keeps the two-argument entry point and requires `account_` to be `msg.sender`. The only account that can vote is the caller, the same rule as the shipped change, and the check runs inside `GrantFund`, so the same attack calldata reaches it. Ajna later removed extraordinary funding in PR [#91](https://github.com/ajna-finance/ajna-grants/pull/91); that removal is not this fix.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol](patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol).
@@ -122,10 +112,10 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_votes_every_holder_and_drains_treasury` (control, original code) | PASS: attacker holds 250000000 AJNA, fund balance is 0, proposal votes are 100 AJNA and the proposal is executed |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; attacker 0; treasury 250000000 AJNA; no vote recorded |
-| `test_patched_holderVotesOwnBalanceAndProposalExecutes` (functionality) | PASS: Bob's 40 votes stay under the threshold; Alice's 60 plus Bob's 40 reach 100 and pay 25 AJNA; a second vote reverts `voted`; a caller with no delegated balance reverts `no votes`; the old selector fails |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `account is not caller`; attacker 0; treasury 250000000 AJNA; no vote recorded |
+| `test_patched_holderVotesOwnBalanceAndProposalExecutes` (functionality) | PASS: Bob's 40 votes stay under the threshold; voting Alice's balance as a third party or as Bob reverts `account is not caller`; Alice's 60 plus Bob's 40 reach 100 and pay 25 AJNA; a second vote reverts `voted`; a caller with no delegated balance reverts `no votes` |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed fund. "Go to the fix" stops on the vote for Alice, which reverts because `voteExtraordinary(address,uint256)` is gone.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed fund. "Go to the fix" opens `GrantFund` on the new `require(account_ == msg.sender, ...)` line, where the vote for Alice reverts.
 
 ## How to reproduce
 

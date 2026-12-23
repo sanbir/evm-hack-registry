@@ -26,11 +26,12 @@
     "label": "Reverts in Help_'s constructor: no 36.1 ETH of fake income, no withdraw(), the treasury keeps its ETH"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 82,
-    "occurrence": 3,
-    "title": "Fix: calcStepIncome() is no longer callable from outside",
-    "text": "Help_'s constructor still sends calcStepIncome(529, 36_099_999_999_999_999_900, 100) to MainPool. In the patched MainPool the function is `internal`, so no function matches that selector and, with no fallback, the call reverts with empty data. Help_'s constructor reverts with it, the `new Help_` here fails, and attack() reverts: no step income is written and withdraw() is never called."
+    "contract": "0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8",
+    "file": "MainPool.sol",
+    "line": 58,
+    "occurrence": 2,
+    "title": "Fix: MainPool has no public calcStepIncome() to call",
+    "text": "Help_'s constructor still sends calcStepIncome(529, 36_099_999_999_999_999_900, 100) to MainPool. The fix makes `calcStepIncome()` `internal` (line 855), so it is no longer in MainPool's function dispatcher, which this `contract MainPool` line stands for. The dispatcher finds no function for that selector and, with no fallback, reverts here with empty data. No step income is written, and the line inside the function never runs because outside callers can no longer reach it."
   },
   "story": [
     {
@@ -49,14 +50,23 @@
       "contract": "0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8",
       "line": 186,
       "title": "Help_ joins the game as player 529",
-      "text": "joinGame() with 15 ETH registers Help_ as player 529 and books the deposit into the pools. The patch does not touch joinGame()."
+      "text": "joinGame() with 15 ETH registers Help_ as player 529 and books the deposit into the pools. The patch does not touch joinGame().",
+      "file": "MainPool.sol"
+    },
+    {
+      "contract": "0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8",
+      "file": "MainPool.sol",
+      "line": 58,
+      "occurrence": 2,
+      "title": "Fix: MainPool rejects the calcStepIncome() call",
+      "text": "The next call, calcStepIncome(529, 36.1 ETH, 100), enters MainPool's dispatcher. In the patched contract the function is `internal`, so no public function matches the selector and the call reverts with empty data before any income is credited."
     },
     {
       "contract": "exploit",
       "line": 82,
       "occurrence": 3,
-      "title": "Fix: the call to calcStepIncome() reverts",
-      "text": "The next call, calcStepIncome(529, 36.1 ETH, 100), finds no public function in the patched MainPool and reverts. The whole Help_ deployment unwinds, including the ticket purchase and the 15 ETH deposit, and attack() reverts. MainPool keeps its ETH and the attacker makes no profit."
+      "title": "The Help_ deployment fails and attack() reverts",
+      "text": "Help_'s constructor reverts with that call, so `new Help_` fails and attack() reverts. The ticket purchase and the 15 ETH deposit unwind with it, withdraw() never runs, MainPool keeps its ETH and the attacker makes no profit."
     }
   ]
 }

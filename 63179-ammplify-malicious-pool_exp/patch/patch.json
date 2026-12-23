@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 3,
     "title": "Fix: newMaker refuses a pool the factory did not deploy",
-    "text": "`bug.newMaker(target)` passed the attacker's address 0xBEEF as the pool. The patched `newMaker` first asked the Uniswap factory whether it deployed that address; it did not, so the call came back reverted with `UnrecognizedPool`. The pool is never recorded and the protocol's 1000 tokens are not handed to it."
+    "text": "The fix itself is line 7 of this file, marked as changed: `Vulnerable.newMaker` now opens with `require(factory.isPool(candidate), \"UnrecognizedPool\")`. `Vulnerable` is created by the exploit's constructor and has no source view of its own in the Playground, so the stop is on the call into it here, `bug.newMaker(target)` on line 19. That call passed 0xBEEF as the pool; the factory never deployed 0xBEEF, so the check on line 7 reverted with `UnrecognizedPool`. No pool is recorded and the protocol's 1000 tokens are not handed over."
   },
   "story": [
     {
@@ -47,7 +47,7 @@
       "line": 19,
       "occurrence": 3,
       "title": "Fix: the unrecognised pool is rejected",
-      "text": "Inside `newMaker`, `factory.isPool(0xBEEF)` returned false: the factory never deployed that address. The call reverts with `UnrecognizedPool`, so `attack()` is rolled back and `protocolTokens` stays 1000."
+      "text": "Inside `newMaker`, the new check on line 7, `require(factory.isPool(candidate), \"UnrecognizedPool\")`, found that the factory never deployed 0xBEEF and reverted. `Vulnerable` has no source view of its own, so the walkthrough stops on this call. `attack()` is rolled back and `protocolTokens` stays 1000."
     }
   ]
 }

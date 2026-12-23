@@ -116,7 +116,9 @@ forge test --offline -vv
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed code. "Go to the fix" stops on the attacker's `setDownside` call,
-which now reverts.
+which now reverts; the added `onlyBorrowingContract` check is at lines 7-11 of the same file. The
+`Vulnerable` contract is created by the `Exploit` and has no source view of its own in the
+Playground, so the replay cannot step into the guard line itself.
 
 ## How to reproduce
 

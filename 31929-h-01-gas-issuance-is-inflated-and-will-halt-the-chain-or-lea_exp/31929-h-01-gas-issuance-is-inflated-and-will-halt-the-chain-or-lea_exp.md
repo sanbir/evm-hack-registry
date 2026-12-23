@@ -236,14 +236,16 @@ throttled `lastSyncedBlock` signal-syncing reference — issue exactly
 
 **Advance lastSyncedBlock on every new L1 block.** `anchor()` now updates `lastSyncedBlock`
 whenever `_l1BlockId > lastSyncedBlock`, instead of only once the L1 block is more than
-`BLOCK_SYNC_THRESHOLD` (5) blocks ahead. That one condition is the only change: `_calc1559BaseFee`,
+`BLOCK_SYNC_THRESHOLD` (5) blocks ahead. That one condition is the only code change
+(three comments that described the bug are reworded to match the fixed code): `_calc1559BaseFee`,
 the storage layout and the interface (including the now-unused `BLOCK_SYNC_THRESHOLD` constant)
 are as before. This is the fix Taiko shipped in
 [taiko-mono PR #16543](https://github.com/taikoxyz/taiko-mono/pull/16543).
 
 ```diff
          (basefee, gasExcess) = _calc1559BaseFee(config, _l1BlockId, _parentGasUsed);
-         if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // @> the liveness brick: once gasExcess has diverged, this reverts every block, forever
+-        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // @> the liveness brick: once gasExcess has diverged, this reverts every block, forever
++        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // with the FIX below gasExcess stays on the correct trajectory, so a correct basefee passes this check
  
 -        if (_l1BlockId > lastSyncedBlock + BLOCK_SYNC_THRESHOLD) {
 +        if (_l1BlockId > lastSyncedBlock) { // FIX: advance lastSyncedBlock on every new L1 block (Taiko PR #16543), so numL1Blocks counts only the L1 blocks since the previous anchor()
@@ -257,8 +259,8 @@ being measured from a `lastSyncedBlock` pinned at 1 for L1 blocks 2 to 6, so the
 1+2+3+4+5 = 15 blocks' worth. With the fix, `lastSyncedBlock` moves to 2 after the first anchor, to 3
 after the second, and so on, so every anchor issues exactly one block's worth (60,000,000 gas):
 300,000,000 in total, and `gasExcess` ends at 200,000,000, the same value a correct implementation
-computes. The run's check that it measured 3x over-issuance reverts with
-`expected exactly 3x over-issuance` and the run is rolled back. Replaying the same five L1 blocks
+computes. The PoC's harm check (that it measured 3x over-issuance) fails, so `run()` reverts with
+"expected exactly 3x over-issuance" and the run is rolled back. Replaying the same five L1 blocks
 with the correct basefee, `anchor()` accepts it on every block: no `L2_BASEFEE_MISMATCH`, no halt.
 
 **Provenance.** Taiko confirmed the finding and fixed it in

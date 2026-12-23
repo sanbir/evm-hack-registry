@@ -22,10 +22,11 @@
     "label": "Reverts on the first vault self-registration: no vault is attached to the victim and no LOCKED-REWARD is minted"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 526,
-    "title": "Fix: vaults can no longer register themselves",
-    "text": "The honest vault's `register()` sends the same `registerVault()` call as in the vulnerable run, but the patched StakeManager only has `registerVault(address vault)`, callable by the `vaultFactory`. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. The attacker's 1,200 vaults would hit the same revert: only the factory, which sets each vault's owner to the account that created it, can add to `vaults[victim]`."
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 130,
+    "occurrence": 32,
+    "title": "Fix: StakeManager has no self-registration entry point",
+    "text": "The honest vault sends the same `registerVault()` call as in the vulnerable run. The patched StakeManager's function dispatcher (shown at the contract header) finds no function for that selector: the only registration entry point is now `registerVault(address vault)` at line 209, gated by `onlyVaultFactory`, so it is never reached in this run. With no fallback, the call reverts with empty data and `run()` reverts with it. The attacker's 1,200 vaults would hit the same revert: only the factory, which sets each vault's owner to the account that created it, can add to `vaults[victim]`."
   },
   "story": [
     {
@@ -49,8 +50,15 @@
     {
       "contract": "exploit",
       "line": 526,
+      "title": "The vault registers itself",
+      "text": "The vault calls the old `registerVault()` on the manager, the same selector and empty arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 130,
+      "occurrence": 32,
       "title": "Fix: self-registration reverts",
-      "text": "The vault calls the old `registerVault()`, which the patched manager no longer exposes. The call reverts, `run()` reverts, no vault is attached to the victim and no LOCKED-REWARD is minted."
+      "text": "The patched StakeManager only exposes `registerVault(address vault)` (line 209), callable by the `vaultFactory`. No function matches the old selector, so the call reverts, `run()` reverts, no vault is attached to the victim and no LOCKED-REWARD is minted."
     }
   ]
 }

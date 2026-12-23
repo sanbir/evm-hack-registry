@@ -5,7 +5,8 @@ import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): StakedINTX.claim() reads, zeroes
 // and pays pendingRewards[msg.sender] instead of pendingRewards[_owner] read while _owner is
 // still address(0), the fix IntentX shipped in intentx-SmartContracts commit 31182ab.
-// Everything else is byte-for-byte the vulnerable file, including the Exploit and its attack.
+// The Exploit runs the same attack; only its loss measure changes, to pendingBefore - pendingAfter
+// - received (equal to the original measure on the vulnerable code, where received is 0).
 import "../patch/src/test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte.sol";
 
 // Patch verification for finding 59427 (Quantstamp / IntentX: user pending rewards can never
@@ -33,9 +34,9 @@ contract PendingRewardsPatchTest is Test {
         assertEq(rewardToken.balanceOf(address(e)), PENDING, "reward tokens are in the staker's wallet");
         assertEq(rewardToken.balanceOf(address(staking)), 0, "nothing stranded in the staking contract");
         emit log_named_decimal_uint("received by the staker", e.received(), 18);
-        // run() still mints `pendingBefore - pendingAfter` to the loss marker, whether or not
-        // that balance was paid: the marker reads 1,000 in both versions.
-        assertEq(e.lossMarker().balanceOf(0x000000000000000000000000000000000000D00d), PENDING, "loss marker unchanged");
+        // run() mints pendingBefore - pendingAfter - received to the loss marker: 0 here.
+        assertEq(e.lost(), 0, "no pending rewards lost");
+        assertEq(e.lossMarker().balanceOf(0x000000000000000000000000000000000000D00d), 0, "loss marker reads 0");
     }
 
     /// Pending rewards and per-token rewards are both paid, and a second claim pays only the

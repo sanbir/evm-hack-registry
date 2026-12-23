@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 41,
     "title": "Fix: the swap into a token with no code reverts",
-    "text": "pool.swap() first takes the 1000 input tokens with safeTransferFrom (the input token has code, so the new check passes). It then calls safeTransfer on 0xBEEF, which has no code: require(token.code.length > 0) fails with \"Token has no code\" instead of the call returning success. The revert unwinds the input transfer too, so the swapper is not charged for an output that never arrives."
+    "text": "The added checks are lines 16 and 21 above (Transfers.safeTransfer and safeTransferFrom). They run inside the Pool that run() creates, and that Pool has no source view in this Playground, so the fix stops on the pool.swap call that reaches them. Inside swap(), safeTransferFrom passes the new check (the input token has code) and takes the 1000 input tokens. safeTransfer on 0xBEEF, which has no code, then fails require(token.code.length > 0) with \"Token has no code\" instead of the call returning success. The revert unwinds the input transfer too, so the swapper is not charged for an output that never arrives."
   },
   "story": [
     {

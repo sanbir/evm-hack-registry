@@ -44,9 +44,11 @@ contract GetPriceOverflowPatchTest is Test {
         // Below-threshold behaviour is unchanged (the PoC's second control).
         assertEq(e.belowThresholdPrice(), 5e40, "below-threshold price unchanged");
 
-        // The probe still records the deposited 1000e18: run() mints the market's balance
-        // whether or not the market is frozen.
-        assertEq(MiniToken(e.markerAddr()).balanceOf(SINK), COLLATERAL);
+        // The 1000e18 COLL stays in the market but is not frozen, so the patched probe
+        // records nothing on the LOCKED-COLL marker (the vulnerable run records 1000e18).
+        assertEq(MiniToken(e.markerAddr()).balanceOf(SINK), 0, "no collateral frozen");
+        assertEq(e.lockedCollateral(), 0);
+        assertEq(market.deposited(), COLLATERAL, "the deposit is still in the market");
     }
 
     /// Honest multi-feed composite: same results as the original formula where that one did

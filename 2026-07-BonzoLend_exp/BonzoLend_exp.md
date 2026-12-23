@@ -344,8 +344,9 @@ _shared/run_poc.sh 2026-07-BonzoLend_exp -vv
 | `test_patched_validCommitteeSignatureStillAccepted` (functionality) | PASS: a registered key's valid signature verifies, a wrong one is still rejected, an honest price is stored and a user borrows 10 USDC against 250 SAUCE |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed verifier. "Go to the fix" stops on the `verifyOracleProofV2` call
-that now reverts.
+same attack against the fixed verifier. "Go to the fix" stops where the patched verifier enters
+`requireHashVerified_V2` and reverts with `BLSCommitteeKeyNotRegistered`. The page has no source map
+for the contracts the exploit deploys, so that step shows bytecode; "View the fix" shows the fixed lines.
 
 ---
 

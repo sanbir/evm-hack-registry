@@ -136,7 +136,10 @@ forge test --offline -vv
 | `test_patched_depositAndSweepStillWork` | PASS: tokens sent to the router are credited as 1000 shares by `deposit()`; `sweepTokens` returns a stray 1000 to its sender |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed router. "Go to the fix" stops on the permit pull, which now reverts.
+same attack against the fixed router. "Go to the fix" opens the patched `VaultRouter` at
+`contract VaultRouter {`: the removed function has no line left to run, so the red frame is the
+router's dispatcher, which finds no `pullTokensWithPermit` and reverts; the `// FIX` comment
+below marks where the function was.
 
 ## How to reproduce
 

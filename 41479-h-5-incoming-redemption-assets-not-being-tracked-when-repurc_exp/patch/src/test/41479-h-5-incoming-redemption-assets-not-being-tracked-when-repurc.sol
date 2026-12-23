@@ -71,8 +71,8 @@ contract Psm {
     }
 
     function lockUnchecked(uint256 amount, address from) internal {
-        ra.transferFrom(from, address(this), amount); // @> VULN: [S2] repurchase uses lockUnchecked, so locked is not increased.
-        // FIX: call lockFrom, which does locked += amount before the transfer.
+        ra.transferFrom(from, address(this), amount); // no longer used: repurchase now calls lockFrom
+        // lockUnchecked does not add to locked, so no tracked inflow should use it.
     }
 
     function unlockTo(address to, uint256 amount) internal {

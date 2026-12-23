@@ -22,12 +22,11 @@
     "label": "Reverts with owner checked: SCW2's validate of SCW1's key returns false, so the exploit's own require fails"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
     "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
-    "line": 8,
-    "occurrence": 7,
+    "line": 6,
     "title": "Fix: validate returns false for SCW2",
-    "text": "validate(key1, SCW2) returns. The patched check requires wallet == sessionOwner[key], so the staticcall returns false. accepted is false, harmed stays false, and the later require reverts."
+    "text": "This is the patched `SessionModule.validate`, called by the attack as `validate(key1, SCW2)`. `sessionOwner[key1]` is SCW1 (`0x1111`), so the key is installed, but the return now also requires `wallet == sessionOwner[key]`. SCW2 (`0x2222`) is not SCW1, so `validate` returns false. Back in `run()`, `accepted` is false, `harmed` stays false, and `require(harmed, \"owner checked\")` reverts."
   },
   "story": [
     {
@@ -46,28 +45,27 @@
       "text": "run() begins as before and prepares to deploy SessionModule."
     },
     {
-      "contract": "exploit",
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
       "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
-      "line": 8,
-      "occurrence": 4,
+      "line": 4,
+      "occurrence": 5,
       "title": "key1 is installed for SCW1",
-      "text": "install(key1, SCW1) is about to run. SCW1 is 0x1111. After the call, sessionOwner[key1] is SCW1."
+      "text": "`install(key1, SCW1)` runs in the new `SessionModule` and stores `sessionOwner[key1] = SCW1` (`0x1111`)."
     },
     {
-      "contract": "exploit",
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
       "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
-      "line": 8,
-      "occurrence": 6,
-      "title": "SCW2 asks to consume key1",
-      "text": "validate(key1, SCW2) is sent as a staticcall. SCW2 is 0x2222, a different wallet from the owner."
-    },
-    {
-      "contract": "exploit",
-      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
-      "line": 8,
+      "line": 4,
       "occurrence": 7,
+      "title": "SCW2 asks to consume key1",
+      "text": "`run()` calls `validate(key1, SCW2)` as a staticcall. SCW2 is `0x2222`, a different wallet from the owner."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/61396-h-01-session-key-can-be-consumed-by-unauthorized-scw-shieldi.sol",
+      "line": 6,
       "title": "Fix: validate returns false",
-      "text": "The patched return is sessionOwner[key] != address(0) && wallet == sessionOwner[key]. SCW2 is not SCW1, so accepted is false."
+      "text": "The patched return is `sessionOwner[key] != address(0) && wallet == sessionOwner[key]`. The key is installed, but SCW2 is not SCW1, so the result is false."
     },
     {
       "contract": "exploit",

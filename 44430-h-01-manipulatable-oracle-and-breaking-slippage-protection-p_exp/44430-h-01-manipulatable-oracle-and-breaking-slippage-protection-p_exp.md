@@ -80,8 +80,18 @@ Stop deriving `amountOutMin` from `getAmountsOut` in the same transaction. Take 
 **Take the minimum BEAM out from the buyer instead of a percentage of the spot quote.** `buy`
 gains a `minBeamOut` argument and checks the swap's output against it; it no longer computes the
 floor as 99% of `router.getAmountsOut` on the pair's current reserves. Nothing else changes:
-`slippageBps`, `_getTokenAmountPrice` and the public `_getAmountOutMin` view stay as they were
-(same storage layout), and the swap and the `slippage` check are untouched.
+`slippageBps`, `_getTokenAmountPrice` and the public `_getAmountOutMin` view keep their code
+(same storage layout; only the two comments in `_getTokenAmountPrice` now say the spot quote no
+longer sets the floor), and the swap and the `slippage` check are untouched.
+
+```diff
+-        uint256[] memory returnedParam = router.getAmountsOut(tokenAmount, path); // @> VULN: spot reserves set the floor
+-        // FIX: take amountOutMin from the caller, or quote a TWAP / Chainlink price.
++        uint256[] memory returnedParam = router.getAmountsOut(tokenAmount, path); // spot quote: a view helper only, buy() no longer uses it
++        // The swap floor now comes from buy()'s minBeamOut argument, set before the transaction.
+         return returnedParam[1];
+     }
+```
 
 ```diff
 -    function buy(uint256 amountIn) external {
@@ -132,8 +142,10 @@ forge test --offline -vv
 | `test_patched_buyAtFairPriceStillWorks` (functionality) | PASS: an unmanipulated buy receives 90.909090909090909090 BEAM and spends the 100 WETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed BuyBurner. "Go to the fix" stops on the protocol's `buy` call, which
-now reverts right after the frontrun swap.
+same attack against the fixed BuyBurner. The fixed `buy(amountIn, minBeamOut)` does not run in
+this replay, because the exploit still sends the old one-argument `buy`: "Go to the fix" stops on
+`contract BuyBurner {`, where that selector matches no function and the call reverts with empty
+data right after the frontrun swap.
 
 ## How to reproduce
 

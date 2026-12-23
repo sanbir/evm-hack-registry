@@ -26,7 +26,7 @@
     "line": 19,
     "occurrence": 2,
     "title": "Fix: the whole 10-unit deposit is deducted from the total",
-    "text": "`bug.withdrawUser(10)` now runs `totalCdsDepositedAmount -= amount`, so the total drops from 100 to 90 by exactly the deposit that leaves. On the original code it dropped by only `10 / 10 = 1`, to 99."
+    "text": "The fixed line is `Vulnerable.withdrawUser` on line 7 of this same file (marked +): `totalCdsDepositedAmount -= amount`. The `Vulnerable` instance the exploit creates has no source view of its own in this Playground, so the marker sits on the executed `bug.withdrawUser(10)` call that runs line 7. The total now drops from 100 to 90, by exactly the deposit that leaves; on the original code it dropped by only `10 / 10 = 1`, to 99."
   },
   "story": [
     {
@@ -40,7 +40,7 @@
       "line": 19,
       "occurrence": 2,
       "title": "Fix: the withdrawal deducts the full deposit",
-      "text": "`bug.withdrawUser(10)` subtracts the whole remaining deposit, 10, so the total becomes 90 and matches the deposits still in the pool."
+      "text": "`bug.withdrawUser(10)` runs the patched line 7 above (`totalCdsDepositedAmount -= amount`), which subtracts the whole remaining deposit, 10, so the total becomes 90 and matches the deposits still in the pool. The step is shown on this call because the created `Vulnerable` instance has no source view here."
     },
     {
       "contract": "exploit",

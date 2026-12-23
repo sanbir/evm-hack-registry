@@ -5,8 +5,9 @@ import "forge-std/Test.sol";
 import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): updateProposalAndExecution
 // takes _value, is payable, and forwards it with call{value: _value}, the change
-// StationX shipped on ERC20DAO. The Exploit still sends the pre-fix selector
-// through IERC20DAOVuln, because the patched contract no longer has that function.
+// StationX shipped on ERC20DAO. The patched Exploit names the 1 ETH deposit as
+// _value on its execution call (the only change to it), because that is the
+// patched function's signature.
 import "../patch/src/test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-audit-group.sol";
 
 // Patch verification for finding 41383 (native deposits stuck on the DAO).
@@ -15,26 +16,39 @@ import "../patch/src/test/41383-c-02-native-tokens-in-the-daos-are-stuck-pashov-
 //
 // Run offline: forge test --offline -vv
 contract Finding41383PatchTest is Test {
-    /// Same attack, patched DAO: the two-argument execution call matches no function
-    /// and reverts, so the 1 ETH buy rolls back and nothing is left on the DAO.
+    /// Same run, patched DAO: the execution call forwards the 1 ETH to the sink, so
+    /// the PoC's own check require(forwarded == 0, "value moved") reverts. The deposit
+    /// is no longer stuck; the whole run rolls back with that revert.
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         vm.deal(address(e), 1 ether);
         assertEq(address(e.dao()).balance, 0, "setup: dao empty");
         assertEq(address(e).balance, 1 ether, "setup: buyer holds the 1 ETH");
 
-        vm.expectRevert(bytes(""));
+        vm.expectRevert(bytes("value moved"));
         e.run();
 
         assertEq(address(e.dao()).balance, 0, "deposit rolled back");
         assertEq(address(e).balance, 1 ether, "buyer still holds the 1 ETH");
         assertEq(e.sink().received(), 0, "sink got nothing");
-        assertEq(e.forwarded(), 0, "exploit recorded no forward");
-        assertEq(e.stillThere(), 0, "exploit recorded no stuck balance");
+        assertEq(e.forwarded(), 0, "revert rolled back the recorded forward");
+        assertEq(e.stillThere(), 0, "revert rolled back the recorded balance");
         console2.log("patched dao balance");
         console2.log(address(e.dao()).balance);
         console2.log("patched buyer balance");
         console2.log(address(e).balance);
+
+        // The same two steps outside run(): the deposit lands, and the execution
+        // call moves all of it to the sink, leaving nothing stuck on the DAO.
+        vm.prank(address(e));
+        e.factory()._buyGovernanceTokenERC20DAO{value: 1 ether}(1 ether);
+        assertEq(address(e.dao()).balance, 1 ether, "deposit landed");
+        vm.prank(address(e));
+        e.dao().updateProposalAndExecution(address(e.sink()), abi.encodeWithSelector(Sink.take.selector), 1 ether);
+        assertEq(e.sink().received(), 1 ether, "sink received the deposit");
+        assertEq(address(e.dao()).balance, 0, "nothing stuck on the dao");
+        console2.log("sink received outside run()");
+        console2.log(e.sink().received());
     }
 
     /// An honest execution names the amount. Zero sends nothing; more than the

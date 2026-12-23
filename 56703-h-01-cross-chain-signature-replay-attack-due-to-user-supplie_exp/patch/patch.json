@@ -22,9 +22,10 @@
     "label": "Reverts with invalid domain separator: DOMAIN_A is rejected, the user keeps 1000 EURF on both deployments"
   },
   "fix": {
-    "contract": "exploit",
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
     "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
-    "line": 222,
+    "line": 111,
+    "occurrence": 2,
     "title": "Fix: the first Forwarder rejects DOMAIN_A",
     "text": "run() still calls fwdA.execute with DOMAIN_A. The patched _verifySig requires that separator to equal getDomainSeparator() for this chain and this Forwarder. DOMAIN_A does not match, so execute reverts with invalid domain separator before any EURF moves."
   },
@@ -40,8 +41,16 @@
       "contract": "exploit",
       "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
       "line": 222,
-      "title": "Fix: fwdA.execute reverts on DOMAIN_A",
-      "text": "The first Forwarder hashes block.chainid and its own address. DOMAIN_A is a foreign label, so the call reverts with invalid domain separator. The chain-B replay never runs, and the user still holds 1000 EURF on both deployments."
+      "title": "Same call: fwdA.execute with DOMAIN_A",
+      "text": "run() sends the user's signed transfer to the first Forwarder under the caller-supplied DOMAIN_A, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/56703-h-01-cross-chain-signature-replay-attack-due-to-user-supplie.sol",
+      "line": 111,
+      "occurrence": 2,
+      "title": "Fix: domain separator check fails",
+      "text": "_verifySig compares DOMAIN_A with getDomainSeparator(), which hashes block.chainid and this Forwarder's address. They differ, so execute reverts with invalid domain separator. The chain-B replay never runs, and the user still holds 1000 EURF on both deployments."
     }
   ]
 }

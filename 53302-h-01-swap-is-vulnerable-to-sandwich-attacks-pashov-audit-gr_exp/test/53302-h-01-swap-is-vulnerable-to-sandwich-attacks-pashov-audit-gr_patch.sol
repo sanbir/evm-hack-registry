@@ -4,8 +4,8 @@ pragma solidity 0.8.27;
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): GachaTickets.purchase
 // takes minOut from the buyer instead of 95% of getAmountOut on the reserves read
-// inside _swap (Pashov H-01 recommendation). Victim still sends the old no-argument
-// purchase() through IGachaTicketsV1. GachaFixed is unchanged.
+// inside _swap (Pashov H-01 recommendation). Victim.buy now forwards the buyer's
+// pre-trade minimum (Exploit.statedMin, 86,127) as minOut. GachaFixed is unchanged.
 import "../patch/src/test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol";
 
 // Patch verification for finding 53302 (Gacha H-01, spot-price slippage floor).
@@ -20,9 +20,10 @@ contract Finding53302PatchTest is Test {
     uint256 constant STATED_MIN = 86_127;
     uint256 constant FAIR_FILL = 90_661;
 
-    /// Same attack, patched GachaTickets: the old no-argument purchase, which set the
-    /// floor from the skewed spot quote, no longer exists, so the sandwich's middle
-    /// leg reverts and the whole run (including the front-run swap) is rolled back.
+    /// Same attack, patched GachaTickets: the buyer's purchase carries the minimum quoted
+    /// before the front-run (86,127 MEME). After the 500,000 PAY front-run the swap would
+    /// pay 41,591, so the router rejects it and the whole run (including the front-run
+    /// swap) is rolled back.
     function test_patched_exploitBlocked() public {
         Exploit exploit = new Exploit();
         MiniToken pay = exploit.pay();
@@ -31,7 +32,7 @@ contract Finding53302PatchTest is Test {
         GachaTickets gacha = exploit.gacha();
         Victim victim = exploit.victim();
 
-        vm.expectRevert(bytes(""));
+        vm.expectRevert(bytes("INSUFFICIENT_OUTPUT"));
         exploit.run();
 
         assertEq(exploit.profitPaid(), 0, "no profit recorded");

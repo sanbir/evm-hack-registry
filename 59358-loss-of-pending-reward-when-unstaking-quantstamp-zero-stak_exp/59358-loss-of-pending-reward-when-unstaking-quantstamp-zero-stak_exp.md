@@ -98,8 +98,9 @@ Apply the same fix to `StakingERC721.sol`. If immediate transfer is undesirable 
 **Keep the Staker struct on an exit so owedRewards survives for a later claim.** `unstake()` now
 deletes the `Staker` struct only on a non-exit full unstake, right after the owed rewards are paid.
 An `exit` takes the existing decrement branch instead: `amountStaked` goes down and `owedRewards`
-stays on record. Nothing else changes (storage layout, interface, the `Exploit` and the
-`StakingERC20Fixed` control contract are untouched). This is the approach Zero shipped
+stays on record. Storage layout, interface and the `StakingERC20Fixed` control contract are
+unchanged; the `Exploit` makes the same calls, and only its harm marker is corrected (below).
+This is the approach Zero shipped
 ([zModules commit 2557a39](https://github.com/zer0-os/zModules/commit/2557a3905791ef0390513453c72077e2d7b0ed25)).
 
 ```diff
@@ -125,12 +126,25 @@ stays on record. Nothing else changes (storage layout, interface, the `Exploit` 
      }
 ```
 
+In the `Exploit`, the LOST-REWARDS marker now counts the rewards actually wiped instead of the
+`pendingRewards` snapshot taken before `unstake` (which it minted whatever happened):
+
+```diff
+-        // Non-fund self-loss harm: mint a MARKER equal to the lost rewards to SINK.
+-        marker.mint(SINK, lostRewards);
++        // Non-fund self-loss harm: mint a MARKER to SINK for the rewards actually wiped
++        // (owed before the unstake, minus what is still on record, minus what was paid).
++        (, uint256 stillOwed, ) = staking.stakers(address(this));
++        marker.mint(SINK, lostRewards - stillOwed - rewardsReceived);
+```
+
 **Why it stops the exploit.** The loss came from `unstake(1000e18, true)` reaching
 `delete stakers[msg.sender]` with `owedRewards = 100e18`. With the fix the full exit skips the
 delete branch: the user still gets the 1000e18 principal back, `amountStaked` drops to 0, and
 `owedRewards` stays at 100e18 while the reward tokens stay in the contract. A later
 `unstake(0, false)` pays the 100e18 and only then deletes the struct. As in Zero's contract, an
-exit does not pay rewards in the same call; it no longer discards them.
+exit does not pay rewards in the same call; it no longer discards them. The marker reads
+100e18 - 0 - 0 = 100e18 on the original code and 100e18 - 100e18 - 0 = 0 on the patched code.
 
 **Provenance.** Quantstamp suggested either paying the rewards at once (when unlocked) or keeping
 a record of owed rewards that the delete cannot wipe. Zero marked the finding Fixed in
@@ -147,7 +161,7 @@ ends, while the kept `owedRewards` are paid by the lock-checked claim.
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol](patch/src/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol);
 [test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak_patch.sol](test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak_patch.sol)
-runs the same `Exploit` against it.
+runs the same attack against it.
 
 ```bash
 forge test --offline -vv
@@ -156,15 +170,14 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit_loss_of_pending_reward_on_exit_unstake` (control, original code) | PASS: 1000e18 principal returned, 0 of the 100e18 owed rewards received |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: principal returned, `owedRewards` still 100e18, reward pool still 1,000,000e18; a later `unstake(0, false)` pays the user 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: principal returned, `owedRewards` still 100e18, reward pool still 1,000,000e18, LOST-REWARDS marker 0; a later `unstake(0, false)` pays the user 100e18 |
 | `test_patched_fullUnstakePaysRewards` (normal full unstake) | PASS: 1000e18 principal and 100e18 rewards paid, struct deleted |
 | `test_patched_partialThenFullExitKeepsAllRewards` (two exits, then a claim) | PASS: 50e18 + 30e18 kept across the exits, all 80e18 paid by the later claim |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `StakingERC20`. "Go to the fix" stops on the decrement branch the
-exit now takes, which leaves `owedRewards` at 100e18. The LOST-REWARDS marker still reads 100 in
-both modes: `run()` mints it from the `pendingRewards` snapshot taken before `unstake`, not from
-what was actually lost.
+exit now takes, which leaves `owedRewards` at 100e18. The LOST-REWARDS marker reads 100 on the
+vulnerable run and 0 on the patched run.
 
 ## References
 
