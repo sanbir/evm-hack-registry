@@ -99,7 +99,7 @@ contract Exploit {
     }
 
     // Recorded step 2 (after the poc-config storeSlot marks BUCKET bankrupt):
-    // the SAME rewards collapse to 0 and unstake pays nothing.
+    // on the patched manager the same rewards are still returned, so the wipe check below reverts.
     function checkAfterAndUnstake() external {
         rewardAfter = rewards.calculateRewards(tokenId, 1);           // patched RewardsManager: still the AJNA earned before bankruptcy
         require(rewardAfter == 0, "expected rewards wiped after bankruptcy");
@@ -108,8 +108,8 @@ contract Exploit {
         rewards.unstake(tokenId);
         gained = ajna.balanceOf(address(this)) - balBefore;
 
-        // HARM: the lender receives 0 of the AJNA they had already earned, and the
-        // tracked LP for the bankrupt bucket is wiped to 0.
+        // HARM on the original manager only (not reached here): the lender receives 0 of
+        // the AJNA they had already earned, and the tracked LP for the bucket is wiped to 0.
         lpWiped = positionManager.getLP(tokenId, BUCKET) == 0;
         proven = rewardBefore > 0 && rewardAfter == 0 && gained == 0 && lpWiped;
         require(proven, "reward wipe not demonstrated");

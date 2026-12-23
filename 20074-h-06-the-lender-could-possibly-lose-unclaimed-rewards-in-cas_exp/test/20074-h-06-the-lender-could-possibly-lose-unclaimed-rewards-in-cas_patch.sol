@@ -73,6 +73,8 @@ contract AjnaH06PatchTest is Test {
 
     /// Same liquidation as the control. After the top bucket is bankrupt, the
     /// stake-time rewards are still claimable and unstake pays them.
+    /// It mirrors the control test's steps; the Playground's Exploit contract
+    /// (checkBefore / checkAfterAndUnstake) is replayed by _verify-poc --patch.
     function test_patched_exploitBlocked() public {
         uint256 tokenId = _stakeThroughBurn();
         uint256 rewardBefore = rewards.calculateRewards(tokenId, 1);

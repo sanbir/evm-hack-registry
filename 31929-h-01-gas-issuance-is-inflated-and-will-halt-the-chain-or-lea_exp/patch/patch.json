@@ -23,6 +23,7 @@
   },
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol",
     "line": 138,
     "title": "Fix: lastSyncedBlock follows every new L1 block",
     "text": "The sync condition is now _l1BlockId > lastSyncedBlock, without the + BLOCK_SYNC_THRESHOLD. On the first anchor (L1 block 2, lastSyncedBlock 1) it is true, so lastSyncedBlock becomes 2 and the next anchor measures numL1Blocks from block 2, not from block 1."
@@ -36,18 +37,21 @@
     },
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol",
       "line": 91,
       "title": "First anchor issues one block's worth",
       "text": "numL1Blocks = 2 - 1 = 1, so issuance is 60,000,000 and gasExcess drops to 440,000,000. This line is unchanged."
     },
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol",
       "line": 139,
       "title": "Fix: lastSyncedBlock moves to 2",
       "text": "The new condition is true for every new L1 block, so lastSyncedBlock is updated now instead of staying pinned at 1 until block 7."
     },
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol",
       "line": 91,
       "occurrence": 3,
       "title": "Second anchor again issues one block's worth",

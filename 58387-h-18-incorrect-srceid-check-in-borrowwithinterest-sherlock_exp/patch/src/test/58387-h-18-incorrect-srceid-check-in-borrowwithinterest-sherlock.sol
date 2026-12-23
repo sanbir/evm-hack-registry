@@ -6,13 +6,13 @@ pragma solidity ^0.8.20;
 //  (sherlock 2025-05-lend-audit-contest, LendStorage.sol L478-503 @ 713372a1).
 //
 //  On the source chain (Chain A), a cross-chain borrow record is stored with
-//  `srcEid = ChainB` and `destEid = ChainA (= currentEid)`. But borrowWithInterest
-//  filters the borrower's cross-chain borrows with `borrows[i].srcEid == currentEid`
-//  — which is never true on Chain A (srcEid is ChainB). So the loop skips every
-//  real cross-chain borrow and returns 0. The debt is invisible: the account looks
-//  over-collateralized and cannot be liquidated even while underwater.
+//  `srcEid = ChainB` and `destEid = ChainA (= currentEid)`. The original borrowWithInterest
+//  filtered the borrower's cross-chain borrows with `borrows[i].srcEid == currentEid`,
+//  which is never true on Chain A (srcEid is ChainB), so every real cross-chain
+//  borrow was skipped and the debt read as 0. This patched copy filters on
+//  `destEid == currentEid`, so the debt is counted and the account can be liquidated.
 //
-//  borrowWithInterest is reproduced VERBATIM (marked @>). The lToken interest index
+//  PATCHED COPY: borrowWithInterest now filters on destEid (see fix.diff). The lToken interest index
 //  and the liquidation gate are faithful minimal doubles.
 // =============================================================================
 
@@ -55,9 +55,9 @@ contract Token {
 }
 
 /*//////////////////////////////////////////////////////////////
-   LendStorage — VULNERABLE. borrowWithInterest filters cross-chain
-   borrows with `srcEid == currentEid`, but records store destEid ==
-   currentEid, so the sum is always 0 on the source chain.
+   LendStorage — PATCHED. borrowWithInterest filters cross-chain
+   borrows with `destEid == currentEid`, which is how the source
+   chain stores them, so real cross-chain debt is counted.
 //////////////////////////////////////////////////////////////*/
 contract LendStorage {
     struct Borrow {
@@ -190,10 +190,10 @@ contract Liquidator {
 }
 
 /*//////////////////////////////////////////////////////////////
-   Exploit — an underwater cross-chain borrower evades liquidation.
+   Exploit — an underwater cross-chain borrower tries to evade liquidation.
    The borrow record is stored (srcEid = ChainB, destEid = ChainA =
-   currentEid); borrowWithInterest returns 0 on Chain A, so the
-   liquidator skips. The attacker keeps the borrowed principal.
+   currentEid); on the original code borrowWithInterest returns 0 on
+   Chain A, so the liquidator skips and the attacker keeps the principal.
 //////////////////////////////////////////////////////////////*/
 contract Exploit {
     address internal constant SINK = 0x000000000000000000000000000000000000D00d; // kept-funds sink
@@ -237,7 +237,7 @@ contract Exploit {
         // Liquidation attempt: seized debt goes to the liquidator, not the kept-funds sink.
         liquidator.tryLiquidate(address(this), address(lToken), address(liquidator));
 
-        // The attacker still holds the full principal → keep it (route to sink as measured profit).
+        // Route whatever the borrower kept to the sink (measured profit): 0 once the debt is seized.
         token.transfer(SINK, token.balanceOf(address(this)));
     }
 }

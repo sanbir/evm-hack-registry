@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Look up each terms record by index instead of scanning",
-  "summary": "`getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record, as MetaMask shipped in commit 49b57f4. `redeem` takes the same index and checks the token at that slot, so the token in record 200 costs the same few thousand gas as the token in record 1 and redeems under the same gas cap.",
+  "summary": "`getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record, as MetaMask shipped in commit 49b57f4. `redeem` takes the same index and checks the token at that slot, so the lookup inside the enforcer costs the same for index 199 as for index 0 and the late redeem fits the same gas cap.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/MetaMask/delegation-framework/commit/49b57f4a55f10d83fe9b1a990a0dd52cced186c8",
-    "note": "ConsenSys recommended passing an index into getTermsInfo. MetaMask shipped that in commit 49b57f4 / PR 104: getTermsInfo(_terms, _tokenIndex) reads one record, and beforeHook takes the index in _args and checks the configured token. This PoC's redeem stands in for that hook, so it takes _tokenIndex and the same token-mismatch check. The old (bytes,address) selectors no longer exist, so the patched Exploit makes the same four calls in the same order under the same gas cap through the indexed API: index 0 for the one-record list, index 199 for the long list. The file's existing MultiTokenPeriodEnforcerFixed control contract is unchanged."
+    "note": "ConsenSys recommended passing an index into getTermsInfo. MetaMask shipped that in commit 49b57f4 (merge of PR 100): getTermsInfo(_terms, _tokenIndex) reads one record, and beforeHook takes the index in _args and checks the configured token. This PoC's redeem stands in for that hook, so it takes _tokenIndex and the same token-mismatch check. The old (bytes,address) selectors no longer exist, so the patched Exploit makes the same four calls in the same order under the same gas cap through the indexed API: index 0 for the one-record list, index 199 for the long list. The file's existing MultiTokenPeriodEnforcerFixed control contract is unchanged."
   },
   "targets": [
     {

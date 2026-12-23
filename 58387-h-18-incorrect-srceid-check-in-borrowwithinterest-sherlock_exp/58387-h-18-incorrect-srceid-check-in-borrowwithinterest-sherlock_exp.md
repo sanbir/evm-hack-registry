@@ -88,7 +88,8 @@ how the records are actually stored:
 `LendStorage.borrowWithInterest()` changes: a `crossChainBorrows` record counts when
 `destEid == currentEid`, which is how the source chain stores it. The collaterals branch,
 the storage layout and the external interface are unchanged. The patched copy of the PoC
-also changes one harness line (below), not part of the fix.
+also changes one harness line (below) and rewords the comments that described the bug, so
+the patched source reads as patched; neither is part of the fix.
 
 ```diff
              for (uint256 i = 0; i < borrows.length; i++) {

@@ -451,8 +451,9 @@ _shared/run_poc.sh 2022-10-Carrot_exp --match-path test/Carrot_patch.sol -vv
 | `test_patched_honestSellStillWorks` (functionality) | PASS: a holder sells 10,000 CARROT through PancakeSwap and receives 2,717.82 BUSD-T |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" stops on the `transReward` call in the attack
-contract, which now reverts before the Pool is ever called.
+same attack against the fixed token. "Go to the fix" stops in the Carrot token on the `contract token`
+line, where the patched token's function dispatcher finds no `transReward` and reverts before the
+Pool is ever called.
 
 ---
 

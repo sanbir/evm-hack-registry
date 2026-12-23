@@ -2,8 +2,8 @@
 pragma solidity 0.8.27;
 
 /*  StationX — C-02 (Pashov, June 2024)
-    Native deposits are forwarded to the DAO. updateProposalAndExecution
-    calls the target with no value, so the deposited ETH cannot leave.
+    Patched copy: updateProposalAndExecution takes _value and calls the
+    target with call{value: _value}, so a native deposit can leave the DAO.
     Lines quoted from the StationX security review.
 */
 
@@ -11,7 +11,7 @@ contract Sink {
     uint256 public received;
 
     function take() external payable {
-        received = msg.value; // STORY: zero value
+        received = msg.value; // STORY: value received
     }
 }
 
@@ -73,7 +73,7 @@ contract Exploit {
         bytes memory data = abi.encodeWithSelector(Sink.take.selector);
         dao.updateProposalAndExecution(address(sink), data, 1 ether); // STORY: execute
         forwarded = sink.received();
-        stillThere = address(dao).balance; // STORY: stuck balance
+        stillThere = address(dao).balance; // STORY: dao balance
         require(forwarded == 0, "value moved");
         require(stillThere == 1 ether, "not stuck"); // STORY: harm
     }

@@ -1,5 +1,35 @@
 --- a/test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol
 +++ b/test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol
+@@ -11,12 +11,12 @@
+     gas-issuance calculation, `packages/protocol/contracts/L2/TaikoL2.sol:
+     L252-297`) is inlined VERBATIM, including the exact blamed line:
+     `issuance = numL1Blocks * _config.gasTargetPerL1Block`. `numL1Blocks` is
+-    measured against `lastSyncedBlock`, which only advances every
+-    `BLOCK_SYNC_THRESHOLD` (5) L1 blocks — so calling `anchor()` on 5
+-    consecutive L1 blocks issues gas as if `1+2+3+4+5=15` blocks had elapsed,
+-    instead of `5`. The Exploit drives the real, stateful anchor-equivalent
+-    across exactly the report's own 5-block scenario and measures the exact
+-    3x over-issuance the report's own PoC demonstrates, then shows the
++    measured against `lastSyncedBlock`, which the original code advanced only
++    every `BLOCK_SYNC_THRESHOLD` (5) L1 blocks; this patched copy advances it
++    on every new L1 block (FIX in anchor()), so `anchor()` on 5 consecutive
++    L1 blocks issues 5 blocks' worth, not 15. The Exploit drives the real, stateful anchor-equivalent
++    across exactly the report's own 5-block scenario and checks for the exact
++    3x over-issuance the report's own PoC demonstrates, then checks that the
+     resulting `gasExcess` permanently diverges from what a correctly
+     implemented anchor would compute — the mechanical cause of the reported
+     `L2_BASEFEE_MISMATCH` liveness brick (no fork, no cheatcodes).
+@@ -36,8 +36,8 @@
+         uint8 basefeeAdjustmentQuotient;
+     }
+ 
+-    /// @dev Real contract: `BLOCK_SYNC_THRESHOLD` — lastSyncedBlock only
+-    ///      advances once an L1 block is more than this many blocks ahead.
++    /// @dev Real contract: `BLOCK_SYNC_THRESHOLD` — kept for the interface;
++    ///      unused since the fix (lastSyncedBlock advances on every new L1 block).
+     uint8 public constant BLOCK_SYNC_THRESHOLD = 5;
+ 
+     /// @dev Real contract: `gasExcess` — Slot 3, drives the EIP-1559 curve.
 @@ -69,7 +69,7 @@
  
      // ============================================================
@@ -18,7 +48,40 @@
                  excess = excess > issuance ? excess - issuance : 1;
              }
  
-@@ -133,9 +133,9 @@
+@@ -101,10 +101,10 @@
+         if (basefee_ == 0) basefee_ = 1;
+     }
+ 
+-    /// @dev The FIX (per the report's own recommendation): "issue exactly
+-    ///      config.gasTargetPerL1Block for each L1 block" — i.e. numL1Blocks
+-    ///      is always exactly 1 per anchor() call, never measured against the
+-    ///      stale lastSyncedBlock throttle.
++    /// @dev Reference trajectory used for comparison (one block's worth per
++    ///      call): numL1Blocks is taken as exactly 1 per anchor() call. This
++    ///      is not the shipped fix; the fix is the lastSyncedBlock sync
++    ///      condition in anchor().
+     function _calc1559BaseFeeCorrect(Config memory _config, uint32 _parentGasUsed)
+         internal
+         view
+@@ -112,7 +112,7 @@
+     {
+         if (gasExcess > 0) {
+             uint256 excess = uint256(gasExcess) + _parentGasUsed;
+-            uint256 issuance = _config.gasTargetPerL1Block; // FIX: exactly 1 block's worth, always
++            uint256 issuance = _config.gasTargetPerL1Block; // reference: exactly 1 block's worth per call
+             excess = excess > issuance ? excess - issuance : 1;
+             gasExcess_ = uint64(_min(excess, type(uint64).max));
+             basefee_ =
+@@ -124,7 +124,7 @@
+     /// @dev Real contract: `TaikoL2.anchor(...)` — reduced to the fields this
+     ///      finding exercises (L1 hash/state-root verification, senders, and
+     ///      the public-input-hash check are omitted; they are unrelated to
+-    ///      this bug). The `lastSyncedBlock` throttle update and the
++    ///      this bug). The `lastSyncedBlock` update (patched, see FIX) and the
+     ///      `block.basefee` mismatch guard are preserved verbatim in spirit:
+     ///      `expectedBasefee` here stands in for `block.basefee` (an
+     ///      off-chain component is expected to set it to the CORRECT value).
+@@ -133,15 +133,15 @@
  
          uint256 basefee;
          (basefee, gasExcess) = _calc1559BaseFee(config, _l1BlockId, _parentGasUsed);
@@ -30,3 +93,10 @@
              lastSyncedBlock = _l1BlockId;
          }
          return basefee;
+     }
+ 
+-    /// @dev Same anchoring step, but computed with the FIX above — used only
++    /// @dev Same anchoring step, but computed one block's worth per call — used only
+     ///      to compute what a CORRECT implementation's basefee/gasExcess
+     ///      trajectory would be, for comparison. Does not mutate state.
+     function previewCorrectAnchor(uint64 _parentGasUsed, uint64 correctGasExcess)

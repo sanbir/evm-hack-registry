@@ -1,5 +1,22 @@
 --- a/test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow.sol
 +++ b/test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow.sol
+@@ -4,11 +4,11 @@
+ /*  Tradable TradableSideVault — ForUser withdrawals have no onlyGelatoRelay
+     (Zokyo, September 2023).
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+-    Root cause: withdrawalRequestForUser is the relay entry. It pays
+-    _msgSender(), and Context._msgSender returns msg.sender. The onlyGelatoRelay
+-    modifier is missing, so any caller is paid `amount` from the vault.
+-    The cross-chain marginAccountWithdrawal encoding is settled here as the
+-    token transfer that encoding requests. Vulnerable line below (@> VULN). */
++    Root cause (original): withdrawalRequestForUser was the relay entry and paid
++    _msgSender() (Context: msg.sender) with no onlyGelatoRelay, so any caller was
++    paid `amount` from the vault. PATCHED: the function is removed, as Tradable
++    did (FIX comment in TradableSideVault). The cross-chain marginAccountWithdrawal
++    encoding is settled here as the token transfer that encoding requests. */
+ 
+ contract MockToken {
+     mapping(address => uint256) public balanceOf;
 @@ -37,23 +37,12 @@
      }
  

@@ -112,12 +112,25 @@
  
  contract MintableToken is ERC20 {
      constructor(string memory n, string memory s) ERC20(n, s) {}
-@@ -101,7 +101,7 @@
+@@ -99,17 +99,17 @@
+     }
+ 
      // Recorded step 2 (after the poc-config storeSlot marks BUCKET bankrupt):
-     // the SAME rewards collapse to 0 and unstake pays nothing.
+-    // the SAME rewards collapse to 0 and unstake pays nothing.
++    // on the patched manager the same rewards are still returned, so the wipe check below reverts.
      function checkAfterAndUnstake() external {
 -        rewardAfter = rewards.calculateRewards(tokenId, 1);           // @> VULN: bankrupt bucket wipes earned rewards to 0
 +        rewardAfter = rewards.calculateRewards(tokenId, 1);           // patched RewardsManager: still the AJNA earned before bankruptcy
          require(rewardAfter == 0, "expected rewards wiped after bankruptcy");
  
          uint256 balBefore = ajna.balanceOf(address(this));
+         rewards.unstake(tokenId);
+         gained = ajna.balanceOf(address(this)) - balBefore;
+ 
+-        // HARM: the lender receives 0 of the AJNA they had already earned, and the
+-        // tracked LP for the bankrupt bucket is wiped to 0.
++        // HARM on the original manager only (not reached here): the lender receives 0 of
++        // the AJNA they had already earned, and the tracked LP for the bucket is wiped to 0.
+         lpWiped = positionManager.getLP(tokenId, BUCKET) == 0;
+         proven = rewardBefore > 0 && rewardAfter == 0 && gained == 0 && lpWiped;
+         require(proven, "reward wipe not demonstrated");

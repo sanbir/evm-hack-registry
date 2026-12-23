@@ -33,18 +33,55 @@ contract Finding56801PatchTest is Test {
         emit log_named_uint("cap", e.cap());
     }
 
-    /// An honest caller redeems the last of 200 records by index: 1000 DGT moves
-    /// and the lookup stays far under a full scan.
+    /// An honest caller redeems by index. Two lists of 200 records hold the
+    /// delegated token at record 1 and at record 200. The least gas the enforcer
+    /// needs for redeem is the same for index 0 and index 199, and below the
+    /// Exploit's cap, so the cost no longer depends on where the token sits.
     function test_patched_indexedRedeemStillWorks() public {
         Mini token = new Mini();
         MultiTokenPeriodEnforcer enforcer = new MultiTokenPeriodEnforcer(token);
-        token.mint(address(enforcer), 1_000 ether);
+        token.mint(address(enforcer), 1_001 ether);
 
         uint256 n = 200;
-        bytes memory terms = new bytes(n * 116);
+        bytes memory termsLast = _terms(n, n - 1, address(token), 1_000 ether);
+        bytes memory termsFirst = _terms(n, 0, address(token), 1 ether);
+
+        (address token_, uint256 periodAmount_, uint256 periodDuration_, uint256 startDate_) =
+            enforcer.getTermsInfo(termsLast, n - 1);
+        assertEq(token_, address(token), "index 199 is the delegated token");
+        assertEq(periodAmount_, 1_000 ether, "periodAmount at index 199");
+        assertEq(periodDuration_, 86400, "periodDuration at index 199");
+        assertEq(startDate_, 1, "startDate at index 199");
+
+        bytes memory callLast =
+            abi.encodeWithSelector(enforcer.redeem.selector, termsLast, address(token), RECEIVER, n - 1);
+        bytes memory callFirst =
+            abi.encodeWithSelector(enforcer.redeem.selector, termsFirst, address(token), RECEIVER, 0);
+        uint256 minFirst = _minGas(address(enforcer), callFirst);
+        uint256 minLast = _minGas(address(enforcer), callLast);
+        emit log_named_uint("minGasIndex0", minFirst);
+        emit log_named_uint("minGasIndex199", minLast);
+        assertEq(minLast, minFirst, "index 199 needs the same gas as index 0");
+        assertLt(minLast, 48_339, "fits under the Exploit's cap");
+
+        (bool ok,) = address(enforcer).call{gas: minLast}(callLast);
+        assertTrue(ok, "index 199 redeems with exactly that gas");
+        assertEq(token.balanceOf(RECEIVER), 1_000 ether, "indexed redeem moved 1000");
+        assertEq(token.balanceOf(address(enforcer)), 1 ether, "only the index-0 list's 1 DGT is left");
+
+        vm.expectRevert(bytes("MultiTokenPeriodEnforcer:invalid-token-index"));
+        enforcer.getTermsInfo(termsLast, n);
+
+        vm.expectRevert(bytes("MultiTokenPeriodEnforcer:token-mismatch"));
+        enforcer.redeem(termsLast, address(token), RECEIVER, 0);
+    }
+
+    /// n records of 116 bytes; record `at` is (who, amount), the rest are filler.
+    function _terms(uint256 n, uint256 at, address who_, uint256 amount_) internal pure returns (bytes memory terms) {
+        terms = new bytes(n * 116);
         for (uint256 i; i < n; ++i) {
-            address who = i + 1 == n ? address(token) : address(uint160(0xA000 + i));
-            uint256 amount = i + 1 == n ? uint256(1_000 ether) : uint256(1 ether);
+            address who = i == at ? who_ : address(uint160(0xA000 + i));
+            uint256 amount = i == at ? amount_ : uint256(1 ether);
             uint256 off = i * 116;
             assembly {
                 let p := add(add(terms, 32), off)
@@ -54,27 +91,20 @@ contract Finding56801PatchTest is Test {
                 mstore(add(p, 84), 1)
             }
         }
+    }
 
-        (address token_, uint256 periodAmount_, uint256 periodDuration_, uint256 startDate_) =
-            enforcer.getTermsInfo(terms, n - 1);
-        assertEq(token_, address(token), "index 199 is the delegated token");
-        assertEq(periodAmount_, 1_000 ether, "periodAmount at index 199");
-        assertEq(periodDuration_, 86400, "periodDuration at index 199");
-        assertEq(startDate_, 1, "startDate at index 199");
-
-        uint256 g0 = gasleft();
-        enforcer.redeem(terms, address(token), RECEIVER, n - 1);
-        uint256 used = g0 - gasleft();
-
-        assertEq(token.balanceOf(RECEIVER), 1_000 ether, "indexed redeem moved 1000");
-        assertEq(token.balanceOf(address(enforcer)), 0, "nothing left locked");
-        assertLt(used, 200_000, "indexed path is far under a full scan");
-        emit log_named_uint("indexedRedeemGas", used);
-
-        vm.expectRevert(bytes("MultiTokenPeriodEnforcer:invalid-token-index"));
-        enforcer.getTermsInfo(terms, n);
-
-        vm.expectRevert(bytes("MultiTokenPeriodEnforcer:token-mismatch"));
-        enforcer.redeem(terms, address(token), RECEIVER, 0);
+    /// Least gas for which `data` succeeds on `target`; each probe runs on the same state.
+    function _minGas(address target, bytes memory data) internal returns (uint256) {
+        uint256 lo = 0;
+        uint256 hi = 200_000;
+        while (lo < hi) {
+            uint256 mid = (lo + hi) / 2;
+            uint256 snap = vm.snapshotState();
+            (bool ok,) = target.call{gas: mid}(data);
+            vm.revertToState(snap);
+            if (ok) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
     }
 }

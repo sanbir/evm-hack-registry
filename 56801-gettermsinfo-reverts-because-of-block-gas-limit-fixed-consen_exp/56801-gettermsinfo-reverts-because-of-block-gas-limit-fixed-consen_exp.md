@@ -53,7 +53,7 @@ flowchart TD
 
 ## Fix
 
-**Look up each terms record by index instead of scanning.** `getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record. `redeem` takes the same index and checks that the token at that slot matches. Storage layout is unchanged (`token` remains the only state). This is the fix MetaMask shipped ([delegation-framework commit 49b57f4](https://github.com/MetaMask/delegation-framework/commit/49b57f4a55f10d83fe9b1a990a0dd52cced186c8), [PR 104](https://github.com/MetaMask/delegation-framework/pull/104)).
+**Look up each terms record by index instead of scanning.** `getTermsInfo` takes `_tokenIndex` and reads that one 116-byte record. `redeem` takes the same index and checks that the token at that slot matches. Storage layout is unchanged (`token` remains the only state). This is the fix MetaMask shipped ([delegation-framework commit 49b57f4](https://github.com/MetaMask/delegation-framework/commit/49b57f4a55f10d83fe9b1a990a0dd52cced186c8), [PR 100](https://github.com/MetaMask/delegation-framework/pull/100)).
 
 ```diff
 -    function getTermsInfo(bytes calldata _terms, address _token)
@@ -112,6 +112,6 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_late_token_stays_locked` (control, original code) | PASS: gasFirst 3504, gasLast 199182, cap 48504; 1000 DGT stays locked |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: gasFirst 3339, cap 48339; `earlyOk` 1, `lateOk` 1, receiver gets 1100 DGT, 0 DGT left in the enforcer |
-| `test_patched_indexedRedeemStillWorks` (functionality) | PASS: index 199 pays 1000 DGT in 181568 gas; bad index and token mismatch revert |
+| `test_patched_indexedRedeemStillWorks` (functionality) | PASS: on two 200-record lists, redeem needs at least 32246 gas inside the enforcer at index 0 and the same 32246 at index 199 (under the 48339 cap); index 199 pays 1000 DGT; bad index and token mismatch revert |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops in the patched `getTermsInfo` during the late redeem, where index 199 is checked and that one record is read instead of walking the list.

@@ -4,10 +4,10 @@ pragma solidity 0.8.27;
 /*  MetaMask MultiTokenPeriodEnforcer.getTermsInfo (ConsenSys, AuditVault #56801).
     SYNTHETIC, cheatcode-free, single transaction. No warp.
 
-    getTermsInfo walks every 116-byte record to find a token. A token at the
-    end of a long list costs far more gas than a token at index 0. Under the
-    gas left after the rest of redeemDelegations, the late token reverts and
-    the delegation cannot move that balance. The fixed enforcer takes an index. */
+    The original getTermsInfo walked every 116-byte record to find a token, so
+    a token at the end of a long list cost far more gas than one at index 0 and
+    the late redeem ran out of gas. This patched copy takes _tokenIndex and
+    reads only the record at that index, so the lookup costs the same anywhere. */
 
 contract Mini {
     string public constant name = "Delegated Token";

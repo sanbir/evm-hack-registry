@@ -24,7 +24,7 @@ contract LendSrcEidCheckPatchTest is Test {
 
     /// Same attack, patched LendStorage: the 1,000-token cross-chain borrow is reported,
     /// so the liquidator seizes the borrower's principal instead of skipping it, and the
-/// kept-funds sink receives nothing.
+    /// kept-funds sink receives nothing.
     function test_patched_exploitBlocked() public {
         Exploit exp = new Exploit();
         // run() deploys Token first (the Exploit's CREATE nonce 1).

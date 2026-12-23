@@ -237,12 +237,22 @@ throttled `lastSyncedBlock` signal-syncing reference — issue exactly
 **Advance lastSyncedBlock on every new L1 block.** `anchor()` now updates `lastSyncedBlock`
 whenever `_l1BlockId > lastSyncedBlock`, instead of only once the L1 block is more than
 `BLOCK_SYNC_THRESHOLD` (5) blocks ahead. That one condition is the only code change
-(three comments that described the bug are reworded to match the fixed code): `_calc1559BaseFee`,
+(comments that described the bug or the old throttle are reworded to match the fixed code, and the
+unused comparison helper is no longer labelled as the fix): `_calc1559BaseFee`,
 the storage layout and the interface (including the now-unused `BLOCK_SYNC_THRESHOLD` constant)
 are as before. This is the fix Taiko shipped in
 [taiko-mono PR #16543](https://github.com/taikoxyz/taiko-mono/pull/16543).
 
 ```diff
+-    ///      this bug). The `lastSyncedBlock` throttle update and the
++    ///      this bug). The `lastSyncedBlock` update (patched, see FIX) and the
+     ///      `block.basefee` mismatch guard are preserved verbatim in spirit:
+     ///      `expectedBasefee` here stands in for `block.basefee` (an
+     ///      off-chain component is expected to set it to the CORRECT value).
+     function anchor(uint64 _l1BlockId, uint32 _parentGasUsed, uint256 expectedBasefee) external returns (uint256) {
+         Config memory config = getConfig();
+ 
+         uint256 basefee;
          (basefee, gasExcess) = _calc1559BaseFee(config, _l1BlockId, _parentGasUsed);
 -        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // @> the liveness brick: once gasExcess has diverged, this reverts every block, forever
 +        if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // with the FIX below gasExcess stays on the correct trajectory, so a correct basefee passes this check

@@ -136,8 +136,8 @@ forge test --offline -vv
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same run against the fixed strategy. "Go to the fix" stops on the `safeApproveAllTokens` call,
 which now returns `ok = true`. The Playground has no source view for the `AaveStrategy` the
-exploit creates, so the changed lines (21 and 28-37) are marked in the same file but are not
-stepped through.
+exploit creates, so its changed lines (21 and 28-37) are not stepped through; they are shown
+with `+` marks higher up in the same source pane, not on the line "Go to the fix" selects.
 
 ## How to reproduce
 
