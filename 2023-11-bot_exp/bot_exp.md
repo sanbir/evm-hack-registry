@@ -49,9 +49,9 @@ The attacker chains these into a profitable two-part drain inside one Aave flash
   610,000 USDC → USDT (3pool), then 1,194,647 USDT → 603.5 WETH and ~10 WBTC → 176.98 WETH
   (tricrypto). The router's holdings are converted to WETH inside the tricrypto pool.
 - **Part B — sandwich the router's WETH→WBTC swap.** The attacker front-runs by swapping its
-  **flash-loaned 27,255 WETH → 47,603 WBTC** in tricrypto (pushing WETH cheap / WBTC dear), then
-  forces the router (via `0xf6ebebbb`) to swap its ~1,089 WETH → only 568 WBTC at that skewed price,
-  then back-runs by swapping its 47,603 WBTC → **28,088.26 WETH**.
+  **flash-loaned 27,255 WETH → 476.04 WBTC** in tricrypto (pushing WETH cheap / WBTC dear), then
+  forces the router (via `0xf6ebebbb`) to swap its ~1,089 WETH → only 5.68 WBTC at that skewed price,
+  then back-runs by swapping its 476.04 WBTC → **28,088.26 WETH**.
 
 After repaying the flash loan (27,255 + 13.6275 premium = 27,268.6275 WETH), the attacker keeps
 **819.63 WETH**. The `min_dy = 0` is what makes the sandwich free money: the router has no floor on
@@ -192,9 +192,9 @@ All figures are taken from the `Transfer` / `TokenExchange` events and `balanceO
 | 1 | **Force router: USDC → USDT** via 3pool (`f6ebebbb`, min_dy=0) | Attacker → router | 610,000.001612 USDC → 609,647.397555 USDT | [:1606-1635](output.txt#L1606-L1635) |
 | 2 | **Force router: USDT → WETH** via tricrypto (min_dy=0) | Attacker → router | 1,194,647.407421 USDT → **603.530688630956198648 WETH** | [:1643-1677](output.txt#L1643-L1677) |
 | 3 | **Force router: WBTC → WETH** via tricrypto (min_dy=0) | Attacker → router | 10.00555329 WBTC → **176.978770615911242398 WETH** | [:1693-1726](output.txt#L1693-L1726) |
-| 4 | **Front-run: attacker WETH → WBTC** (own flash-loaned WETH) in tricrypto | Attacker → tricrypto | 27,255 WETH → **47,603.811518 WBTC** (pushes WETH cheap) | [:1744-1773](output.txt#L1744-L1773) |
-| 5 | **Force router: WETH → WBTC** via tricrypto at the skewed price (min_dy=0) | Attacker → router | router's 1,089.167189788580147404 WETH → only **568.325723 WBTC** | [:1785-1817](output.txt#L1785-L1817) |
-| 6 | **Back-run: attacker WBTC → WETH** in tricrypto | Attacker → tricrypto | 47,603.811518 WBTC → **28,088.260089557071070923 WETH** | [:1835-1865](output.txt#L1835-L1865) |
+| 4 | **Front-run: attacker WETH → WBTC** (own flash-loaned WETH) in tricrypto | Attacker → tricrypto | 27,255 WETH → **476.03811518 WBTC** (pushes WETH cheap) | [:1744-1773](output.txt#L1744-L1773) |
+| 5 | **Force router: WETH → WBTC** via tricrypto at the skewed price (min_dy=0) | Attacker → router | router's 1,089.167189788580147404 WETH → only **5.68325723 WBTC** | [:1785-1817](output.txt#L1785-L1817) |
+| 6 | **Back-run: attacker WBTC → WETH** in tricrypto | Attacker → tricrypto | 476.03811518 WBTC → **28,088.260089557071070923 WETH** | [:1835-1865](output.txt#L1835-L1865) |
 | 7 | **Repay flash loan** 27,268.6275 WETH to Aave | Attacker → Aave | leaves attacker with 819.63 WETH | [:1916-1920](output.txt#L1916-L1920) |
 
 Steps 4–6 are the sandwich: the attacker buys WBTC cheaply with its own WETH (4), forces the router to
@@ -226,7 +226,7 @@ attacker balance after attack : 819.632589557071070923
 
 The 819.63 WETH the attacker walks away with is funded by (a) the router's stablecoin/WBTC inventory
 that was converted to WETH and bled into the pool, and (b) the slippage the router ate on its forced
-1,089 WETH → 568 WBTC swap. The PoC header records the real-world total loss as **~$2M**; this
+1,089 WETH → 5.68 WBTC swap. The PoC header records the real-world total loss as **~$2M**; this
 fork-block reproduction captures one tx's WETH profit.
 
 ---
@@ -259,10 +259,10 @@ sequenceDiagram
 
     rect rgb(255,235,238)
     Note over A,TC: Part B — sandwich the router's WETH→WBTC swap
-    A->>TC: exchange(WETH→WBTC)  27,255 WETH → 47,603 WBTC  (front-run, WETH made cheap)
+    A->>TC: exchange(WETH→WBTC)  27,255 WETH → 476.04 WBTC  (front-run, WETH made cheap)
     A->>R: f6ebebbb(WETH, WBTC, tricrypto, min_dy=0)
-    R->>TC: exchange(WETH→WBTC)  1,089 WETH → only 568 WBTC  (victim swap at bad price)
-    A->>TC: exchange(WBTC→WETH)  47,603 WBTC → 28,088 WETH  (back-run)
+    R->>TC: exchange(WETH→WBTC)  1,089 WETH → only 5.68 WBTC  (victim swap at bad price)
+    A->>TC: exchange(WBTC→WETH)  476.04 WBTC → 28,088 WETH  (back-run)
     end
 
     A->>AAVE: repay 27,268.6275 WETH
@@ -275,9 +275,9 @@ sequenceDiagram
 flowchart TD
     S0["Stage 0 · Router inventory<br/>610,000 USDC | 10 WBTC | (no WETH yet)<br/>~$2M value"]
     S1["Stage 1 · After USDC→USDT→WETH + WBTC→WETH<br/>Router now holds ≈ 1,089 WETH<br/>(stable + WBTC inventory converted)"]
-    S2["Stage 2 · Attacker front-run<br/>27,255 WETH → 47,603 WBTC in tricrypto<br/>WETH cheap / WBTC dear"]
-    S3["Stage 3 · Forced router WETH→WBTC<br/>1,089 WETH → only 568 WBTC<br/>router eats the slippage (min_dy=0)"]
-    S4["Stage 4 · Attacker back-run<br/>47,603 WBTC → 28,088 WETH<br/>pool price recovers"]
+    S2["Stage 2 · Attacker front-run<br/>27,255 WETH → 476.04 WBTC in tricrypto<br/>WETH cheap / WBTC dear"]
+    S3["Stage 3 · Forced router WETH→WBTC<br/>1,089 WETH → only 5.68 WBTC<br/>router eats the slippage (min_dy=0)"]
+    S4["Stage 4 · Attacker back-run<br/>476.04 WBTC → 28,088 WETH<br/>pool price recovers"]
     S5["Stage 5 · Repay Aave 27,268.63 WETH<br/>Attacker keeps 819.63 WETH"]
 
     S0 -->|"f6ebebbb x3 (min_dy=0)"| S1
@@ -315,13 +315,13 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph Front["Front-run (attacker)"]
-        F["27,255 WETH → 47,603 WBTC<br/>WETH price pushed down"]
+        F["27,255 WETH → 476.04 WBTC<br/>WETH price pushed down"]
     end
     subgraph Victim["Forced router swap"]
-        V["1,089 WETH → 568 WBTC<br/>router gets near-zero WBTC<br/>because min_dy = 0"]
+        V["1,089 WETH → 5.68 WBTC<br/>router gets near-zero WBTC<br/>because min_dy = 0"]
     end
     subgraph Back["Back-run (attacker)"]
-        B["47,603 WBTC → 28,088 WETH<br/>pool recovered → attacker profits"]
+        B["476.04 WBTC → 28,088 WETH<br/>pool recovered → attacker profits"]
     end
     Front --> Victim --> Back
     Back --> Profit(["+819.63 WETH after Aave repay"])

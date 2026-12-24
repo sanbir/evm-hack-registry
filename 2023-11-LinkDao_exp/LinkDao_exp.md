@@ -22,7 +22,7 @@
 | **Attacker contract** | [`0x721a66c7767103e7dcacf8440e8dd074edff40a8`](https://bscscan.com/address/0x721a66c7767103e7dcacf8440e8dd074edff40a8) |
 | **Attack tx** | [`0x4ed59e3013215c272536775a966f4365112997a6eec534d38325be014f2e15ee`](https://explorer.phalcon.xyz/tx/bsc/0x4ed59e3013215c272536775a966f4365112997a6eec534d38325be014f2e15ee) |
 | **Chain / block / date** | BSC / 33,527,744 / 2023-11-15 |
-| **Compiler** | Solidity v0.8.20, optimizer **1 run** |
+| **Compiler** | Solidity v0.8.20, optimizer **200 runs** |
 | **Bug class** | Broken AMM constant-product invariant — dimensional/scaling mismatch in the `K` check |
 
 ---
@@ -447,8 +447,8 @@ rebate is our addition, for the reason given above. The attacked pair is not ver
 its code is the `LinkdaoDexPair` contract of the verified
 [LinkdaoDexFactory](https://bscscan.com/address/0x717D0A192F4C5F9Bc8A2D45b01D696Dab2bD1b7A#code),
 which deploys pairs from `type(LinkdaoDexPair).creationCode`, and that source compiles to the
-pair's on-chain runtime byte for byte. The patch is applied to it. Correction to "Key info" above:
-the verified build uses optimizer **200 runs** (paris), not 1 run.
+pair's on-chain runtime byte for byte. The patch is applied to it. The verified build uses optimizer
+200 runs (paris).
 
 **Verified with Foundry.** The verified source set is in [patch/verified/](patch/verified/) and the
 patched file is [patch/src/contracts/LinkdaoDexPair.sol](patch/src/contracts/LinkdaoDexPair.sol).

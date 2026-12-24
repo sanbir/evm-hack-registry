@@ -14,7 +14,7 @@
 
 | | |
 |---|---|
-| **Loss** | The attacker walked off with **2562.53 WBNB** of pool liquidity; net profit on the flash-loaned capital was **0.5308 WBNB** (≈ $160 at the time — most of the value had already been front-run/sandwiched by competing bots, leaving this exploit tx with thin residual profit) |
+| **Loss** | **0.5308 WBNB**. The pair held 1.09 WBNB before the attack and 0.559 WBNB after it. The 2562.53 WBNB that the attacker takes out at the end include the 2562 WBNB that they had put in with the flash loan |
 | **Vulnerable contract** | `CoinToken` (ticker "XAI") — [`0x570Ce7b89c67200721406525e1848bca6fF5A6F3`](https://bscscan.com/address/0x570Ce7b89c67200721406525e1848bca6ff5a6f3#code) |
 | **Victim pool** | XAI/WBNB PancakePair — [`0xe633c651e6B3F744e7DeD314CDb243cf606A5F5B`](https://bscscan.com/address/0xe633c651e6B3F744e7DeD314CDb243cf606A5F5B) |
 | **Flash-loan source** | DODO DPP/DVM oracle pool — `0xFeAFe253802b77456B4627F8c2306a9CeBb5d681` |
@@ -104,8 +104,8 @@ On-chain parameters at the fork block (read from the trace):
 |---|---|
 | `totalSupply()` (`_tTotal`) | `100000000000000000000000000000` = **1e29** ([output.txt:1658](output.txt)) |
 | Pool XAI reserve **after** attacker's buy | `43502994093751897288319708` ≈ **4.35e25** ([output.txt:1644](output.txt)) |
-| Pool WBNB balance | `2563091604398998683661` ≈ **2563.09 WBNB** ([output.txt:1628](output.txt)) |
-| Cached `getReserves()` *before* attack (stale) | reserve0 (XAI) `1e29`, reserve1 (WBNB) `1.09e18` ([output.txt:1626](output.txt)) |
+| Pool WBNB balance **after** the attacker has sent the borrowed WBNB | `2563091604398998683661` ≈ **2563.09 WBNB** ([output.txt:1628](output.txt)) |
+| `getReserves()` *before* the attack | reserve0 (XAI) `1e29`, reserve1 (WBNB) `1.09e18` ([output.txt:1626](output.txt)) |
 | `token0` / `token1` | XAI / WBNB (Sync writes reserve0=XAI balance, reserve1=WBNB balance) |
 
 ---
@@ -197,7 +197,7 @@ attack because `_rOwned[attacker]` is astronomically larger than `_tTotal`.
 
 ## Preconditions
 
-- A live `XAI/WBNB` PancakeSwap pair holding real WBNB liquidity (here ~2563 WBNB).
+- A live `XAI/WBNB` PancakeSwap pair holding real WBNB liquidity (here 1.09 WBNB, so the profit is small).
 - The attacker must end up holding (almost) all XAI before burning, so that the rate-collapse hits the
   *pool* and not the attacker. This is achieved by buying ~99.96% of the supply out of the pool first.
 - Enough WBNB to corner the pool — fully recovered intra-transaction, hence **flash-loanable**. The PoC
@@ -216,7 +216,7 @@ the `Sync`/`Swap`/`balanceOf` lines in [output.txt](output.txt). WBNB is shown i
 
 | # | Step (trace line) | Pool XAI (reserve0) | Pool WBNB (reserve1) | Effect |
 |---|------|-----------:|-------------:|--------|
-| 0 | **Flash loan** 2562.00 WBNB from DODO ([:1601](output.txt)) | 1e29 (stale) | 1.09 (stale cache) | Actual pool balances were 1e29 XAI / 2563.09 WBNB; `getReserves` was stale. |
+| 0 | **Flash loan** 2562.00 WBNB from DODO ([:1601](output.txt)) | 1e29 | 1.09 | The pool holds the whole XAI supply and 1.09 WBNB. |
 | 1 | **Buy XAI** — swap 2562.00 WBNB → 9.9956e28 XAI to attacker ([:1629-1648](output.txt)) | `4.35e25` | `2563.09` | Attacker now holds ~99.96% of all XAI; pool XAI thinned. `Sync(4.35e25, 2563.09)`. |
 | 2 | **`XAI.burn(1e29 − 4596)`** on attacker's own balance ([:1659-1663](output.txt)) | `4.35e25` *balance* → collapses | `2563.09` | `_tTotal: 1e29 → 4596`, `_rTotal` unchanged ⇒ rate ×~2.2e25. Pool `balanceOf(XAI)` drops to **1 wei** ([:1667](output.txt)). |
 | 3 | **`pair.sync()`** ([:1665-1670](output.txt)) | **1 wei** | `2563.09` | Pair reads its 1-wei XAI balance, writes `Sync(reserve0: 1, reserve1: 2563.09)`. ⚠️ `k` collapses. |
@@ -241,10 +241,9 @@ and extracts `2562.53 WBNB`, nearly the entire WBNB side.
 | Repaid to DODO (out) | 2562.00 |
 | **Net profit kept** | **+0.5308** |
 
-The pool itself lost essentially its entire WBNB reserve (`2563.09 → 0.559`, i.e. **~2562.53 WBNB
-drained**). The attacker's *net* take on this particular tx was only **0.5308 WBNB** because the spread
-between buy and sell was thin — the bulk of the pool's value was consumed in cornering it and repaying
-the loan. (Reported aggregate loss across the incident was larger; this isolated tx nets ~0.53 WBNB.)
+The pool's own loss is the same amount: its WBNB falls from `1.09` to `0.559`. The 2563.09 WBNB in steps 1 to 3 are this
+1.09 WBNB and the 2562 WBNB of the attacker. The attack takes out almost everything that is in the pool, so a pool with
+more WBNB of its own would have lost more.
 
 Trace ground truth:
 
@@ -269,7 +268,7 @@ sequenceDiagram
     participant P as "XAI/WBNB Pair"
     participant T as "CoinToken (XAI)"
 
-    Note over P: "Pool: 1e29 XAI / 2563.09 WBNB"
+    Note over P: "Pool: 1e29 XAI / 1.09 WBNB"
 
     A->>D: "flashLoan(2562.00 WBNB)"
     D-->>A: "2562.00 WBNB"
@@ -307,7 +306,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Initial pool<br/>XAI 1e29 | WBNB 2563.09<br/>_tTotal 1e29 / rate r0"]
+    S0["Stage 0 - Initial pool<br/>XAI 1e29 | WBNB 1.09<br/>_tTotal 1e29 / rate r0"]
     S1["Stage 1 - After buy<br/>XAI 4.35e25 | WBNB 2563.09<br/>attacker holds 9.9956e28 XAI"]
     S2["Stage 2 - After burn(totalSupply-4596)<br/>_tTotal 4596 | _rTotal UNCHANGED<br/>rate x ~2.2e25"]
     S3["Stage 3 - After sync<br/>reserve0 = 1 wei XAI | reserve1 = 2563.09 WBNB<br/>k collapses to ~0"]
@@ -444,9 +443,7 @@ own reflection arithmetic (`deliver()` and `_reflectFee()` take `tAmount * curre
 `_rOwned` and `_rTotal`), adds the `_tOwned` debit that the sample in remediation item 1 leaves
 out (so an excluded burner's `balanceOf` also drops), and is the same fix as the identical
 `_burn()` of the SHEEP `CoinToken`. `_burn()` has no caller other than `burn()`, so transfers are
-unchanged. One correction to the sections above: the pair held **1.09 WBNB** before the attack
-(the ~2563 WBNB in the walkthrough includes the 2562 WBNB the attacker had just swapped in), so the
-pair's loss in this transaction is the attacker's 0.5308 WBNB profit, not 2562.53 WBNB.
+unchanged.
 
 **Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
 is compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer off) and etched

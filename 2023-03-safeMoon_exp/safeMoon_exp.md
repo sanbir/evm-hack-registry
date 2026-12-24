@@ -72,10 +72,10 @@
    ([output.txt:2545](output.txt)), which is essentially the entire honest WBNB
    liquidity that was sitting in the SFM/WBNB pair.
 
-5. A second test, `testMint`, demonstrates the symmetric bug: the
-   `onlyWhitelistMint` `mint(user, amount)`
-   ([Safemoon.sol:1729-1731](sources/Safemoon_8e7877/Safemoon.sol#L1729-L1731))
-   pulls SFM out of `bridgeBurnAddress` to a whitelisted caller, minting
+5. A second test, `testMint`, demonstrates the symmetric bug: anyone can call
+   `mint(user, amount)`, because the check in its modifier `onlyWhitelistMint` is inverted
+   ([Safemoon.sol:1729-1731](sources/Safemoon_8e7877/Safemoon.sol#L1729-L1731)).
+   `mint` pulls SFM out of `bridgeBurnAddress` to the caller, minting
    **81,804,509,291,616,467,966 SFM** (`sfmoon.balanceOf(bridgeBurnAddress)`) to
    the caller for free ([output.txt:2602](output.txt)). Both bugs stem from the
    same root cause: token-supply primitives (`burn`/`mint`) that move tokens
@@ -144,7 +144,7 @@ function burn(address from, uint256 amount) public {
 ([sources/Safemoon_8e7877/Safemoon.sol#L1733-L1734](sources/Safemoon_8e7877/Safemoon.sol#L1733-L1734))
 
 There is **no `onlyOwner`, no `onlyWhitelist`, and no `require(allowance[from][msg.sender] >= amount)`**.
-Contrast this with `mint`, which is at least gated by `onlyWhitelistMint`
+`mint` has a modifier, `onlyWhitelistMint`, but it doesn't protect the function, either
 ([Safemoon.sol:1729](sources/Safemoon_8e7877/Safemoon.sol#L1729)):
 
 ```solidity
@@ -153,6 +153,9 @@ function mint(address user, uint256 amount) public onlyWhitelistMint {
 }
 ```
 ([sources/Safemoon_8e7877/Safemoon.sol#L1729-L1731](sources/Safemoon_8e7877/Safemoon.sol#L1729-L1731))
+
+The modifier contains `require(!whitelistMint[msg.sender], "Invalid")`. The `!` turns the check around: it rejects the
+bridge accounts on the whitelist and lets everybody else in.
 
 `_tokenTransfer(..., 0, false)` runs the transfer **fee-free** (it calls
 `removeAllFee()` / `restoreAllFee()`,
@@ -502,10 +505,8 @@ patch takes those two parts. It leaves out that version's unrelated additions: t
 burns. [Zellic's analysis](https://www.zellic.io/blog/safemoon-exploit-explained) documents
 both the inverted modifier, which left `mint` open for over a day, and the any-account
 `burn`. SafeMoon restricted `burn` to the bridge whitelist rather than adding the allowance
-check suggested under Remediation above. Correction to the vulnerable-code section above: it
-describes `mint` as gated by `onlyWhitelistMint`, but in this implementation that check is
-inverted and lets every unlisted caller through. That open `mint` is the bug the Playground
-replays.
+check suggested under Remediation above. The Playground replays the open
+`mint`, not the `burn` attack.
 
 **Verified with Foundry.** Patched source: [patch/src/Safemoon.sol](patch/src/Safemoon.sol);
 test: [test/safeMoon_patch.sol](test/safeMoon_patch.sol). The test etches the patched runtime

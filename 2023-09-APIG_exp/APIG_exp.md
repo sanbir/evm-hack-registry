@@ -1,13 +1,13 @@
 # APIG Token Exploit — Self-Transfer Balance-Doubling Bug Drains Two Pools
 
-> **Vulnerability classes:** vuln/arithmetic/overflow · vuln/logic/state-update
+> **Vulnerability classes:** vuln/logic/state-update
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo does not whole-compile,
 > so this PoC was extracted standalone).
 > Full verbose trace: [output.txt](output.txt).
 > The vulnerability is in the **APIG token** itself (`0xDc63…8888`); its source was not verified
-> on BscScan, but the bug is fully observable from the trace's `Transfer` events and storage diffs.
+> on BscScan, but the bug is visible in its deployed bytecode and in the trace's `Transfer` events and storage diffs.
 > Verified PancakeSwap pair sources are under [sources/](sources/).
 
 ---
@@ -33,7 +33,7 @@
 ## TL;DR
 
 The `APIG` token's `transfer()` is written so that when **`from == to`** (a self-transfer), the
-sender's balance is **credited without being debited** — every call to `APIG.transfer(self, balanceOf(self))`
+debit is **overwritten by the credit** — every call to `APIG.transfer(self, balanceOf(self))`
 **doubles** the caller's balance for free. The trace proves it: balance `960.93 APIG` →
 `1,921.86` → `3,843.71` → `7,687.43` … each `transfer` event has the same `from` and `to`
 ([output.txt:1862-1863](output.txt)), and the storage slot holding the attacker's balance exactly
@@ -44,8 +44,8 @@ The attacker:
 1. **Flash-borrows** 500 BSC-USD from the `0xaDaD…` pair.
 2. **Buys** a small amount of APIG from the APIG/BSC-USD pool → receives **960.93 APIG** (net of the
    token's transfer tax).
-3. **Doubles** that balance ~38 times via the self-transfer loop until it holds
-   **≈ 2.58 × 10¹¹ APIG** (`257,947,240,540.22 APIG`) — out of thin air.
+3. **Doubles** that balance 29 times via the self-transfer loop until it holds
+   **≈ 5.16 × 10¹¹ APIG** (`515,894,481,080.45 APIG`) — out of thin air.
 4. **Dumps** the minted APIG into the APIG/BSC-USD pool, draining it down to **50 BSC-USD**
    (taking **72,628.58 BUSD**).
 5. **Dumps** more minted APIG into the APIG/ETH pool, draining it down to **0.1 ETH**
@@ -65,12 +65,12 @@ bound because the token never subtracted on a self-transfer.
   routed to a reflection helper (`0x2C117488e89749A29723A22B581d9547AD3fD9E5`) which fans tiny
   amounts out to many holder addresses (`0x017a…`, `0x0178…`, etc — see
   [output.txt:1799-1803](output.txt)), and a portion is burned to `0x…dEaD`
-  ([output.txt:2310](output.txt)). On the big sell, the tax was substantial: a `4.94e29` APIG
-  transfer to the pool delivered only `3.458e29` to the pool, with `1.482e29` skimmed by the tax
+  ([output.txt:2310](output.txt)). On the big sell, the tax was substantial: a transfer of
+  about 494 billion APIG to the pool delivered only 346 billion, with 148 billion skimmed by the tax
   ([output.txt:2309-2317](output.txt)).
 - **The fatal bug:** the same `transfer` function does **not** handle the `from == to` case. A
-  self-transfer credits the recipient (= sender) without first debiting the sender, so the balance
-  doubles.
+  self-transfer debits the sender, then overwrites that debit with a credit computed from the old
+  balance, so the balance doubles.
 
 It traded against two PancakeSwap V2 pairs:
 
@@ -85,27 +85,28 @@ Those two BUSD/ETH reserves are the prize.
 
 ## The vulnerable code
 
-> APIG's source is not verified on-chain, so we cannot quote its `transfer` body. But the bug is a
-> textbook one and the trace is unambiguous. The buggy pattern is:
+> APIG's source is not verified, so there is no Solidity to quote. The snippet below is rebuilt from
+> the deployed bytecode: the order of the storage reads and writes is taken from the executed opcodes.
 
 ```solidity
-// BUGGY (reconstructed from on-chain behaviour):
-function _transfer(address from, address to, uint256 amount) internal {
+// Rebuilt from the bytecode of the plain transfer path (no pool on either side):
+function _basicTransfer(address from, address to, uint256 amount) internal {
     uint256 fromBalance = _balances[from];
-    require(fromBalance >= amount, "insufficient");
-    // ...tax / reflection bookkeeping using `amount`...
-    _balances[to]   = _balances[to]   + amountAfterTax;   // credit recipient
-    _balances[from] = fromBalance      - amount;           // debit sender
-    // ⚠️ When from == to, these two writes use a STALE cached `fromBalance`,
-    //    so the net effect is `_balances[self] = fromBalance + amountAfterTax`
-    //    — i.e. the balance is credited but the debit is overwritten/lost.
+    uint256 toBalance   = _balances[to];        // ⚠️ read before the debit is written
+    _balances[from] = fromBalance - amount;     // from == to: writes 0
+    _balances[to]   = toBalance + amount;       // from == to: writes old balance + amount
+    emit Transfer(from, to, amount);
 }
 ```
 
-The exact mechanism (cached-balance overwrite vs. an early-return that skips the debit) cannot be
-pinned without source, but the observable invariant violation is:
+Both balances are read before either is written. When `from == to`, the second write replaces the
+first one, so the debit is lost and only the credit stays:
 
-> `balanceOf(self)` **after** `transfer(self, balanceOf(self))` ≈ **2 ×** `balanceOf(self)` **before**.
+> `balanceOf(self)` **after** `transfer(self, balanceOf(self))` = **2 ×** `balanceOf(self)` **before**.
+
+The same bytecode has a second transfer function, used by `transferFrom()` for sells into the BUSD
+pool, that does reject this case with `ERC20: transfer to the same address`. The plain path used by
+`transfer()` has no such check.
 
 This is proven directly by consecutive storage diffs on the attacker's balance slot
 `0xb38645…bc96` ([output.txt:1864](output.txt) onward):
@@ -121,7 +122,7 @@ This is proven directly by consecutive storage diffs on the attacker's balance s
 The healthy PancakeSwap `swap()` ([sources/PancakePair_EFBf31/PancakePair.sol:452-480](sources/PancakePair_EFBf31/PancakePair.sol#L452-L480))
 and `sync()` ([:491-493](sources/PancakePair_EFBf31/PancakePair.sol#L491-L493)) are **not** at
 fault — they faithfully price APIG by reserves and enforce the K-invariant. The pools were drained
-because the *token's own balance ledger* let the attacker conjure ~258 billion APIG and sell it.
+because the *token's own balance ledger* let the attacker conjure ~516 billion APIG and sell it.
 
 ---
 
@@ -130,11 +131,12 @@ because the *token's own balance ledger* let the attacker conjure ~258 billion A
 A correct ERC-20 `transfer` must be a no-op on the sender's net balance when `from == to`: you
 cannot send tokens to yourself and end up richer. APIG's transfer violates this:
 
-1. **Self-transfer is not special-cased.** The function caches `fromBalance`, performs its tax math,
-   credits `to`, then debits `from`. When `from == to`, the credit and the stale-cached debit do not
-   cancel — the balance is left at `old + amount`, i.e. **doubled**.
+1. **Both balances are cached before either write.** The function reads `_balances[from]` and
+   `_balances[to]`, writes the debit, then writes the credit from the cached `toBalance`. When
+   `from == to`, the credit overwrites the debit and the balance ends at `old + amount`, i.e.
+   **doubled**.
 2. **The doubling is unbounded and free.** Each call costs only gas; there is no supply cap enforced
-   in the balance path, so 38 calls turn 960 APIG into 258 billion APIG.
+   in the balance path, so 29 calls turn 960 APIG into 516 billion APIG.
 3. **APIG is freely tradable against real liquidity.** Once the attacker holds an astronomically
    inflated balance, the AMM has no idea that balance is illegitimate — `swap()` just prices it by
    reserves, so the attacker swaps the fake APIG for all the genuine BUSD and ETH.
@@ -166,7 +168,7 @@ The whole exploit runs inside a single `aDaDPair.swap(...)` flash-swap callback 
 |---|------|------|------------------|
 | 0 | **Flash-borrow** 500 BUSD from `0xaDaD…`, enter `pancakeCall` | [APIG_exp.sol:68](test/APIG_exp.sol#L68) | 500 BUSD received ([output.txt:1591](output.txt)) |
 | 1 | **Buy APIG**: send 500 BUSD to `0xEFBf…` pool, swap BUSD→APIG | [APIG_exp.sol:80-83](test/APIG_exp.sol#L80-L83) | got **960.93 APIG** net of tax ([output.txt:1860-1861](output.txt)) |
-| 2 | **Double loop**: `while(true){ APIG.transfer(self, balanceOf(self)); ... }` | [APIG_exp.sol:90-96](test/APIG_exp.sol#L90-L96) | 960.93 → 1,921.86 → … → **257,947,240,540.22 APIG** (~38 doublings, [output.txt:1862-2061](output.txt)) |
+| 2 | **Double loop**: `while(true){ APIG.transfer(self, balanceOf(self)); ... }` | [APIG_exp.sol:90-96](test/APIG_exp.sol#L90-L96) | 960.93 → 1,921.86 → … → **515,894,481,080.45 APIG** (29 doublings; the last call sends 257,947,240,540.22, [output.txt:1862-2061](output.txt)) |
 | 3 | **Top up + dump into BUSD pool**: send APIG to `0xEFBf…`, swap APIG→BUSD for `pool_BUSD − 50` | [APIG_exp.sol:98-99](test/APIG_exp.sol#L98-L99) | drained **72,628.58 BUSD**, pool left at **50 BUSD** ([output.txt:2285-2300](output.txt)) |
 | 4 | **Repay flash loan**: send 515 BUSD back to `0xaDaD…` | [APIG_exp.sol:100](test/APIG_exp.sol#L100) | 515 BUSD repaid ([output.txt:2353](output.txt)) |
 | 5 | **Dump into ETH pool**: send remaining APIG to `0xb920…`, swap APIG→ETH for `pool_ETH − 0.1` | [APIG_exp.sol:101-102](test/APIG_exp.sol#L101-L102) | drained **59.5 ETH**, pool left at **0.1 ETH** ([output.txt:2326-2342](output.txt)) |
@@ -177,8 +179,8 @@ K-check from reverting ([APIG_exp.sol:84-89](test/APIG_exp.sol#L84-L89)).
 
 ### Why "double then dump" works
 
-The pools priced APIG normally. By minting 258 billion APIG (vs. the BUSD pool's ~14.4M APIG reserve),
-the attacker's holdings dwarfed the reserve by ~18,000×. Selling enough of that fake APIG pushes the
+The pools priced APIG normally. By minting 516 billion APIG (vs. the BUSD pool's ~14.4M APIG reserve),
+the attacker's holdings dwarfed the reserve by ~36,000×. Selling enough of that fake APIG pushes the
 APIG reserve up and lets the attacker withdraw essentially the entire BUSD / ETH side — the AMM
 faithfully honoured a balance that should never have existed.
 
@@ -230,11 +232,11 @@ sequenceDiagram
 
     rect rgb(255,243,224)
     Note over A,T: Step 2 — mint via self-transfer (BUG)
-    loop ~38 times
+    loop 29 times
         A->>T: "transfer(self, balanceOf(self))"
         Note over T: "from == to, balance DOUBLES"
     end
-    Note over A: holds 257,947,240,540 APIG
+    Note over A: holds 515,894,481,080 APIG
     end
 
     rect rgb(255,235,238)
@@ -258,13 +260,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start(["transfer(to, amount) — PUBLIC"]) --> Cache["fromBalance = _balances[from]"]
-    Cache --> Tax["compute tax / reflection on amount"]
-    Tax --> Credit["_balances[to] = _balances[to] + amountAfterTax"]
-    Credit --> Debit["_balances[from] = fromBalance - amount"]
-    Debit --> Same{"from == to ?"}
-    Same -- "no (normal)" --> OK(["net balance unchanged for sender"])
-    Same -- "yes (self-transfer)" --> Bug(["⚠️ debit uses STALE fromBalance,<br/>credit already applied →<br/>balance = old + amount (DOUBLED)"])
+    Start(["transfer(to, amount) — PUBLIC"]) --> Cache["read fromBalance and toBalance"]
+    Cache --> Debit["_balances[from] = fromBalance - amount"]
+    Debit --> Credit["_balances[to] = toBalance + amount"]
+    Credit --> Same{"from == to ?"}
+    Same -- "no (normal)" --> OK(["total balance unchanged"])
+    Same -- "yes (self-transfer)" --> Bug(["⚠️ the credit uses the old toBalance<br/>and overwrites the debit →<br/>balance = old + amount (DOUBLED)"])
 
     style Bug fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Same fill:#fff3e0,stroke:#ef6c00
@@ -277,8 +278,8 @@ flowchart LR
     B0["960.93 APIG<br/>(after seed buy)"]
     B1["1,921.86 APIG"]
     B2["3,843.71 APIG"]
-    Bd["… ~38 doublings …"]
-    Bn["257,947,240,540.22 APIG<br/>(minted from nothing)"]
+    Bd["… 29 doublings …"]
+    Bn["515,894,481,080.45 APIG<br/>(minted from nothing)"]
     Sell(["Dump into pools →<br/>72,628.58 BUSD + 59.5 ETH"])
 
     B0 -->|"transfer(self,bal)"| B1

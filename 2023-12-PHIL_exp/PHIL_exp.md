@@ -21,14 +21,14 @@
 | **Attacker EOA** | [`0x835b45d38cbdccf99e609436ff38e31ac05bc502`](https://bscscan.com/address/0x835b45d38cbdccf99e609436ff38e31ac05bc502) |
 | **Attack tx** | [`0x20ecd8310a2cc7f7774aa5a045c8a99ad84a8451d6650f24e0911e9f4355b13a`](https://bscscan.com/tx/0x20ecd8310a2cc7f7774aa5a045c8a99ad84a8451d6650f24e0911e9f4355b13a) |
 | **Chain / block / date** | BSC / 34,345,320 / Thu Dec 14, 2023 11:04 UTC |
-| **Compiler** | PoC: Solidity ^0.8.10 (run with solc 0.8.34). Victim `PHIL`: legacy ABI dispatcher (`solc 0.5.x`-era bytecode, unverified) |
+| **Compiler** | PoC: Solidity ^0.8.10 (run with solc 0.8.34). Victim `PHIL`: old-style bytecode from before Solidity 0.5.5 (`DIV`-based dispatcher), unverified |
 | **Bug class** | Missing access control on a public minting function (free, unlimited token issuance) |
 
 ---
 
 ## TL;DR
 
-`PHIL` exposes a **public, parameter-less function `simpleToken()`** that mints the entire
+`PHIL` exposes a **public, parameter-less function `simpleToken()`** that gives the entire
 initial token supply — **120,000,000 PHIL** — directly to `msg.sender`, with **no access control,
 no one-time guard, and no supply cap check**. Anyone can call it and walk away with 120M freshly-minted
 tokens for the price of gas.
@@ -103,6 +103,25 @@ Key facts visible in the trace:
 - The function takes **no arguments**, has **no `require`/`onlyOwner` guard** that reverts, and is callable by
   the test contract (a fresh, unprivileged EOA-equivalent).
 
+The executed bytecode shows the whole function body: it writes `totalSupply = 120,000,000e18`, writes
+`balances[msg.sender] = 120,000,000e18`, and emits `Transfer(0x0, msg.sender, 120,000,000e18)`. In
+Solidity terms:
+
+```solidity
+// Rebuilt from the bytecode of selector 0x2a64e635
+function simpleToken() public {
+    totalSupply = 120000000 * 10 ** 18;
+    balances[msg.sender] = 120000000 * 10 ** 18;            // ⚠️ for any caller, any number of times
+    emit Transfer(address(0), msg.sender, 120000000 * 10 ** 18);
+}
+```
+
+That is the body of a token **constructor**. Before Solidity 0.5.0 a constructor was simply a function
+with the same name as its contract; if the names differ, even by one letter's case, it is compiled as
+an ordinary public function. That is most likely what happened here, although the unverified source
+cannot confirm it. Note that `totalSupply` is *set*, not increased, so it still reads 120,000,000 after
+the attack while the balances add up to much more.
+
 There is no `msg.sender == owner` check, no "already minted" flag, and no max-supply guard that would block
 a second caller — the function is simply a permissionless faucet for the full supply.
 
@@ -137,8 +156,8 @@ WBNB side is nearly exhausted.
 The single root cause is **a public minting function with no access control and no supply guard**:
 
 > `simpleToken()` is callable by anyone and mints the token's entire 120M initial supply to the caller.
-> It was almost certainly intended as a one-time deployment/initialization helper (or a leftover test/demo
-> function), but it was shipped public and un-gated.
+> Its body is that of a token constructor, so it was most likely meant to run once at deployment and
+> became public because its name did not match the contract's.
 
 Because the minted amount (120M) is ~67× the pool's PHIL reserve (1.8M), the attacker doesn't even need
 fancy positioning, flash loans, or invariant tricks. They mint free tokens, then sell a sliver of them into
@@ -263,7 +282,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start(["simpleToken() - PUBLIC, no auth, no cap"]) --> Mint["_mint(msg.sender, 120,000,000 PHIL)"]
+    Start(["simpleToken() - PUBLIC, no auth, no cap"]) --> Mint["balances[msg.sender] = 120,000,000 PHIL"]
     Mint --> Q{"Caller restricted?<br/>Owner / once-only / capped?"}
     Q -- "NO (the bug)" --> Free["Attacker holds 120M PHIL for free<br/>(67x the pool's PHIL reserve)"]
     Free --> Sell["Sell 21,000 PHIL into PHIL/WBNB pool"]
@@ -278,10 +297,9 @@ flowchart TD
 
 ## Remediation
 
-1. **Gate or remove `simpleToken()`.** Mint authority must never be public. If `simpleToken()` was a
-   one-time supply-bootstrap helper, restrict it to the deployer/owner (`onlyOwner`) **and** make it
-   single-use (revert if `totalSupply() != 0` or guard with an `initialized` latch). If it is leftover
-   test/demo code, delete it before deployment.
+1. **Make it a real constructor.** Use the `constructor` keyword, so the initial supply is assigned once,
+   at deployment, and the code is not part of the deployed contract at all. If a setup function has to
+   stay callable, restrict it to the owner **and** make it single-use (revert if `totalSupply() != 0`).
 2. **Enforce a hard max supply.** Any mint path should check `totalSupply() + amount <= MAX_SUPPLY` so a
    stray mint cannot inflate the supply arbitrarily, even if access control is somehow bypassed.
 3. **Treat every state-changing external function as attacker-callable.** Audit the full public/external

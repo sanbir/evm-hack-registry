@@ -84,10 +84,10 @@ unambiguous from the execution trace. The decoded calldata for the exploit funct
 
 ```
 selector b2bd16ab
-[arg0] offset 0xc0  -> address[] (length 4): [0xEeee…eEeE, UNIBOT, UNIBOT, UNIBOT]   // "path"
+[arg0] offset 0xc0  -> address[] (length 4): [0xEeee…eEeE, UNIBOT, UNIBOT, UNIBOT]   // ⚠️ entry [2] is the call target
 [arg1]              -> 0                                                              // uint (amountIn/minOut)
 [arg2]              -> true                                                           // bool flag
-[arg3]              -> 100000 (0x186a0)                                               // uint (forwarded gas)
+[arg3]              -> 100000 (0x186a0)                                               // uint (minimum for the "MEV PROTECTION" check)
 [arg4] offset 0x160 -> bytes (length 0x64 = 100):                                     // ⚠️ arbitrary call payload
         23b872dd                                                                      //   = transferFrom selector
         000…a20cb17d888b7e426a3a7ca2e583706de48a04f3                                  //   victim
@@ -101,16 +101,18 @@ So `0xb2bd16ab` is, in effect:
 ```solidity
 // Reconstructed signature / behavior of the router (unverified on-chain):
 function b2bd16ab(
-    address[] calldata path,   // token path
+    address[] calldata path,   // path[0], path[1] = tokens; path[2] = contract to call ⚠️
     uint256 amount,
     bool    flag,
-    uint256 gasToForward,      // 100000
+    uint256 minOut,            // 100000
     bytes   calldata data,     // ⚠️ ARBITRARY calldata, attacker-controlled
     address[] calldata extra
 ) external {
-    // ... swap bookkeeping (reads its own balanceOf before/after) ...
-    target.call{gas: gasToForward}(data);   // ⚠️ executes attacker payload AS THE ROUTER
-    // ... no validation that `data` is a benign swap, no check on target ...
+    // ... reads the router's and the caller's path[1] balance before ...
+    path[2].call(data);        // ⚠️ target and calldata both chosen by the caller, run AS THE ROUTER
+    // ... reads both balances again, then only checks a balance difference against minOut:
+    //     revert("MEV PROTECTION: Sandwich detected")
+    // ... no check on who the caller is, which contract is called, or which selector is used ...
 }
 ```
 
@@ -132,8 +134,9 @@ The trace shows exactly this shape per victim ([output.txt](output.txt)):
 The router reads its **own** `balanceOf` before and after (a delta-accounting pattern that legitimate
 swap routers use to support fee-on-transfer tokens). That accounting is irrelevant here: the attacker
 routes the stolen tokens directly to *their own* address inside the forwarded `transferFrom`, so they
-never have to pass through the router's balance at all. The router's "did my balance change?" logic is
-trivially satisfied (no change to the router; it returns success) and the tokens land at the attacker.
+never have to pass through the router's balance at all. The one check after the call
+(`MEV PROTECTION: Sandwich detected`) compares a balance difference with the caller's own `minOut`
+argument, so it is no defence, and the tokens land at the attacker.
 
 The PoC's calldata builder ([test/UniBot_exp.sol:59-75](test/UniBot_exp.sol#L59-L75)) makes the abuse
 explicit:
@@ -323,14 +326,15 @@ stateDiagram-v2
 
 ## Why each calldata field
 
-- **`path` (`[0xEeee…eEeE, UNIBOT, UNIBOT, UNIBOT]`):** the swap-path argument the router expects;
-  `0xEeee…eEeE` is the conventional "native ETH" pseudo-address. It is cosmetic for the exploit — the
-  attacker only needs the function to reach the forwarded-call code path; the swap bookkeeping produces
-  no net movement of the router's own balance.
-- **`amount = 0`, `flag = true`:** chosen so the router's swap math is a no-op / takes the branch that
-  performs the generic forwarded call.
-- **`gasToForward = 100000` (`0x186a0`):** ample gas for a single `transferFrom` (the inner call costs
-  ~20–56k gas in the trace).
+- **`path` (`[0xEeee…eEeE, UNIBOT, UNIBOT, UNIBOT]`):** the first entry is the conventional "native
+  ETH" pseudo-address and the second is the token whose balances the router compares. The third entry
+  matters most: the router loads it from calldata and uses it as the **target of the external call**.
+  Setting it to UNIBOT is what turns the call into `UNIBOT.transferFrom(...)`.
+- **`amount = 0`, `flag = true`:** with ETH as the first entry and a zero amount, the router has
+  nothing to pull from the caller and goes straight to the external call.
+- **`minOut = 100000` (`0x186a0`):** the minimum for the balance check after the call, which reverts
+  with `MEV PROTECTION: Sandwich detected`. It is not a gas limit: the bytecode forwards all
+  remaining gas to the call.
 - **`data` (the 100-byte `transferFrom(victim, attacker, balance)`):** the actual weapon — an arbitrary
   call the router runs as itself. `recipient = attacker`, so stolen tokens go straight to the attacker
   and never need to clear the router's balance.

@@ -155,7 +155,7 @@ compose:
    the bot buys. The attacker fires it precisely when the pool is mispriced in the attacker's favour.
 
 2. **Zero slippage protection (`amountOutMin = 0`).** The bot blindly accepts whatever BRAND the pool
-   quotes. After the attacker's 300-WBNB swap inflated BRAND's WBNB price ~100×, each 1-BNB bot buy
+   quotes. After the attacker's 300-WBNB swap inflated BRAND's WBNB price ~40×, each 1-BNB bot buy
    bought essentially nothing — but the bot still handed 1 BNB to the pool. That BNB is exactly what
    the attacker harvests on the way out.
 
@@ -278,7 +278,7 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     S0["Stage 0 - Initial<br/>BRAND 3,574,903 | WBNB 56.4<br/>price ~1.58e-5 WBNB/BRAND"]
-    S1["Stage 1 - After attacker dumps 300 WBNB<br/>BRAND 567,015 | WBNB 356.4<br/>BRAND now ~100x more expensive"]
+    S1["Stage 1 - After attacker dumps 300 WBNB<br/>BRAND 567,015 | WBNB 356.4<br/>BRAND now ~40x more expensive"]
     S2["Stage 2 - After 25x buyToken()<br/>BRAND 529,938 | WBNB 381.4<br/>bot fed +25 WBNB at the bad price"]
     S3["Stage 3 - After attacker sells BRAND back<br/>BRAND 3,479,080 | WBNB 58.22<br/>attacker pulled 323.18 WBNB out"]
 

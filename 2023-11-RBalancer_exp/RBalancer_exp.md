@@ -206,7 +206,7 @@ Three design decisions compose into the exploit:
    only ~648 ETH, the attacker becomes ~93 % of `STONE` supply, so essentially the
    *whole* vault's realization surplus accrues to their single redemption. The deposit
    uses `max(roundPrice, currentSharePrice)` (paying a slightly *higher* entry price),
-   but that ~17.8 ETH entry "cost" is dwarfed by the ~37.3 ETH realization surplus
+   but that ~20.2 ETH entry "cost" is dwarfed by the ~37.3 ETH realization surplus
    captured on exit, netting +17.07 ETH.
 
 The "RBalancer" / Balancer angle: the Balancer `MetaStablePool` is the largest source

@@ -30,19 +30,19 @@ pragma solidity ^0.8.10;
 // PancakeSwap router. The attacker EOA's own sold-window is pre-armed to
 // "already expired" via a `setup.storeSlot` step (mirroring what the original
 // achieves with `cheats.warp` + a tiny dust sale from tx.origin 7 days
-// earlier), so its huge final sell also bypasses the limiter -- exactly the
-// same root-cause mechanism the original test exploits, just reached via
-// direct storage priming instead of a literal warp.
+// earlier), so the daily sell limit doesn't stop its large final sell. The
+// original test gets the same effect with a real warp; here the storage is
+// written directly.
 //
-// Root cause: Dynamic (DYNA)'s `_transfer` enforces a rolling 24h per-address
-// sell cap (`_maxSoldAmount`) via `_tokenSold[from]` / `_startTime[from]`, but
-// once `block.timestamp >= _startTime[from] + 1 days` it takes the `else`
-// branch, which resets BOTH `_startTime[from]` and `_tokenSold[from]` to zero
-// WITHOUT ever checking the cap for the current sell. Any address that sold
-// so much as 1 wei more than 24h ago gets one later sell of UNLIMITED size for
-// free. The exploit primes two addresses this way (the flash-swap contract,
-// to repay an unbounded flash-swapped amount; the attacker EOA, to dump the
-// entire DYNA position for WBNB) and drains the DYNA/WBNB PancakeSwap pair.
+// Root cause: StakingDYNA.deposit() handles a top-up of an existing stake by
+// only adding the amount to `principal`. It doesn't book the interest earned
+// so far and doesn't set `lastProcessAt` to now. redeem() then pays interest
+// (32% per year) on the whole new principal since the first deposit. So the
+// flash-swapped DYNA, added to a week-old stake, earns a week of interest in
+// one transaction. The exploit passes it through 200 such stakes.
+// The sell limit is a side issue. It isn't checked for the first sell after a
+// pause of a day or more. The two large transfers into the pair (the repayment
+// of the flash swap, and the final sale by the attacker EOA) use this.
 
 interface IERC20 {
     function balanceOf(address account) external view returns (uint256);
@@ -101,8 +101,8 @@ contract DynaAttackHelper {
     // callScript step).
     //
     // NOTE: the original test also does a 1-wei "dust sell" here (before its
-    // real 7-day `vm.warp`) purely to arm this contract's own sold-window for
-    // the bypass -- see the root-cause note above. This replica primes that
+    // real 7-day `vm.warp`) purely to arm this contract's own sold-window, so
+    // that the sell limit isn't checked for the repayment. This replica primes that
     // same window directly via a pre-attack `setup.storeSlot` step instead
     // (this replay has no way to `warp` mid-call), so the dust sell itself is
     // omitted here: doing it in THIS call (at the single fixed replay
@@ -145,8 +145,8 @@ contract DynaAttackHelper {
             StakingRewardList[i].deposit(amount);
             StakingRewardList[i].withdraw(amount);
         }
-        // Repay the flash swap; this sell relies on the root-cause reset
-        // bypass (this contract's own sold-window, pre-aged past 24h by the
+        // Repay the flash swap; the sell limit isn't checked, because
+        // this contract's last sell is more than 24h ago (written by the
         // config's `setup.storeSlot` steps).
         DYNA.transfer(address(Pair), (flashLoanAmount * 100_000) / 9975 / 9 + 1000);
     }

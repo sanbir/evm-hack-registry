@@ -1,8 +1,8 @@
-# Elephant Money (ElephantStatus) Exploit — Spot-Price Oracle Manipulation of `sweep()`
+# Elephant Money (ElephantStatus) Exploit — Sandwich of the Public, Zero-Slippage `sweep()` Buyback
 
-> **Vulnerability classes:** vuln/oracle/spot-price · vuln/access-control/missing-auth
+> **Vulnerability classes:** vuln/defi/sandwich-attack · vuln/access-control/missing-auth · vuln/defi/slippage
 
-> One-line summary: An attacker flash-borrowed ~5.44M BUSD, skewed the PancakeSwap BUSD/WBNB pool, then triggered Elephant Money's permissionless `sweep()` — which prices its Treasury-funded buyback off that same manipulated spot pool — and round-tripped the distortion for **~114,386 BUSD (~$114K)** profit.
+> One-line summary: An attacker flash-borrowed ~5.44M BUSD, bought WBNB with it to push up the WBNB price, then called Elephant Money's public `sweep()`, which spends Treasury BUSD on the same route with no minimum output, and sold the WBNB back for **~114,386 BUSD (~$114K)** profit.
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo does not whole-compile,
@@ -21,42 +21,35 @@
 | **Loss** | **~$114K** — 114,385.96 BUSD extracted (PoC). DeFiHackLabs header cites ~$165K total across the incident |
 | **Vulnerable contract** | `ElephantStatus` (the `sweep()` contract) — [`0x8Cf0A553aB3896e4832ebCC519a7A60828AB5740`](https://bscscan.com/address/0x8Cf0A553aB3896e4832ebCC519a7A60828AB5740) (**unverified**) |
 | **Funds source / victim** | Bankroll/Elephant `Treasury` — [`0xCb5a02BB3a38e92E591d323d6824586608cE8cE4`](https://bscscan.com/address/0xCb5a02BB3a38e92E591d323d6824586608cE8cE4) (holds the BUSD collateral that `sweep()` spends) |
-| **Manipulated oracle pool** | PancakeSwap **BUSD/WBNB** pair — [`0x58F876857a02D6762E0101bb5C46A8c1ED44Dc16`](https://bscscan.com/address/0x58F876857a02D6762E0101bb5C46A8c1ED44Dc16) (token0 = WBNB, token1 = BUSD) |
+| **Manipulated pool** | PancakeSwap **BUSD/WBNB** pair — [`0x58F876857a02D6762E0101bb5C46A8c1ED44Dc16`](https://bscscan.com/address/0x58F876857a02D6762E0101bb5C46A8c1ED44Dc16) (token0 = WBNB, token1 = BUSD) |
 | **ELEPHANT token** | [`0xE283D0e3B8c102BAdF5E8166B73E02D96d92F688`](https://bscscan.com/address/0xE283D0e3B8c102BAdF5E8166B73E02D96d92F688) (reflection / fee-on-transfer, 5% tax + 5% liquidity) |
 | **Attacker EOA** | [`0xbbcc139933d1580e7c40442e09263e90e6f1d66d`](https://bscscan.com/address/0xbbcc139933d1580e7c40442e09263e90e6f1d66d) |
 | **Attacker contract** | [`0x69bd13f775505989883768ebd23d528c708d6bcf`](https://bscscan.com/address/0x69bd13f775505989883768ebd23d528c708d6bcf) |
 | **Attack tx** | [`0xd423ae0e95e9d6c8a89dcfed243573867e4aad29ee99a9055728cbbe0a523439`](https://explorer.phalcon.xyz/tx/bsc/0xd423ae0e95e9d6c8a89dcfed243573867e4aad29ee99a9055728cbbe0a523439) |
 | **Chain / block / date** | BSC / 34,114,760 / Dec 6, 2023 |
 | **Compiler** | PoC: Solidity ^0.8.10 (EVM cancun). ELEPHANT token: v0.6.12, optimizer 200 runs |
-| **Bug class** | Spot-price (AMM-reserve) oracle manipulation + permissionless buyback trigger |
+| **Bug class** | Permissionless buyback with `amountOutMin = 0` → the caller can sandwich it |
 
 ---
 
 ## TL;DR
 
-Elephant Money runs a "bonding/treasury" mechanism (the `ElephantStatus` contract behind
-`Elephant.sweep()`). Periodically — and **permissionlessly** — anyone can call `sweep()`. That
-function pulls BUSD collateral out of the protocol `Treasury`, then **buys ELEPHANT on the open
-market through PancakeSwap**, sizing and routing the buy using `PancakeRouter.getAmountsOut(...)`
-along the `BUSD → WBNB → ELEPHANT` path.
+Elephant Money's `ElephantStatus` contract buys ELEPHANT back on the open market with BUSD from the
+protocol `Treasury`. The buyback runs when someone calls `sweep()`, and **anyone** can call it. It swaps
+along the route `BUSD → WBNB → ELEPHANT` with **`amountOutMin = 0`**, so it accepts any price.
 
-`getAmountsOut` returns the **instantaneous spot quote** computed from the live pool reserves of the
-**BUSD/WBNB** pair (`0x58F876…`) and the **WBNB/ELEPHANT** pair (`0x1CEa83…`). Those reserves are
-freely manipulable in a single transaction. The attacker therefore:
+That lets the caller put their own trades around the buyback. The attacker:
 
 1. **Flash-borrows ~5.44M BUSD** from four PancakeSwap-V3 BUSD pairs at once.
-2. **Dumps all 5.44M BUSD → WBNB** into the BUSD/WBNB pool, nearly doubling its BUSD reserve and
-   crashing the WBNB-per-BUSD spot price (i.e., making WBNB very "expensive" in BUSD terms there).
-3. **Calls `Elephant.sweep()`.** With the pool distorted, the protocol's buyback withdraws 193,615
-   BUSD from the Treasury and pushes it through the manipulated route — moving the pool **further in
-   the attacker's favour** (it sells protocol BUSD into the same pool the attacker is positioned
-   against).
-4. **Swaps its WBNB back to BUSD**, recovering far more BUSD than it spent because the protocol's
-   own `sweep()` enlarged the BUSD side of the pool in between.
+2. **Buys WBNB with all of it** in the BUSD/WBNB pool. WBNB goes from about 233 to 716 BUSD there.
+3. **Calls `sweep()`.** The protocol withdraws 193,615 BUSD from the Treasury and buys WBNB in the same
+   pool at about **729 BUSD each**, more than three times the normal price. This pushes the WBNB price up
+   further.
+4. **Sells its WBNB back**, for 115,341 BUSD more than it paid.
 5. **Repays the four flash loans + fees** and keeps the difference: **114,385.96 BUSD**.
 
-The protocol effectively spent its Treasury's BUSD trading against a price it could not trust, and
-the attacker captured the spread.
+The pool price does **not** decide how much `sweep()` spends. That amount depends only on the Treasury
+balance and the time since the last sweep.
 
 ---
 
@@ -75,23 +68,26 @@ Elephant Money is a Bankroll-Network-style "DeFi reserve" protocol on BSC. Relev
 - **`ElephantStatus.sweep()`** (the **unverified** contract `0x8Cf0A…`) is the buy-back/peg engine.
   Reconstructed from the on-chain trace, on each call it:
   1. reads how much BUSD the Treasury holds (`BUSD.balanceOf(Treasury)`),
-  2. asks `PancakeRouter.getAmountsOut(amountBUSD, [BUSD, WBNB, ELEPHANT])` for the **spot** quote,
+  2. calculates the amount from the time that has passed: `balance * 50 / 100 / 86,400 * seconds since
+     the last sweep`, i.e. 50% of the Treasury per day,
   3. `Treasury.withdraw(amountBUSD)` to fund itself,
-  4. `swapExactTokensForTokensSupportingFeeOnTransferTokens(amountBUSD, 0, [BUSD, WBNB, ELEPHANT], …)`
-     — a **slippage-free (`amountOutMin = 0`)** market buy of ELEPHANT,
-  5. emits `Sweep(amountBUSD)`.
+  4. asks `PancakeRouter.getAmountsOut(...)` for quotes on its two possible routes, which only concern
+     the choice of route,
+  5. `swapExactTokensForTokensSupportingFeeOnTransferTokens(amountBUSD, 0, [BUSD, WBNB, ELEPHANT], …)`
+     — a market buy of ELEPHANT **with no minimum output** (`amountOutMin = 0`),
+  6. emits `Sweep(amountBUSD)`.
 
-The two facts that make this exploitable: the BUSD spend amount and the swap are both driven by the
-**current pool reserves**, and the call is **permissionless** with **zero slippage protection**.
+Two facts make this exploitable: **anyone can choose the moment** of the buyback, and the buyback
+**accepts any price**.
 
 ---
 
 ## The vulnerable code
 
-The `sweep()` contract itself is unverified, so its behaviour is reconstructed from the trace. The
-supporting verified sources confirm the surrounding mechanics.
+The `sweep()` contract itself is unverified, so its behaviour is read from its bytecode and the trace.
+The supporting verified sources confirm the surrounding mechanics.
 
-### 1. Treasury is whitelist-gated but trivially drained by the (whitelisted) sweep contract
+### 1. The Treasury pays whatever the (whitelisted) sweep contract asks for
 
 ```solidity
 // sources/Treasury_Cb5a02/Treasury.sol:198-200
@@ -104,26 +100,33 @@ no price check, no cap**. Whatever amount `sweep()` decides to withdraw, it gets
 sweep withdrew **193,615.31 BUSD** in one shot
 ([output.txt:156-163](output.txt#L156-L163)).
 
-### 2. `sweep()` prices and routes its buyback off the live (manipulable) pool
+### 2. `sweep()` is public and swaps with no minimum output
 
-From the trace, inside `Elephant::sweep()`:
+Rebuilt from the executed bytecode and the trace ([output.txt:145-254](output.txt)); names are ours:
 
-```text
-// output.txt:150  — spot quote that drives the buyback size/route
-PancakeRouter::getAmountsOut(
-    193615310121918999528294,                                  // 193,615.31 BUSD
-    [BUSD, WBNB, ELEPHANT]                                     // route through manipulated pools
-)
-  ├─ 0x58F876…::getReserves()  → WBNB 17,638.51 | BUSD 12,634,504.64   // ← already skewed by attacker
-  └─ 0x1CEa83…::getReserves()  → WBNB 84,521.33 | ELEPHANT 62,669.09
-
-// output.txt:191 — the actual market buy, amountOutMin = 0 (no slippage guard)
-PancakeRouter::swapExactTokensForTokensSupportingFeeOnTransferTokens(
-    193615310121918999528294, 0, [BUSD, WBNB, ELEPHANT], …
-)
+```solidity
+function sweep() external {                                          // ⚠️ no caller check
+    uint256 perSecond = BUSD.balanceOf(treasury) * dailyRate / 100 / 1 days;   // dailyRate = 50
+    uint256 amount = perSecond * (block.timestamp - lastSweep);      // depends on time only
+    if (amount > threshold) {
+        treasury.withdraw(amount);
+        BUSD.approve(pancakeRouter, amount);
+        pancakeRouter.swapExactTokensForTokensSupportingFeeOnTransferTokens(
+            amount,
+            0,                                                       // ⚠️ amountOutMin: any price is fine
+            [BUSD, WBNB, ELEPHANT],
+            receiver, block.timestamp);
+        lastSweep = block.timestamp;
+    }
+}
 ```
-[output.txt:145-254](output.txt#L145-L254). The `getReserves()` it reads belong to the very pool the
-attacker just distorted in step 2, so the protocol acts on a price the attacker controls.
+
+In the attack the Treasury held 679,697.00 BUSD and the last sweep was 49,223 seconds (13.7 hours) old:
+679,697.00 × 50% ÷ 86,400 × 49,223 = **193,615.31 BUSD**, exactly the amount in the trace. The
+attacker's trade in the pool had no influence on it.
+
+What the attacker did influence is the price. For its 193,615.31 BUSD the protocol got **265.56 WBNB**.
+In the untouched pool it would have got about **809 WBNB**.
 
 ### 3. ELEPHANT is fee-on-transfer (why the FoT swap variant is used)
 
@@ -141,26 +144,20 @@ shapes the route (`…SupportingFeeOnTransferTokens`) used by both `sweep()` and
 
 ## Root cause — why it was possible
 
-The protocol uses an **AMM spot price as an oracle** to decide both *how much* of its Treasury to
-spend and *at what implied rate* to buy ELEPHANT, and exposes that decision through a **permissionless,
-zero-slippage** entry point. A PancakeSwap pair prices assets purely from `getReserves()`, and those
-reserves can be moved arbitrarily within one transaction by a large swap. So:
+**`sweep()` is a large market order that anyone can trigger and that accepts any price.** Whoever
+triggers it can trade just before and just after it in the same transaction, which is a sandwich
+attack without any competition or risk.
 
-1. **Spot-price oracle.** `sweep()` reads `getAmountsOut(...)` (i.e. `reserveOut/reserveIn` of the
-   live pools) instead of a manipulation-resistant price (TWAP, Chainlink, etc.). An attacker who
-   can move the reserve ratio controls the protocol's view of "fair" price.
-2. **Permissionless trigger + no slippage bound.** `sweep()` can be called by anyone at any moment
-   and swaps with `amountOutMin = 0`. The attacker chooses the exact instant — immediately after
-   skewing the pool — and the protocol cannot refuse a bad fill.
-3. **Unbounded Treasury draw.** The amount spent scales with the (manipulated) pool state and the
-   Treasury balance, with no per-call cap or sanity check, so the protocol pushes a large amount of
-   real BUSD through the distorted route.
-4. **The buyback moves the pool the attacker is positioned against.** Because `sweep()` sells
-   Treasury BUSD into the same BUSD/WBNB pool, it deepens the very distortion the attacker created,
-   making the attacker's reverse swap even more profitable. The protocol pays the attacker's exit.
+1. **No minimum output.** The swap passes `amountOutMin = 0`. A minimum taken from a trusted price would
+   have made the call revert when WBNB cost three times its normal price.
+2. **Permissionless trigger.** `sweep()` has no caller check, so the attacker can run it inside its own
+   flash-loan callback, right after moving the pool.
+3. **One large trade.** The spend builds up over time without a cap per call, so a sweep after 13.7
+   hours puts 193,615 BUSD into the pool at once.
+4. **Same pool, same direction.** The buyback buys WBNB in the pool where the attacker has just bought
+   WBNB, so it raises the price of what the attacker holds.
 
-In short, the attacker turned the protocol's own peg-defense into a counterparty that buys high and
-sells low on demand.
+In short, the protocol buys WBNB at a price the attacker has raised, and the attacker sells into it.
 
 ---
 
@@ -170,7 +167,7 @@ sells low on demand.
   enough to fund a 193,615 BUSD withdrawal at the fork block).
 - Deep enough BUSD liquidity to flash-borrow and skew the BUSD/WBNB pool — satisfied by the four
   PancakeSwap-V3 BUSD pairs used as flash sources (~5.44M BUSD aggregate).
-- No TWAP / external oracle and no slippage floor on the buyback (both true).
+- No minimum output on the buyback (`amountOutMin = 0`).
 - Working capital is **flash-loaned and fully repaid intra-transaction**, so the attack is
   effectively capital-free beyond gas + ~955 BUSD of flash fees.
 
@@ -186,17 +183,16 @@ All figures are taken from the `Sync`/`Swap`/`Flash` events and `getReserves` ca
 |---|------|---|---:|---|
 | 0 | **Initial** pool state | 30,938.62 \| 7,195,341.84 | — | [output.txt:117](output.txt#L117) |
 | 1 | **Flash-borrow** BUSD from 4 V3 pairs: 1,395,162.14 (USDC/BUSD) + 3,017,079.05 (BUSDT/BUSD) + 421,679.79 (WBNB/BUSD) + 605,241.82 (BTCB/BUSD) = **5,439,162.80 BUSD** | unchanged | +5,439,162.80 | [output.txt:41-101](output.txt#L41-L101) |
-| 2 | **Skew the pool**: swap **5,439,162.80 BUSD → 13,300.11 WBNB** (`swapExactTokensForTokens`) | **17,638.51 \| 12,634,504.64** | −5,439,162.80 BUSD / +13,300.11 WBNB | [output.txt:115-143](output.txt#L115-L143) |
-| 3 | **`Elephant.sweep()`** withdraws **193,615.31 BUSD** from Treasury and market-buys ELEPHANT via `[BUSD→WBNB→ELEPHANT]`; the BUSD→WBNB hop sells 193,615.31 BUSD into the pool | **17,372.94 \| 12,828,119.95** | (protocol BUSD, not attacker's) | [output.txt:145-254](output.txt#L145-L254) |
+| 2 | **Buy WBNB first**: swap **5,439,162.80 BUSD → 13,300.11 WBNB** (`swapExactTokensForTokens`) | **17,638.51 \| 12,634,504.64** | −5,439,162.80 BUSD / +13,300.11 WBNB | [output.txt:115-143](output.txt#L115-L143) |
+| 3 | **`Elephant.sweep()`** withdraws **193,615.31 BUSD** from Treasury and market-buys ELEPHANT via `[BUSD→WBNB→ELEPHANT]`; the BUSD→WBNB hop gets only 265.56 WBNB, about 729 BUSD each | **17,372.94 \| 12,828,119.95** | (protocol BUSD, not attacker's) | [output.txt:145-254](output.txt#L145-L254) |
 | 4 | **Reverse swap**: attacker swaps its **13,300.11 WBNB → 5,554,503.44 BUSD** (`…SupportingFeeOnTransferTokens`) | **30,673.05 \| 7,273,616.51** | +5,554,503.44 BUSD | [output.txt:257-287](output.txt#L257-L287) |
 | 5 | **Repay** 4 flash loans + fees (139.52 + 301.71 + 210.84 + 302.62 ≈ **954.68 BUSD**) | unchanged | −5,440,117.48 BUSD | [output.txt:289-353](output.txt#L289-L353) |
 | 6 | **Final balance** | — | **114,385.96 BUSD** | [output.txt:356](output.txt#L356) |
 
 **Why it nets a profit:** in step 2 the attacker sold 5,439,162.80 BUSD for 13,300.11 WBNB. In step
 4 the same 13,300.11 WBNB bought back 5,554,503.44 BUSD — **115,340.64 BUSD more than it sold for**.
-That uplift exists because the protocol's `sweep()` (step 3) sold an extra 193,615.31 BUSD into the
-pool between the two legs, enlarging the BUSD reserve / cheapening BUSD relative to WBNB, so the
-attacker's WBNB redeemed for more BUSD on the way out. After subtracting the ~954.68 BUSD of flash
+That uplift exists because the protocol's `sweep()` (step 3) bought WBNB with 193,615.31 BUSD
+in between: it left more BUSD and less WBNB in the pool, so each WBNB was worth more on the way out. After subtracting the ~954.68 BUSD of flash
 fees, the net is **114,385.96 BUSD**.
 
 ### Profit / loss accounting (BUSD)
@@ -209,11 +205,11 @@ fees, the net is **114,385.96 BUSD**.
 | Flash-loan fees repaid (step 5) | −954.68 |
 | Principal repaid (step 5) | −5,439,162.80 |
 | **Net to attacker** | **+114,385.96** |
-| **Funded by** | Elephant `Treasury` BUSD spent by `sweep()` (193,615.31 BUSD) into a pool tilted against the protocol |
+| **Funded by** | Elephant `Treasury` BUSD spent by `sweep()` (193,615.31 BUSD) at a raised price |
 
-The attacker's gain (114,386 BUSD) is a fraction of the 193,615 BUSD the protocol spent — the rest
-was lost to LP fees and the FoT/reflection tax along the manipulated route. The protocol bore the
-full Treasury outlay.
+The Treasury paid 193,615.31 BUSD for WBNB worth about 61,800 BUSD at the normal price, so it overpaid by
+about 131,900 BUSD. The attacker kept 114,386 of that; most of the rest stayed in the pool as trading
+fees and price impact.
 
 ---
 
@@ -240,27 +236,26 @@ sequenceDiagram
     end
 
     rect rgb(255,235,238)
-    Note over A,P: Step 2 — skew the spot price
+    Note over A,P: Step 2 — buy WBNB first
     A->>R: swap 5,439,162.80 BUSD -> WBNB
     R->>P: swap()
     P-->>A: 13,300.11 WBNB
-    Note over P: WBNB 17,638.51 | BUSD 12,634,504.64<br/>(BUSD reserve ~doubled)
+    Note over P: WBNB 17,638.51 | BUSD 12,634,504.64<br/>(WBNB price 233 -> 716 BUSD)
     end
 
     rect rgb(227,242,253)
-    Note over A,T: Step 3 — trigger the protocol's buyback on the bad price
+    Note over A,T: Step 3 — trigger the protocol's buyback at the raised price
     A->>E: sweep()
-    E->>R: getAmountsOut(193,615.31 BUSD, [BUSD,WBNB,ELEPHANT])
-    R->>P: getReserves() (manipulated)
+    Note over E: amount = 50% of the Treasury per day<br/>x time since the last sweep
     E->>T: withdraw(193,615.31 BUSD)
     T-->>E: 193,615.31 BUSD
     E->>R: swapExactTokensForTokensSupportingFeeOnTransferTokens (amountOutMin = 0)
-    R->>P: swap BUSD -> WBNB (into the same pool)
+    R->>P: buy WBNB in the same pool (729 BUSD each)
     Note over P: WBNB 17,372.94 | BUSD 12,828,119.95
     end
 
     rect rgb(232,245,233)
-    Note over A,P: Step 4 — reverse swap at the improved rate
+    Note over A,P: Step 4 — sell the WBNB back at the higher price
     A->>R: swap 13,300.11 WBNB -> BUSD
     R->>P: swap()
     P-->>A: 5,554,503.44 BUSD
@@ -280,13 +275,13 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     S0["Stage 0 - Initial<br/>WBNB 30,938.62 | BUSD 7,195,341.84"]
-    S1["Stage 1 - After attacker dump<br/>WBNB 17,638.51 | BUSD 12,634,504.64<br/>(sold 5.44M BUSD -> 13,300 WBNB)"]
-    S2["Stage 2 - After Elephant.sweep()<br/>WBNB 17,372.94 | BUSD 12,828,119.95<br/>(protocol sells 193,615 BUSD into pool)"]
-    S3["Stage 3 - After attacker reverse swap<br/>WBNB 30,673.05 | BUSD 7,273,616.51<br/>(13,300 WBNB -> 5,554,503 BUSD)"]
+    S1["Stage 1 - After the attacker buys WBNB<br/>WBNB 17,638.51 | BUSD 12,634,504.64<br/>(sold 5.44M BUSD -> 13,300 WBNB)"]
+    S2["Stage 2 - After Elephant.sweep()<br/>WBNB 17,372.94 | BUSD 12,828,119.95<br/>(protocol spends 193,615 BUSD in the pool)"]
+    S3["Stage 3 - After the attacker sells the WBNB<br/>WBNB 30,673.05 | BUSD 7,273,616.51<br/>(13,300 WBNB -> 5,554,503 BUSD)"]
 
-    S0 -->|"attacker BUSD->WBNB dump"| S1
+    S0 -->|"attacker buys WBNB"| S1
     S1 -->|"sweep() spends Treasury BUSD"| S2
-    S2 -->|"attacker WBNB->BUSD buyback"| S3
+    S2 -->|"attacker sells WBNB"| S3
 
     style S2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style S3 fill:#c8e6c9,stroke:#2e7d32
@@ -296,40 +291,33 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start(["sweep() - PUBLIC, no auth, no slippage floor"]) --> Read["read BUSD.balanceOf(Treasury)"]
-    Read --> Quote["getAmountsOut(amount, [BUSD, WBNB, ELEPHANT])"]
-    Quote --> Oracle{"price source?"}
-    Oracle -- "AMM getReserves() (SPOT)" --> Manip["⚠️ reserves manipulable in one tx"]
-    Oracle -. "TWAP / Chainlink (not used)" .-> Safe["would resist manipulation"]
-    Manip --> Draw["Treasury.withdraw(amount) - unbounded"]
-    Draw --> Buy["swapExact...SupportingFeeOnTransferTokens(amount, 0, ...)<br/>⚠️ amountOutMin = 0"]
-    Buy --> Move["sells protocol BUSD into the manipulated pool"]
-    Move --> Broken(["Protocol buys at attacker-chosen price;<br/>attacker round-trips the spread"])
+    Start(["sweep() - PUBLIC, no caller check"]) --> Amt["amount = Treasury BUSD * 50% per day * time passed"]
+    Amt --> Draw["Treasury.withdraw(amount)"]
+    Draw --> Min{"minimum output?"}
+    Min -- "0 (this contract)" --> Buy["buys at any price,<br/>even one the caller has just raised"]
+    Buy --> Broken(["the caller sells WBNB back<br/>into the higher price"])
+    Min -. "from a trusted price" .-> Safe(["a raised price makes the call revert"])
 
-    style Manip fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Buy fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Broken fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Oracle fill:#fff3e0,stroke:#ef6c00
+    style Min fill:#fff3e0,stroke:#ef6c00
+    style Safe fill:#c8e6c9,stroke:#2e7d32
 ```
 
 ---
 
 ## Remediation
 
-1. **Do not use AMM spot reserves as a price oracle.** Replace `getAmountsOut(...)`/`getReserves()`
-   pricing with a manipulation-resistant source — a Chainlink feed, or at minimum a long-window TWAP
-   — for any decision that spends Treasury funds.
-2. **Enforce slippage protection.** Never swap with `amountOutMin = 0`. Compute a minimum-out from a
-   trusted price and revert if the realized fill deviates beyond a tight tolerance.
-3. **Gate or rate-limit `sweep()`.** Restrict it to a trusted keeper/role, or add a cooldown and a
-   per-call/per-epoch cap on the BUSD it may withdraw and spend, so a single block cannot drain the
-   Treasury through a distorted price.
-4. **Add a sanity band on the buyback.** Compare the spot price to the trusted reference before
-   acting; if they diverge beyond a threshold (a tell-tale of in-flight manipulation), skip the
-   sweep that block.
-5. **Cap single-transaction reserve impact.** Reject sweeps whose own swap would move the pool
-   reserve by more than a small percentage — large self-impact is a red flag that the surrounding
-   state is being gamed.
+1. **Set a real minimum output.** Never swap with `amountOutMin = 0`. Calculate the minimum from a source
+   that cannot be moved within one transaction, such as a Chainlink feed or a long-window TWAP. A
+   minimum taken from `getAmountsOut(...)` in the same call does not help, because it reads the pool the
+   attacker has just moved.
+2. **Restrict `sweep()`.** Let only a trusted keeper call it, so that nobody can run it inside their own
+   transaction. A keeper can also send it privately, which prevents normal sandwich attacks.
+3. **Cap the amount per call.** Many small buybacks are worth much less to an attacker than one large
+   one. Limit the BUSD per sweep even when much time has passed.
+4. **Skip the buyback when the price looks wrong.** Compare the pool price with the trusted price and stop
+   if they differ by more than a few percent.
 
 ---
 
