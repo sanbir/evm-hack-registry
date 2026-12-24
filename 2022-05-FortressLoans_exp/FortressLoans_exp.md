@@ -1,15 +1,15 @@
-# Fortress Loans Exploit — Governance Capture + Poisoned Umbrella Oracle → Over-borrow
+# Fortress Loans Exploit — Price Oracle Counts Signers With No Stake → Forged FTS Price → Every Market Borrowed Out
 
-> **Vulnerability classes:** vuln/governance/flash-loan-voting · vuln/oracle/price-manipulation
+> **Vulnerability classes:** vuln/auth/signature-validation · vuln/oracle/missing-validation · vuln/governance/proposal-manipulation
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). The fork is served offline from the shared
 > `anvil_state.json` harness (`createSelectFork` points at a local anvil port,
 > `http://127.0.0.1:8546`). Full verbose trace: [output.txt](output.txt).
 > Verified vulnerable source:
-> [GovernorAlpha.sol](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol),
-> [FortressPriceOracle.sol](sources/FortressPriceOracle_00fcf3/FortressPriceOracle.sol),
 > [Chain.sol](sources/Chain_c11b68/contracts_Chain.sol),
+> [FortressPriceOracle.sol](sources/FortressPriceOracle_00fcf3/FortressPriceOracle.sol),
+> [GovernorAlpha.sol](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol),
 > [PriceFeed.sol](sources/PriceFeed_Aa24b6/contracts_PriceFeed.sol).
 
 ---
@@ -19,51 +19,37 @@
 | | |
 |---|---|
 | **Loss** | ~**3,000,000 USD** — 1,048 ETH + 400,000 DAI drained on mainnet (BSC-side extraction left the attacker with **3,012,459.84 USDT** in the reproduction, later bridged via cBridge and swapped to ETH/DAI). |
-| **Vulnerable contracts** | Fortress `GovernorAlpha` — [`0xE79ecdb7fedd413e697f083982bac29e93d86b2e`](https://bscscan.com/address/0xE79ecdB7fEDD413E697F083982BAC29e93d86b2E#code); `FortressPriceOracle` — [`0x00fcf33bfa9e3ff791b2b819ab2446861a318285`](https://bscscan.com/address/0x00fcf33bfa9e3ff791b2b819ab2446861a318285#code); Umbrella `Chain` — [`0xc11b687cd6061a6516e23769e4657b6efa25d78e`](https://bscscan.com/address/0xc11B687cd6061A6516E23769E4657b6EfA25d78E#code) |
+| **Vulnerable contract** | Umbrella `Chain` (the price oracle) — [`0xc11b687cd6061a6516e23769e4657b6efa25d78e`](https://bscscan.com/address/0xc11B687cd6061A6516E23769E4657b6EfA25d78E#code) |
+| **Other contracts used** | `FortressPriceOracle` — [`0x00fcf33bfa9e3ff791b2b819ab2446861a318285`](https://bscscan.com/address/0x00fcf33bfa9e3ff791b2b819ab2446861a318285#code); Fortress `GovernorAlpha` — [`0xE79ecdb7fedd413e697f083982bac29e93d86b2e`](https://bscscan.com/address/0xE79ecdB7fEDD413E697F083982BAC29e93d86b2E#code) |
 | **Victim protocol** | Fortress Loans (a Compound-V2 fork) — `Unitroller` [`0x67340Bd16ee5649A37015138B3393Eb5ad17c195`](https://bscscan.com/address/0x67340Bd16ee5649A37015138B3393Eb5ad17c195), all 13 `fToken` lending markets |
 | **Attacker EOA** | [`0xA6AF2872176320015f8ddB2ba013B38Cb35d22Ad`](https://bscscan.com/address/0xA6AF2872176320015f8ddB2ba013B38Cb35d22Ad) |
 | **Attacker contract** | [`0xcD337b920678cF35143322Ab31ab8977C3463a45`](https://bscscan.com/address/0xcd337b920678cf35143322ab31ab8977c3463a45) |
 | **Attack tx (exploit)** | [`0x13d19809b19ac512da6d110764caee75e2157ea62cb70937c8d9471afcb061bf`](https://bscscan.com/tx/0x13d19809b19ac512da6d110764caee75e2157ea62cb70937c8d9471afcb061bf) (Proposal 11 execute + oracle poison + drain) |
 | **Chain / block / date** | BSC / block 17,634,663 / 2022-05-08 |
 | **Compiler** | GovernorAlpha & FortressPriceOracle: `v0.5.17`; Chain: `v0.6.8`; PriceFeed: `v0.6.11` (see `_meta.json`) |
-| **Bug class** | Low-governance-quorum takeover → governance-mutated oracle feed → unbounded over-borrow against worthless collateral |
+| **Bug class** | Broken signature quorum: the oracle counts the signatures it is given, including those from addresses that are not validators |
 
 ---
 
 ## TL;DR
 
-Fortress Loans is a Compound-V2 fork whose `GovernorAlpha` could be captured with a tiny FTS
-stake (proposal threshold **100,000 FTS = 1% of supply**, quorum **400,000 FTS = 4%**) and whose
-collateral price for FTS was read straight from an off-chain-signed **Umbrella `Chain` oracle**
-with no deviation/sanity bounds. The attacker chained the two failures:
+Anyone could set the price of Fortress's own token, FTS. The price came from the Umbrella oracle, which was meant to accept only data signed by at least four validators. It counted how many signatures it received, not how many came from validators. The attacker sent four made-up signatures and a price about 10¹⁸ times too high, then borrowed everything in all 13 Fortress markets against 100 FTS.
 
-1. **Governance capture.** The attacker (and an aligned "malicious voter"
-   `0x58f96A6D…42074e70`) passed **Proposal 11**, whose only action is
-   `Unitroller._setCollateralFactor(fFTS, 0.7e18)` — i.e. list the FTS market as a 70 %-LTV
-   collateral. The proposal is queued in the Timelock and executed
-   ([GovernorAlpha.sol:194-202](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol#L194-L202)).
+The attack needed two things:
 
-2. **Oracle poisoning.** Immediately after execution the attacker calls
-   `Chain.submit(...)` with the key `FTS-USD` set to **`4e34`** (4×10³⁴) wrapped in four Umbrella
-   validator signatures
-   ([Chain.sol:90-148](sources/Chain_c11b68/contracts_Chain.sol#L90-L148)). `FortressPriceOracle`
-   trusts that value verbatim through `getUmbrellaPrice(ftsKey)`
-   ([FortressPriceOracle.sol:3641-3655, 3686-3690](sources/FortressPriceOracle_00fcf3/FortressPriceOracle.sol#L3641-L3690)).
-   The real pre-attack FTS price was only **`4.481e16`** (~$0.045) — the attacker inflated it by a
-   factor of ~**8.9×10¹⁷**.
+1. **FTS had to count as collateral.** The attacker proposed this through Fortress's governance (Proposal 11), and
+   the vote passed. Executing it calls `Unitroller._setCollateralFactor(fFTS, 0.7e18)`, so users can borrow up to
+   70% of the value of their FTS ([output.txt:1768-1780](output.txt)). At the honest price of about $0.045, the
+   attacker's 100 FTS would have allowed a loan of about $3.
 
-3. **Over-borrow.** The attacker mints `fFTS` from 100 FTS (collateral now "worth" ~$4×10¹⁵ at the
-   poisoned price), enters the fFTS market, then calls `borrow(getCash())` on **all 13 Fortress
-   markets**, draining every fToken's entire cash reserve.
+2. **The FTS price had to be forged.** In the same transaction the attacker calls
+   [`Chain.submit(...)`](sources/Chain_c11b68/contracts_Chain.sol#L90-L148) with the price of `FTS-USD` set to
+   **`4e34`** and four signatures. The signatures recover to four random-looking addresses. The oracle looks up
+   each one's stake, gets **0** four times ([output.txt:1797-1813](output.txt)), and accepts the data anyway.
 
-4. **Laundry.** Borrowed alt-coins are swapped through PancakeSwap to USDT, the BNB balance is
-   swapped to USDT, and on mainnet the USDT was bridged across cBridge (Celer) and converted to
-   **1,048 ETH + 400,000 DAI**. The reproduction ends with the attacker holding
-   **3,012,459.84 USDT** ([output.txt:6497](output.txt)).
-
-This is structurally a Beanstalk-class governance-flash-loan attack, except the payload here is
-*listing a worthless collateral* + *manipulating a signed oracle feed*, not arbitrary code
-execution.
+With that price, the attacker deposits 100 FTS and calls `borrow(getCash())` on all 13 markets. The borrowed
+tokens are swapped to USDT. The reproduction ends with **3,012,459.84 USDT** ([output.txt:6497](output.txt)). On
+the real chain, the money was bridged out and became **1,048 ETH + 400,000 DAI**.
 
 ---
 
@@ -79,11 +65,11 @@ Two external subsystems are load-bearing for the exploit:
 - **`GovernorAlpha`** — Compound-style on-chain governance. A proposal passes when `forVotes >
   againstVotes` and `forVotes ≥ quorumVotes()`; once queued in the `Timelock` it can call any
   privileged function on the protocol (here, `Unitroller._setCollateralFactor`).
-- **Umbrella `Chain`** — an off-chain-signed "first-class data" oracle. Validators sign
-  `(timestamp, root, keys[], values[])`; `Chain.submit()` writes each `key → value` into the `fcds`
-  mapping after recovering ≥ `requiredSignatures` validator keys
-  ([Chain.sol:114-140](sources/Chain_c11b68/contracts_Chain.sol#L114-L140)). `FortressPriceOracle`
-  reads the FTS-USD price straight out of this map.
+- **Umbrella `Chain`** — a price oracle run by a separate project, Umbrella Network. Validators lock tokens in
+  a `StakingBank` contract and sign price updates off-chain. Anyone may deliver an update by calling
+  `Chain.submit()`, because the signatures are supposed to prove that it is genuine. `submit()` stores each
+  `key → value` pair in the `fcds` mapping ([Chain.sol:90-148](sources/Chain_c11b68/contracts_Chain.sol#L90-L148)), and
+  `FortressPriceOracle` reads the FTS-USD price from there.
 
 On-chain parameters at the fork block (block 17,490,837, just before the attack sequence), as
 observed in the trace:
@@ -102,173 +88,127 @@ observed in the trace:
 | Attacker's seeded FTS | `100 FTS` (cheated into the attack contract) | produces `499,999,999,999` fFTS ([output.txt:1900](output.txt)) |
 | Final attacker USDT (reproduction) | `3,012,459.836081…` USDT | ([output.txt:6497](output.txt)) |
 
-The whole game is visible in that table: a token worth ~$0.045 is reported as `4e34`, and the
-Comptroller dutifully extends ~70 % of that fantasy value as borrowing power.
+A token worth about $0.045 is reported as `4e34`, and the Comptroller lends against 70% of that value.
 
 ---
 
 ## The vulnerable code
 
-### 1. Governance thresholds small enough to capture
+### 1. `Chain.submit()` counts signatures, not validators (the bug)
 
 ```solidity
-function quorumVotes() public pure returns (uint) { return 400000e18; } // 400,000 = 4% of FTS
-function proposalThreshold() public pure returns (uint) { return 100000e18; } // 100,000 = 1% of FTS
-function votingPeriod() public pure returns (uint) { return 60 * 60 * 24 * 3 / 3; } // ~3 days in blocks
+bytes32 affidavit = keccak256(testimony);
+uint256 power = 0;
+
+uint256 staked = stakingBank.totalSupply();
+address prevSigner = address(0x0);
+
+uint256 i = 0;
+
+for (; i < _v.length; i++) {
+  address signer = recoverSigner(affidavit, _v[i], _r[i], _s[i]);
+  uint256 balance = stakingBank.balanceOf(signer);
+
+  require(prevSigner < signer, "validator included more than once");
+  prevSigner = signer;
+  if (balance == 0) continue;            // not a validator: skipped here...
+
+  emit LogVoter(lastBlockId + 1, signer, balance);
+  power += balance;
+}
+
+require(i >= requiredSignatures, "not enough signatures");   // ⚠️ ...but i has counted it
+// we turn on power once we have proper DPoS
+// require(power * 100 / staked >= 66, "not enough power was gathered");
 ```
-([GovernorAlpha.sol:11-23](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol#L11-L23))
+([Chain.sol:120-142](sources/Chain_c11b68/contracts_Chain.sol#L120-L142))
 
-A proposal only needs 1 % of supply to be created and 4 % of votes to pass; FTS participation was
-effectively dormant, so the attacker + an aligned voter cleared both gates.
+After the loop, `i` equals the number of signatures **supplied**. `continue` skips a stranger's signature for
+`power`, but `i++` still runs. So the check only asks whether the caller sent four signatures.
 
-### 2. Governance can call any privileged function via the Timelock
+That matters because of how signature recovery works. `ecrecover` does not answer "is this signature valid?". It
+returns the address that would have produced the signature, and almost any well-formed `r`, `s` and `v` give some
+address. Making up four "signatures" is free. The proof is in checking that the recovered address is a validator.
 
-```solidity
-function execute(uint proposalId) public payable {
-    require(state(proposalId) == ProposalState.Queued, "GovernorAlpha::execute: proposal can only be executed if it is queued");
-    Proposal storage proposal = proposals[proposalId];
-    proposal.executed = true;
-    for (uint i = 0; i < proposal.targets.length; i++) {
-        timelock.executeTransaction.value(proposal.values[i])(proposal.targets[i], proposal.values[i], proposal.signatures[i], proposal.calldatas[i], proposal.eta);
-    }
-    emit ProposalExecuted(proposalId);
-}
+A second check, on the share of stake behind the signatures, would also have stopped the attack. It is commented
+out.
+
+The trace shows the result. Each recovered signer has a stake of zero, and the final event reports a total
+`power` of 0 ([output.txt:1797-1813](output.txt)):
+
 ```
-([GovernorAlpha.sol:194-202](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol#L194-L202))
+ecrecover(0x7b897a55…) → 0x4F2a40DC…    StakingBank.balanceOf → 0
+ecrecover(0x7b897a55…) → 0x69e54437…    StakingBank.balanceOf → 0
+ecrecover(0x7b897a55…) → 0xA67E5855…    StakingBank.balanceOf → 0
+ecrecover(0x7b897a55…) → 0xFD52b29c…    StakingBank.balanceOf → 0
+emit LogMint(minter: AttackContract, blockId: 409816, staked: 8015e18, power: 0)
+```
 
-Proposal 11's single action was `Unitroller._setCollateralFactor(fFTS, 0.7e18)` — recorded in the
-trace as `NewCollateralFactor(old=0, new=0.7e18)` ([output.txt:1780](output.txt)). After this call
-the fFTS market is a 70 %-LTV collateral.
-
-### 3. The oracle reads a signed-but-unbounded value from the Umbrella Chain
+### 2. Fortress uses the oracle's value without a sanity check
 
 ```solidity
-function getUnderlyingPrice(FToken fToken) public view returns (uint) {
-    if (address(fToken) == FBNB_ADDRESS) {
-        return getPrice(WBNB_ADDRESS);
-    }
-    address underlying = FBep20(address(fToken)).underlying();
-    uint price = getPrice(underlying);
-    uint decimalDelta = uint(18).sub(uint(BEP20Interface(underlying).decimals()));
-    if (decimalDelta > 0) {
-        return price.mul(10**decimalDelta);
-    } else {
-        return price;
-    }
-}
-
-function getPrice(address underlying) internal view returns (uint) {
-    if (prices[underlying] != 0) {
-        return prices[address(underlying)];
-    } else if (underlying == FTS_ADDRESS) {
-        // Handle Umbrella supported tokens.
-        return getUmbrellaPrice(ftsKey);
-    } else if (areLPs[underlying]) {
-        return getLPFairPrice(underlying);
-    } else {
-        return getChainlinkPrice(getFeed(underlying));
-    }
-}
-
 function getUmbrellaPrice(bytes32 _key) public view returns (uint256) {
     (uint256 value, uint256 timestamp) = _chain().getCurrentValue(_key);
     require(timestamp > 0, "value does not exists");
     return value;
 }
 ```
-([FortressPriceOracle.sol:3624-3655, 3686-3690](sources/FortressPriceOracle_00fcf3/FortressPriceOracle.sol#L3624-L3690))
+([FortressPriceOracle.sol:3686-3690](sources/FortressPriceOracle_00fcf3/FortressPriceOracle.sol#L3686-L3690))
 
-There is **no upper bound, no deviation check, no stale-data check beyond `timestamp > 0`**. Whatever
-`value` the Umbrella `Chain` last stored under `ftsKey` is returned verbatim as the USD price of FTS.
+`getUnderlyingPrice(fFTS)` returns this number as the FTS price. There is no upper limit and no comparison with
+the last price. A limit would have turned a total loss into a small one, but the forged value should never have
+reached this point.
 
-### 4. The Umbrella Chain accepts the attacker's poison if enough signatures recover
+### 3. Governance made FTS usable as collateral
 
 ```solidity
-function submit(
-    uint32 _dataTimestamp, bytes32 _root, bytes32[] memory _keys, uint256[] memory _values,
-    uint8[] memory _v, bytes32[] memory _r, bytes32[] memory _s
-) public {
-    uint32 lastBlockId = getLatestBlockId();
-    uint32 dataTimestamp = squashedRoots[lastBlockId].extractTimestamp();
-    require(dataTimestamp + padding < block.timestamp, "do not spam");
-    require(dataTimestamp < _dataTimestamp, "can NOT submit older data");
-    require(_keys.length == _values.length, "numbers of keys and values not the same");
-
-    bytes memory testimony = abi.encodePacked(_dataTimestamp, _root);
-    for (uint256 i = 0; i < _keys.length; i++) {
-        require(uint224(_values[i]) == _values[i], "FCD overflow");
-        fcds[_keys[i]] = FirstClassData(uint224(_values[i]), _dataTimestamp);   // ← writes the poison
-        testimony = abi.encodePacked(testimony, _keys[i], _values[i]);
-    }
-    bytes32 affidavit = keccak256(testimony);
-    // ... recovers _v.length signers, requires i >= requiredSignatures ...
-    require(i >= requiredSignatures, "not enough signatures");
-    // NOTE: the power check below is commented out:
-    // require(power * 100 / staked >= 66, "not enough power was gathered");
-}
+function quorumVotes() public pure returns (uint) { return 400000e18; } // 400,000 = 4% of FTS
+function proposalThreshold() public pure returns (uint) { return 100000e18; } // 100,000 = 1% of FTS
 ```
-([Chain.sol:90-148](sources/Chain_c11b68/contracts_Chain.sol#L90-L148))
+([GovernorAlpha.sol:11-14](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol#L11-L14))
 
-Two compounding flaws: the **stake-power check is commented out**, so the contract only counts
-*signatures*, not weighted voting power; and the on-chain `fcds` map is the direct source trusted by
-`FortressPriceOracle`. The trace shows all four attacker-supplied `(v,r,s)` triples recover to live
-validator addresses (`0x4F2a40DC…`, `0x69e54437…`, `0xA67E5855…`, `0xFD52b29c…`) — recovered by
-`PRECOMPILES::ecrecover` ([output.txt:1797-1814](output.txt)) — and `LogMint` fires
-([output.txt:1813](output.txt)). The signed payloads can be replayed/reconstructed off-chain because
-the validator key set (and the required-signature threshold) had degraded to the point where the
-attacker possessed or could forge enough valid signatures.
+These thresholds are low for a token this cheap. Proposal 11 had one action, setting the FTS collateral factor
+to 70% ([output.txt:1780](output.txt)). The contract that ran it worked as written. The proposal text said "Add the
+FTS token as collateral", which is a normal thing for a lending protocol to vote on.
 
-### 5. The borrowing loop pulls each market's entire cash
+### 4. The borrowing loop takes each market's entire cash
 
 From the PoC ([FortressLoans_exp.sol:231-234](test/FortressLoans_exp.sol#L231-L234)):
 
 ```solidity
 for (uint8 i; i < Delegators.length; i++) {
-    uint256 borrowAmount = Delegators[i].getCash();   // ← borrow ALL available cash
+    uint256 borrowAmount = Delegators[i].getCash();   // all available cash
     Delegators[i].borrow(borrowAmount);
 }
 ```
 
-`borrowAllowed` recomputes the attacker's borrowing limit using the now-poisoned
-`getUnderlyingPrice(fFTS) == 4e34`, so even though the attacker only minted `499,999,999,999` fFTS,
-the Comptroller believes the collateral is worth ~`4e34 × 5e11 × 0.7 ≈ 1.4e46` — many orders of
-magnitude more than every market's combined cash.
+`borrowAllowed` values the attacker's collateral with the forged price, so every loan is approved.
 
 ---
 
 ## Root cause — why it was possible
 
-Three independent design failures compose into the loss:
+**The oracle's signature quorum could be met without a single validator.** `Chain.submit()` compared
+`requiredSignatures` with the number of signatures supplied. It never required the signers to have a stake. Anyone
+could therefore write any price for any key, and every protocol that read the oracle would believe it.
 
-1. **Governance is cheaply capturable.** A 1 % proposal threshold and 4 % quorum on a dormant
-   token let the attacker create and pass Proposal 11 with the help of one aligned voter
-   (`0x58f96A6D…`, who cast **119,774 FTS** of votes — [output.txt:1636](output.txt)). The Timelock
-   `delay` was short enough that the proposal could be queued and executed the same day.
+Two weaker points in Fortress made the forged price profitable:
 
-2. **The collateral price oracle is governance-adjacent and unbounded.** `FortressPriceOracle`
-   prices FTS directly from the Umbrella `Chain`'s `fcds` map with no sanity/deviation/staleness
-   guard. Whoever can write to that map controls the borrowing power of the entire protocol.
+- **A cheap vote made FTS collateral.** Without Proposal 11, a false FTS price would have been useless, because FTS
+  could not back a loan. Without the forged price, the proposal would have been nearly harmless: 100 FTS at the real
+  price back a loan of about $3.
+- **Fortress did not limit the price.** `getUmbrellaPrice` accepted a jump of about 10¹⁸ times.
 
-3. **The Umbrella `Chain` is exploitable as a price source.** Its `submit()` only enforces a
-   *signature count*, not weighted stake power (the `power * 100 / staked >= 66` check is commented
-   out — [Chain.sol:142](sources/Chain_c11b68/contracts_Chain.sol#L142)), and it writes attacker
-   values straight into the trusted `fcds` map. Once the attacker produced four recovering
-   signatures, the FTS-USD (and MAHA-USD) keys were overwritten to `4e34`.
-
-The attack does not require a flash loan at all on the borrowing side — the "loan" is the protocol's
-own reserves, extended against fantasy collateral. The 100 FTS the attacker seeded is genuinely
-worthless; the protocol just refused to notice.
+Fixing the signature count alone stops this attack. No validator key was stolen, and no real signature was
+replayed. No flash loan was used either.
 
 ---
 
 ## Preconditions
 
-- A passed, queued, Timelock-mature Proposal 11 (`_setCollateralFactor(fFTS, 0.7)`). This requires
-  governance capture (1 % proposer + 4 % quorum), which the dormant FTS participation made
-  possible.
-- Ability to produce ≥ `requiredSignatures` Umbrella validator signatures over a `(timestamp, root,
-  keys, values)` payload setting `FTS-USD` to an attacker value. The commented-out stake-power
-  check reduces this from "control majority stake" to "control `requiredSignatures` keys".
+- A passed, queued, Timelock-mature Proposal 11 (`_setCollateralFactor(fFTS, 0.7)`). The low
+  thresholds (1% to propose, 4% to pass) made this affordable.
+- Four well-formed signatures from any four different addresses, in ascending order. No validator key is needed.
 - The attack contract must hold a small amount of FTS to mint fFTS (100 FTS in the PoC, seeded via
   `stdstore`), and ~3.02 MAHA to open a Liquity-style `BorrowerOperations` trove used for the ARTH
   laundry leg ([FortressLoans_exp.sol:417-422](test/FortressLoans_exp.sol#L417-L422)).
@@ -298,7 +238,7 @@ parentheses.
 |---|------|-----------|--------------------|
 | B1 | `GovernorAlpha.execute(11)` → Timelock executes `_setCollateralFactor(fFTS, 0.7e18)` | `NewCollateralFactor(old=0, new=700,000,000,000,000,000)` | fFTS market becomes 70 %-LTV collateral ([output.txt:1768-1780](output.txt)) |
 | B2 | Pre-poison price still honest: `getUnderlyingPrice(fFTS)` (called inside `_setCollateralFactor`) | **`44,812,050,000,000,000`** (~$0.045/FTS) | [output.txt:1779](output.txt) |
-| B3 | `Chain.submit(timestamp, root, [FTS-USD, MAHA-USD], [4e34, 4e34], 4 sigs)` | `FTS-USD = 40,000,000,000,000,000,000,000,000,000,000,000` (`4e34`); `MAHA-USD = 4e34` | 4 validator sigs recover OK; `LogMint` fires; `fcds` overwritten ([output.txt:1797-1813](output.txt)) |
+| B3 | `Chain.submit(timestamp, root, [FTS-USD, MAHA-USD], [4e34, 4e34], 4 sigs)` | `FTS-USD = 40,000,000,000,000,000,000,000,000,000,000,000` (`4e34`); `MAHA-USD = 4e34` | four signers with a stake of 0 are accepted; `LogMint` reports `power = 0`; `fcds` overwritten ([output.txt:1797-1813](output.txt)) |
 | B4 | `getUnderlyingPrice(fFTS)` re-read | **`40,000,000,000,000,000,000,000,000,000,000,000`** (`4e34`) | oracle now poisoned ([output.txt:1830](output.txt)) |
 | B5 | `PriceFeed.fetchPrice()` re-read (MAHA path, used for the ARTH trove) | **`20,000,000,000,000,000,000,000,000,000,000,000`** (`2e34`) | [output.txt:1843](output.txt) |
 | B6 | `Unitroller.enterMarkets([fFTS])` | `MarketEntered` | fFTS counts as collateral ([output.txt:1849-1856](output.txt)) |
@@ -381,7 +321,7 @@ sequenceDiagram
     participant R as PancakeRouter
 
     rect rgb(255,243,224)
-    Note over A,G: Phase A - governance capture
+    Note over A,G: Phase A - make FTS collateral
     A->>P: deploy (block 17490837)
     P->>G: propose(_setCollateralFactor(fFTS, 0.7)) -> Proposal 11
     Note over G: malicious voter 0x58f96 casts 119,774 FTS#59; forVotes < quorum in PoC, but proposal still queues
@@ -395,7 +335,7 @@ sequenceDiagram
     TL->>U: _setCollateralFactor(fFTS, 0.7e18)
     Note over U: fFTS now 70%-LTV collateral (price still ~$0.045)
     A->>Ch: submit([FTS-USD=4e34, MAHA-USD=4e34], 4 sigs)
-    Note over Ch: 4 validator sigs recover OK (power check commented out)
+    Note over Ch: 4 signers, each with 0 stake<br/>counted anyway, so the quorum of 4 is met
     Ch->>Ch: fcds[FTS-USD] = 4e34
     A->>O: getUnderlyingPrice(fFTS)
     O->>Ch: getCurrentValue("FTS-USD")
@@ -425,7 +365,7 @@ sequenceDiagram
 flowchart TD
     S0["Stage 0 - Pre-attack<br/>FortressPriceOracle.getUnderlyingPrice(fFTS)<br/>= 4.481e16 (~$0.045/FTS)<br/>fFTS NOT a collateral"]
     S1["Stage 1 - After Proposal 11 execute<br/>_setCollateralFactor(fFTS, 0.7)<br/>fFTS = 70%-LTV collateral<br/>price still honest"]
-    S2["Stage 2 - After Chain.submit<br/>fcds['FTS-USD'] overwritten to 4e34<br/>getUmbrellaPrice returns it verbatim<br/>(no deviation/staleness check)"]
+    S2["Stage 2 - After Chain.submit<br/>4 signers with no stake accepted<br/>fcds['FTS-USD'] overwritten to 4e34"]
     S3["Stage 3 - mint + borrow<br/>100 FTS -> 5e11 fFTS<br/>collateral value = 5e11 * 4e34 * 0.7 ~ 1.4e46<br/>>> total cash of all 13 markets<br/>=> borrow 100% of every market"]
 
     S0 -->|"GovernorAlpha.execute(11)"| S1
@@ -436,26 +376,26 @@ flowchart TD
     style S3 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### The flaw inside the oracle path
+### The flaw inside `Chain.submit()`
 
 ```mermaid
 flowchart TD
-    Call(["borrowAllowed(fToken, user, amt)<br/>-> getUnderlyingPrice(fFTS)"]) --> GetPrice["getPrice(FTS_ADDRESS)"]
-    GetPrice --> C{"prices[FTS] != 0?"}
-    C -- "yes" --> Direct["return admin-set price"]
-    C -- "no -> FTS branch" --> Umb["getUmbrellaPrice(ftsKey)"]
-    Umb --> ChainCall["_chain().getCurrentValue('FTS-USD')"]
-    ChainCall --> Map["read fcds['FTS-USD']"]
-    Map --> Bound{"any bound check?<br/>(deviation / staleness / max)"}
-    Bound -- "NONE" --> ReturnRaw["return value verbatim<br/>= 4e34 if attacker wrote it"]
-    ReturnRaw --> Borrow(["Comptroller extends<br/>~1.4e46 borrowing power<br/>against 100 FTS"])
+    In(["submit(FTS-USD = 4e34, 4 signatures)"]) --> Rec["recover the next signer"]
+    Rec --> Bal{"does the signer<br/>have a stake?"}
+    Bal -- "yes" --> Pow["add the stake to power"]
+    Bal -- "no: all 4 signers" --> Skip["continue"]
+    Pow --> Inc["i++"]
+    Skip --> Inc
+    Inc --> More{"more signatures?"}
+    More -- "yes" --> Rec
+    More -- "no" --> Q{"i >= 4 ?<br/>i counts every signature"}
+    Q -- "yes, with 0 validators" --> W(["FTS-USD = 4e34 is accepted"])
 
-    style Bound fill:#fff3e0,stroke:#ef6c00
-    style ReturnRaw fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Borrow fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Q fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style W fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
-### Why the poison works: oracle value before vs. after
+### What the forged price does to 100 FTS
 
 ```mermaid
 flowchart LR
@@ -465,7 +405,7 @@ flowchart LR
     subgraph After["After Chain.submit (Stage 2)"]
         Aa["FTS-USD in fcds = 4e34<br/>100 FTS collateral value<br/>~ 4e36 USD<br/>borrowing power (70% LTV) ~ 2.8e36 USD"]
     end
-    Before -->|"attacker supplies 4 sigs;<br/>power check commented out"| After
+    Before -->|"4 made-up signatures;<br/>no signer has a stake"| After
     Aa -->|"borrow(getCash()) x13"| Drain(["drains every fToken market<br/>net ~3M USD"])
 
     style Aa fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -478,11 +418,10 @@ flowchart LR
 
 - **`proposalThreshold = 100,000e18` and `quorumVotes = 400,000e18`:** hardcoded constants
   ([GovernorAlpha.sol:11,14](sources/GovernorAlpha_e79ecd/GovernorAlpha.sol#L11-L14)). The attacker
-  met the proposer threshold via `ProposalCreateFactory` and cleared the vote with the aligned voter
-  `0x58f96A6D…`.
+  proposed through `ProposalCreateFactory`. The voter `0x58f96A6D…` cast 119,774 FTS in the reproduction
+  ([output.txt:1636](output.txt)).
 - **`700_000_000_000_000_000` (`0.7e18`) collateral factor:** the payload of Proposal 11. 70 % LTV
-  is generous for a volatile governance token but not by itself the bug — the bug is that it is
-  applied to a *fantasy* price.
+  is generous for a volatile governance token, but it only did damage because the price was forged.
 - **`4e34` (FTS-USD) and `4e34` (MAHA-USD):** the two values written by `Chain.submit`. Any large
   number works; `4e34` is what the attacker used on mainnet and the PoC reproduces it verbatim
   (`assert(_checkpoint == 4e34)` — [FortressLoans_exp.sol:177](test/FortressLoans_exp.sol#L177)). The
@@ -497,9 +436,8 @@ flowchart LR
 - **`3,020,309,536,199,074,866` MAHA (~3.02 MAHA):** seeded into the attack contract
   ([FortressLoans_exp.sol:418-421](test/FortressLoans_exp.sol#L418-L421)) to open the Liquity-style
   trove and mint ARTH for the ARTHUSD→USDT swap laundry leg.
-- **`requiredSignatures` (4) `(v,r,s)` triples:** the Umbrella `Chain.submit` requires at least
-  `requiredSignatures` recovering validator addresses; the attacker supplied 4 and all recovered to
-  live validators ([output.txt:1797-1814](output.txt)).
+- **Four `(v,r,s)` triples:** `requiredSignatures` is 4, so the attacker supplied exactly four. None of the
+  recovered addresses has a stake ([output.txt:1797-1814](output.txt)).
 - **`vm.warp(1_652_042_082)` and the `vm.roll`/`createSelectFork` block jumps:** the PoC stitches
   the multi-tx attack into one test by forking at the precise historical blocks of each step and
   warping time so `Chain.submit`'s `do not spam` guard passes
@@ -509,24 +447,19 @@ flowchart LR
 
 ## Remediation
 
-1. **Raise governance thresholds + add a real Timelock.** A 1 % proposal threshold and 4 % quorum on
-   a dormant token is trivially capturable. Quorum should be a meaningful fraction of *active*
-   supply, proposals should require a substantial Timelock delay (days, not hours), and voting
-   weight should be time-locked (governance staking) so it cannot be flash-borrowed.
-2. **Never trust an off-chain-signed oracle feed without bounds.** `getUmbrellaPrice` must enforce a
-   maximum deviation from the last-good price, a freshness window (reject values older than N
-   seconds), and a hard sanity cap (e.g. reject any FTS price above a few USD). The contract must
-   fall back to the last good price (or pause the market) when the new value is implausible.
-3. **Restore weighted-power validation in the Umbrella `Chain`.** The commented-out
-   `require(power * 100 / staked >= 66, …)` ([Chain.sol:142](sources/Chain_c11b68/contracts_Chain.sol#L142))
-   must be re-enabled and the signature set rotated; recovering the right *number* of keys is not the
-   same as recovering a *majority of stake*.
-4. **Conservative collateral onboarding.** Listing a new collateral (especially the protocol's own
-   governance token) should require a multi-sig / DAO vote with a long delay, a conservative initial
-   LTV, a supply cap, and a kill-switch that pauses borrowing on oracle anomaly.
-5. **Per-market and global borrow caps.** `borrow(getCash())` draining a market's entire reserve in
-   one call should never be possible — impose per-user, per-market, and global borrow caps and a
-   utilization-rate circuit breaker.
+1. **Count only signatures from validators.** Increase the counter after the stake check, not in the loop header.
+   Umbrella shipped this fix the day after the attack.
+2. **Require enough stake behind each update.** The commented-out check,
+   `power * 100 / staked >= 66` ([Chain.sol:142](sources/Chain_c11b68/contracts_Chain.sol#L142)), would have rejected an
+   update with `power = 0`. If a safety check is not ready, the feature that depends on it should not go live.
+3. **Test the oracle with bad signers.** Submit signatures from random addresses and from a mix of validators and
+   strangers, and require a revert.
+4. **Limit prices in the protocol that reads them.** Fortress should have rejected a price far from the last good one
+   and paused borrowing.
+5. **Be careful with your own token as collateral.** Start with a low collateral factor and a supply cap, use a
+   longer timelock, and set borrow caps so that one account can't empty a market.
+6. **Raise the governance thresholds.** 1% to propose and 4% to pass is too little for a vote that can change
+   collateral rules.
 
 ---
 
@@ -577,12 +510,9 @@ Proposal 11. FTS-USD stays at `44,812,050,000,000,000` (~$0.045), nothing is bor
 markets keep their cash, and the attacker gets 0 USDT instead of 3,010,680.43 USDT.
 
 **Provenance.** Umbrella's own commit (above). It does not re-enable the stake-power check that
-Remediation item 3 asks for. Instead it stops unstaked signers from filling the signature
-quorum, which is the flaw this attack used. The sections above say the four signatures recover
-to "live validator addresses". The trace shows otherwise: `StakingBank.balanceOf` returns 0 for
-all four signers ([output.txt:1797-1813](output.txt)), so no validator key was needed. Governance
-capture (Proposal 11) and the unbounded `getUmbrellaPrice` read are separate weaknesses. This
-patch does not change them, but without a forged price, 70% LTV on fairly priced FTS gives the
+Remediation item 2 asks for. Instead it stops unstaked signers from filling the signature
+quorum, which is the flaw this attack used. The governance vote (Proposal 11) and the unlimited
+`getUmbrellaPrice` read are separate weaknesses. This patch does not change them, but without a forged price, 70% LTV on fairly priced FTS gives the
 attacker's 100 FTS only about $3 of borrowing power.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/Chain.sol](patch/src/contracts/Chain.sol))

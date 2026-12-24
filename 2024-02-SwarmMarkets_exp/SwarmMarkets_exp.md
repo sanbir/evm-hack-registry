@@ -1,6 +1,6 @@
-# Swarm Markets (XToken) Exploit — Public `mint()` / `burnFrom()` Mint-and-Unwrap Drain
+# Swarm Markets Exploit — unwrap() Still Accepts Fake Tokens That an Earlier Attacker Registered
 
-> **Vulnerability classes:** vuln/access-control/missing-modifier
+> **Vulnerability classes:** vuln/logic/missing-check · vuln/logic/missing-state-update
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many unrelated
@@ -16,318 +16,193 @@
 | | |
 |---|---|
 | **Loss** | ~$7,733 — **7,729.32 DAI** + **3.516232 USDC** drained from the `XTokenWrapper` |
-| **Vulnerable contract** | `XToken` (xSMT-DAI) — [`0xD08E245Fdb3f1504aea4056e2C71615DA7001440`](https://etherscan.io/address/0xD08E245Fdb3f1504aea4056e2C71615DA7001440#code) and `XToken` (xSMT-USDC) — [`0x0a3fbF5B4cF80DB51fCAe21efe63f6a36D45d2B2`](https://etherscan.io/address/0x0a3fbF5B4cF80DB51fCAe21efe63f6a36D45d2B2#code) |
-| **Drained vault** | `XTokenWrapper` — [`0x2b9dc65253c035Eb21778cB3898eab5A0AdA0cCe`](https://etherscan.io/address/0x2b9dc65253c035Eb21778cB3898eab5A0AdA0cCe#code) (held the underlying DAI/USDC reserves) |
+| **Vulnerable contract** | `XTokenWrapper` — [`0x2b9dc65253c035Eb21778cB3898eab5A0AdA0cCe`](https://etherscan.io/address/0x2b9dc65253c035Eb21778cB3898eab5A0AdA0cCe#code), which held the DAI and USDC |
+| **Fake tokens** | fake xDAI [`0xD08E245Fdb3f1504aea4056e2C71615DA7001440`](https://etherscan.io/address/0xD08E245Fdb3f1504aea4056e2C71615DA7001440#code) and fake xUSDC [`0x0a3fbF5B4cF80DB51fCAe21efe63f6a36D45d2B2`](https://etherscan.io/address/0x0a3fbF5B4cF80DB51fCAe21efe63f6a36D45d2B2#code). An attacker deployed both in January 2024; they aren't Swarm's tokens |
 | **Attacker EOA** | [`0x38f68f119243adbca187e1ef64344ed475a8c69c`](https://etherscan.io/address/0x38f68f119243adbca187e1ef64344ed475a8c69c) |
 | **Attacker contract** | [`0x3aa228a80f50763045bdfc45012da124bd0a6809`](https://etherscan.io/address/0x3aa228a80f50763045bdfc45012da124bd0a6809) |
 | **Attack tx** | [`0xa4d7ee2ddb9db06961a17e2a5ae71743a266bcb720be138670f4a10e8dfc13e9`](https://app.blocksec.com/explorer/tx/eth/0xa4d7ee2ddb9db06961a17e2a5ae71743a266bcb720be138670f4a10e8dfc13e9) |
 | **Chain / block / date** | Ethereum mainnet / fork at 19,286,456 (tx in block 19,286,457) / Feb 2024 |
-| **Compiler** | `XToken` v0.7.0 (optimizer off); `XTokenWrapper` v0.7.4 (optimizer 1 run) |
-| **Bug class** | Broken access control — mint/burn entry points missing their `onlyWrapper` modifier (free, unbacked mint → unwrap for real collateral) |
+| **Compiler** | `XTokenWrapper` v0.7.4 (optimizer 1 run); fake tokens v0.7.0 (optimizer off) |
+| **Bug class** | Stale registration: `registerToken()` doesn't remove the old token, and `unwrap()` doesn't check that a token is the current one |
 
 ---
 
 ## TL;DR
 
-Swarm Markets wraps real ERC20 collateral (DAI, USDC) into 1:1 "xTokens" through an
-[`XTokenWrapper`](sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol). The wrapper is the
-sole intended minter: `wrap()` pulls in the underlying and mints xTokens; `unwrap()` burns xTokens and
-returns the underlying. The xToken's `mint`/`burnFrom` are documented as `onlyWrapper`-gated.
+Swarm's wrapper holds DAI and USDC and gives out matching "xTokens". In January 2024 an attacker got admin access and registered two fake xTokens that anyone can create for free. Swarm registered its real tokens again, but the wrapper never deleted the fake ones from its list. In February another account created fake xTokens and exchanged them for all the DAI and USDC that was left.
 
-But the deployed `XToken` contract **ships those two functions with no modifier at all**
-([XToken.sol:1478](sources/XToken_D08E24/XToken.sol#L1478) and
-[:1497](sources/XToken_D08E24/XToken.sol#L1497)) — the NatSpec promises "the caller must have
-WRAPPER_ROLE", but the code calls `_mint`/`_burn` directly with zero authorization check. So **anyone
-can mint themselves arbitrary xTokens for free.**
+1. The attacker reads how much DAI and USDC the wrapper holds: **7,729.32 DAI** and **3.516232 USDC**
+   ([output.txt:1598](output.txt), [output.txt:1607](output.txt)).
+2. They create the same amounts of fake xDAI and fake xUSDC. This is free, because the fake tokens have an open `mint()`
+   ([output.txt:1599](output.txt), [output.txt:1609](output.txt)).
+3. They call `unwrap()` for both. The wrapper finds the fake tokens in its list, burns them and pays real DAI and USDC
+   ([output.txt:1617-1625](output.txt), [output.txt:1635-1644](output.txt)).
 
-The collateral is then trivially extracted because `XTokenWrapper.unwrap()`
-([:122](sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol#L122)) does **not** verify
-that the caller's xTokens were backed by a real prior `wrap()` — it just burns the xTokens it is told
-to and pays out the matching underlying from the wrapper's own balance.
-
-The attacker:
-
-1. **Mints** unbacked xDAI/xUSDC to itself, in an amount exactly equal to the DAI/USDC sitting in the
-   wrapper (read live with `balanceOf(wrapper)`).
-2. **Unwraps** them — the wrapper burns the fake xTokens and hands over **all** of its real DAI and USDC.
-
-No flash loan, no price manipulation, no capital. The "mint" is free; the "unwrap" pays in real money.
-Net theft: **7,729.32 DAI + 3.516232 USDC**, equal to the wrapper's entire reserve of those two assets.
+No loan and no money were needed.
 
 ---
 
 ## Background — what the XToken system does
 
-Swarm Markets is a regulated/permissioned DeFi venue. Real assets are tokenised into "xTokens" so they
-can move through the protocol's permissioned pools while preserving a 1:1 redemption guarantee against
-the underlying ERC20.
+Swarm Markets is a trading platform. A user gives a normal token, such as DAI, to the wrapper with `wrap()` and receives
+the same amount of an xToken. With `unwrap()` they get the DAI back. The wrapper keeps all the DAI.
 
-- **`XTokenWrapper`** — the gateway contract. It keeps two registries
-  ([:28-33](sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol#L28-L33)),
-  `tokenToXToken` and `xTokenToToken`, populated by a `REGISTRY_MANAGER_ROLE` via `registerToken()`.
-  - `wrap(token, amount)` — `safeTransferFrom`s the underlying into the wrapper, then mints the xToken to the user.
-  - `unwrap(xToken, amount)` — `burnFrom`s the xToken from the user, then `safeTransfer`s the underlying back.
-  The wrapper therefore **custodies the entire underlying float** for every registered asset.
-- **`XToken`** — an `ERC20Pausable` with `mint(account, amount)` and `burnFrom(account, amount)` that are
-  *supposed* to be callable only by the wrapper. The contract even defines the role and modifier:
-  - `WRAPPER_ROLE = keccak256("MINTER_ROLE")` ([XToken.sol:1343](sources/XToken_D08E24/XToken.sol#L1343))
-  - `modifier onlyWrapper()` ([:1384-1387](sources/XToken_D08E24/XToken.sol#L1384-L1387))
-  - `setWrapper(account)` to grant it ([:1396-1398](sources/XToken_D08E24/XToken.sol#L1396-L1398))
+The wrapper has two lists:
 
-The whole 1:1 backing invariant rests on a single assumption: **xToken supply is created only when the
-wrapper has first received an equal amount of the underlying.** If `mint` can be called without the
-wrapper having taken in any collateral, the invariant is broken and the wrapper becomes a free ATM.
+- `tokenToXToken`: for DAI, which xToken should be created?
+- `xTokenToToken`: for this xToken, which token should be paid out?
 
-On-chain state at the fork block (`balanceOf(wrapper)` from the trace):
+An admin role can change them with `registerToken()`.
 
-| Asset (held by wrapper) | Decimals | Balance | xToken |
-|---|---|---:|---|
-| DAI `0x6B17…1d0F` | 18 | **7,729.322331047062319597 DAI** | xDAI `0xD08E…1440` |
-| USDC `0xA0b8…eB48` | 6 | **3.516232 USDC** | xUSDC `0x0a3f…d2B2` |
+### What happened in January
 
-These two balances are exactly what the attacker walked away with.
+This is from Swarm's [post-mortem](https://medium.com/swarm-com/swarm-markets-exploit-post-mortem-3e1a1c9d5352) and from
+the chain:
+
+- An attacker got control of an old admin contract that was left after a 2022 migration.
+- They used it to call `registerToken()` and connected DAI and USDC to their own fake xTokens.
+- Swarm registered its real xTokens again in block 19,084,788.
+
+We read both lists at the block of the February attack (19,286,456):
+
+| Question | Answer |
+|---|---|
+| Which xToken belongs to DAI? | `0x6ceb875d…E843`, Swarm's real one |
+| What does the wrapper pay for the fake xDAI `0xD08E245F…1440`? | **DAI** |
+
+So the first list was correct again. The second one still had the fake token.
 
 ---
 
 ## The vulnerable code
 
-### 1. `XToken.mint` / `XToken.burnFrom` — modifiers missing
+### 1. Registering a new token leaves the old one in place
 
 ```solidity
-// sources/XToken_D08E24/XToken.sol
-bytes32 public constant WRAPPER_ROLE = keccak256("MINTER_ROLE");   // L1343
-
-modifier onlyWrapper() {                                            // L1384-1387
-    require(hasRole(WRAPPER_ROLE, _msgSender()), "must have wrapper role");
-    _;
-}
-
-/* @dev ... Requirements: - the caller must have WRAPPER_ROLE.  ←  NatSpec claim */
-function mint(address account, uint256 amount) external {          // L1478  ⚠️ NO onlyWrapper
-    _mint(account, amount);
-}
-
-/* @dev ... Requirements: - the caller must have WRAPPER_ROLE.  ←  NatSpec claim */
-function burnFrom(address account, uint256 amount) external {      // L1497  ⚠️ NO onlyWrapper
-    _burn(account, amount);
+function registerToken(address _token, address _xToken) external {
+    require(hasRole(REGISTRY_MANAGER_ROLE, _msgSender()), "must have registry manager role");
+    ...
+    tokenToXToken[_token] = _xToken;       // the old value is replaced
+    xTokenToToken[_xToken] = _token;       // ⚠️ the entry of the old xToken stays
 }
 ```
+([contracts_token_XTokenWrapper.sol:71-79](sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol#L71-L79))
 
-The `onlyWrapper` modifier is **defined but never applied**. Both functions are plain `external` with no
-access control, no `onlyAuthorized`, no allowance check on `burnFrom`. Any address can mint unlimited
-xTokens to anyone, and burn anyone's xTokens. (`burnFrom` is also not actually used by the attacker for
-self-harm — the wrapper calls it on the attacker's own freshly-minted balance.)
-
-### 2. `XTokenWrapper.unwrap` — pays out collateral on trust
+### 2. `unwrap` reads only the second list
 
 ```solidity
-// sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol  L122-138
 function unwrap(address _xToken, uint256 _amount) external returns (bool) {
     address tokenAddress = xTokenToToken[_xToken];
-    require(tokenAddress != address(0), "xToken is not registered");   // only checks registration
+    require(tokenAddress != address(0), "xToken is not registered");   // ⚠️ "was it ever registered?"
     require(_amount > 0, "amount to wrap should be positive");
 
-    IXToken(_xToken).burnFrom(_msgSender(), _amount);                  // burns caller's xTokens
-
-    if (tokenAddress != ETH_TOKEN_ADDRESS) {
-        IERC20(tokenAddress).safeTransfer(_msgSender(), _amount);      // ⚠️ pays real underlying 1:1
-    } else {
-        (bool sent, ) = msg.sender.call{ value: _amount }("");
-        require(sent, "Failed to send Ether");
-    }
-    return true;
-}
+    IXToken(_xToken).burnFrom(_msgSender(), _amount);
+    ...
+    IERC20(tokenAddress).safeTransfer(_msgSender(), _amount);          // real DAI
 ```
-
-`unwrap` is permissionless by design — that is correct *as long as the xTokens being burned were
-genuinely backed*. It has no defense of its own (and needs none) against fake xTokens: that protection
-was supposed to live entirely in `XToken.mint`'s access control. With that control missing, `unwrap`
-faithfully pays out the wrapper's collateral against tokens that were conjured from nothing.
+([contracts_token_XTokenWrapper.sol:122-138](sources/XTokenWrapper_2b9dc6/contracts_token_XTokenWrapper.sol#L122-L138))
 
 ---
 
 ## Root cause — why it was possible
 
-The single root cause is the **missing `onlyWrapper` (or any) access-control modifier on
-`XToken.mint` and `XToken.burnFrom`.**
+**`unwrap()` accepts every xToken that was ever registered, not only the current one.** After a replacement, the old
+xToken should lose its right to DAI. Nothing takes that right away.
 
-The intended design is sound: a 1:1 wrapper where the wrapper is the only minter and unwrap is the only
-redeemer. The protocol authors clearly intended this — they wrote `WRAPPER_ROLE`, the `onlyWrapper`
-modifier, `setWrapper()`, and the NatSpec that explicitly states "the caller must have WRAPPER_ROLE" on
-both `mint` and `burnFrom`. **They simply never attached the modifier to the function bodies.**
+For honest old tokens this could even be useful, because their owners still want their DAI back. But for a fake token
+that anyone can create, it means free access to all the DAI.
 
-That one omission collapses the entire backing invariant:
+### The open `mint()` is not Swarm's bug
 
-1. **Free minting.** `mint(self, X)` creates X xTokens with no collateral, no role, no cost. The fake
-   xTokens are indistinguishable from legitimately-wrapped ones — same balance, same `xTokenToToken`
-   registry entry.
-2. **Permissionless redemption pays real value.** `unwrap` burns those fake xTokens and `safeTransfer`s
-   the underlying 1:1 from the wrapper's pooled reserve. The wrapper has no idea — and no way to know —
-   that the supply being redeemed was never backed.
-3. **The amount is bounded only by the wrapper's float.** The attacker reads `balanceOf(wrapper)` live
-   and mints *exactly* that, so a single mint+unwrap per asset empties the reserve completely.
+The source code of the fake xDAI has a `mint()` function that anyone can call. It is easy to read this as "Swarm forgot
+an access check". But an attacker deployed these contracts. The open `mint()` is there on purpose. Swarm's own xTokens
+are different contracts.
 
-Note this is the inverse of the BYToken case (where a permissionless entry point destroyed pool reserves
-to break an AMM). Here the permissionless entry point *creates* unbacked claims that a separate, honest
-redemption function then settles in real collateral. Same family — an unguarded mutating entry point that
-should have been role-gated — different mechanism.
+### Why this happened a month later
+
+Swarm repaired the visible part in January: new deposits used the real tokens again. The old entries were not visible in
+normal use. They were removed only after the February attack, in block 19,296,325.
 
 ---
 
 ## Preconditions
 
-- The `XToken`'s `mint`/`burnFrom` are publicly callable (the deployed bug). ✓
-- The two xTokens are registered in the wrapper (`xTokenToToken[xToken] != 0`), which they are for the
-  protocol's live assets. ✓
-- The `XTokenWrapper` holds a non-zero underlying balance for the targeted asset — this is the entire
-  prize and it is what bounds the loss. At the fork block: 7,729.32 DAI and 3.516232 USDC.
-- **No capital, no flash loan, no role, no timing window.** The mint is free; the attack is a pure 2-call
-  sequence per asset and is fully atomic.
+- A fake xToken is still in `xTokenToToken`. It got there in January through stolen admin access.
+- Anyone can create that fake token.
+- The wrapper holds DAI or USDC.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures are taken directly from the call trace in [output.txt](output.txt) (lines 640–711). The PoC
-([test/SwarmMarkets_exp.sol](test/SwarmMarkets_exp.sol)) performs the attack for both assets in one
-transaction.
-
-| # | Step | Call (from trace) | Effect |
-|---|------|-------------------|--------|
-| 0 | **Read wrapper float** | `DAI.balanceOf(wrapper) = 7,729.322331… DAI`; `USDC.balanceOf(wrapper) = 3.516232 USDC` | Determine exactly how much to mint. |
-| 1 | **Free-mint xDAI** | `XTOKEN.mint(attacker, 7729322331047062319597)` → `Transfer(0x0 → attacker, 7.729e21)` | 7,729.32 xDAI created from nothing; **no role check fired**. |
-| 2 | **Free-mint xUSDC** | `XTOKEN2.mint(attacker, 3516232)` → `Transfer(0x0 → attacker, 3.516e6)` | 3.516232 xUSDC created from nothing. |
-| 3 | **Unwrap xDAI** | `wrapper.unwrap(XTOKEN, 7729322331047062319597)` → inner `XTOKEN.burnFrom(attacker, …)` then `DAI.transfer(wrapper → attacker, 7.729e21)` | Fake xDAI burned; **7,729.32 real DAI** sent to attacker. |
-| 4 | **Unwrap xUSDC** | `wrapper.unwrap(XTOKEN2, 3516232)` → inner `XTOKEN2.burnFrom(attacker, …)` then `USDC.transfer(wrapper → attacker, 3.516e6)` | Fake xUSDC burned; **3.516232 real USDC** sent to attacker. |
-| 5 | **Done** | Attacker DAI balance: `0 → 7,729.322331047062319597` | Wrapper's DAI + USDC reserves fully drained. |
+| # | Step | Amount | Trace |
+|---|---|---:|---|
+| 1 | Read the wrapper's DAI | 7,729.32 DAI | [output.txt:1597-1598](output.txt) |
+| 2 | Create fake xDAI | 7,729.32 | [output.txt:1599-1600](output.txt) |
+| 3 | Read the wrapper's USDC | 3.516232 USDC | [output.txt:1605-1607](output.txt) |
+| 4 | Create fake xUSDC | 3.516232 | [output.txt:1609-1610](output.txt) |
+| 5 | `unwrap(fake xDAI)`: the wrapper burns it and pays DAI | **7,729.32 DAI** | [output.txt:1617-1625](output.txt) |
+| 6 | `unwrap(fake xUSDC)`: the wrapper burns it and pays USDC | **3.516232 USDC** | [output.txt:1635-1644](output.txt) |
 
 ### Profit / loss accounting
 
-| Asset | Wrapper before | Wrapper after | Attacker gain |
+| Asset | Wrapper before | Wrapper after | Attacker |
 |---|---:|---:|---:|
-| DAI | 7,729.322331047062319597 | 0 | **+7,729.322331047062319597 DAI** |
-| USDC | 3.516232 | 0 | **+3.516232 USDC** |
+| DAI | 7,729.322331047062319597 | 0 | **+7,729.322331047062319597** |
+| USDC | 3.516232 | 0 | **+3.516232** |
 
-Attacker cost: **0** (plus gas). Total trace cost was `gas: 157799` for the whole exploit call.
-
-> **Note on the PoC log labels:** the PoC mislabels its USDC log line — both
-> [SwarmMarkets_exp.sol:45-46](test/SwarmMarkets_exp.sol#L45-L46) and
-> [:51-52](test/SwarmMarkets_exp.sol#L51-L52) print `DAI.balanceOf(this)`, so the trace shows
-> "Attacker USDC balance after attack: 7729.32…" — that figure is actually the DAI balance. The genuine
-> USDC drained is the `3516232` (3.516232 USDC, 6 decimals) seen in the `XTOKEN2.mint` /
-> `USDC.transfer` calls. The DeFiHackLabs `@KeyInfo` header (`~7729 $DAI $USDC`) reflects DAI as the dominant loss.
+> The test prints "Attacker USDC balance after attack: 7729.32…". This line is mislabeled: it prints the DAI balance
+> ([test/SwarmMarkets_exp.sol:51-52](test/SwarmMarkets_exp.sol#L51-L52)). The attacker received 3.516232 USDC.
 
 ---
 
 ## Diagrams
 
-### Sequence of the attack
+### From January to February
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker (EOA / contract)"
-    participant XD as "XToken xDAI (D08E…1440)"
-    participant XU as "XToken xUSDC (0a3f…d2B2)"
-    participant W as "XTokenWrapper (2b9d…0cce)"
-    participant DAI as "DAI (real ERC20)"
-    participant USDC as "USDC (real ERC20)"
+    participant J as January attacker
+    participant S as Swarm
+    participant W as XTokenWrapper
+    participant F as February attacker
 
-    Note over W: Wrapper custodies<br/>7,729.32 DAI + 3.516232 USDC
-
-    rect rgb(255,243,224)
-    Note over A,W: Recon — read the float
-    A->>DAI: balanceOf(wrapper) → 7,729.32 DAI
-    A->>USDC: balanceOf(wrapper) → 3.516232 USDC
-    end
-
+    J->>W: register fake xDAI for DAI
+    Note over W: DAI → fake xDAI<br/>fake xDAI → DAI
+    S->>W: register the real xDAI again
+    Note over W: DAI → real xDAI<br/>fake xDAI → DAI is still there
+    F->>F: create 7,729 fake xDAI for free
     rect rgb(255,235,238)
-    Note over A,XU: Step 1–2 — free, unbacked mint (no onlyWrapper!)
-    A->>XD: mint(attacker, 7,729.32e18)
-    XD-->>A: Transfer(0x0 → attacker)  ⚠️ no role check
-    A->>XU: mint(attacker, 3.516232e6)
-    XU-->>A: Transfer(0x0 → attacker)  ⚠️ no role check
+    F->>W: unwrap(fake xDAI, 7,729)
+    W->>W: is it in the list? yes
+    W-->>F: 7,729 DAI
     end
-
-    rect rgb(232,245,233)
-    Note over A,USDC: Step 3–4 — unwrap pays real collateral 1:1
-    A->>W: unwrap(xDAI, 7,729.32e18)
-    W->>XD: burnFrom(attacker, …)
-    W->>DAI: transfer(attacker, 7,729.32e18)
-    A->>W: unwrap(xUSDC, 3.516232e6)
-    W->>XU: burnFrom(attacker, …)
-    W->>USDC: transfer(attacker, 3.516232e6)
-    end
-
-    Note over A: Net +7,729.32 DAI + 3.516232 USDC<br/>(entire wrapper reserve), cost = gas only
 ```
 
-### Backing invariant — before vs. after
-
-```mermaid
-flowchart LR
-    subgraph Honest["Honest flow (wrap → unwrap)"]
-        H1["User deposits N DAI<br/>via wrap()"] --> H2["Wrapper holds N DAI"]
-        H2 --> H3["Wrapper mints N xDAI<br/>(backed 1:1)"]
-        H3 --> H4["unwrap burns N xDAI,<br/>returns N DAI — net zero"]
-    end
-    subgraph Attack["Exploit flow (mint → unwrap)"]
-        A1["Attacker calls<br/>XToken.mint(self, N)"] --> A2["N xDAI created<br/>⚠️ 0 DAI deposited"]
-        A2 --> A3["unwrap burns N xDAI,<br/>pays N real DAI from float"]
-        A3 --> A4(["Wrapper reserve drained;<br/>supply was never backed"])
-    end
-
-    style A2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style A4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style H4 fill:#c8e6c9,stroke:#2e7d32
-```
-
-### The flaw inside `XToken.mint` / `XTokenWrapper.unwrap`
+### The check that was missing
 
 ```mermaid
 flowchart TD
-    Start(["XToken.mint(account, amount) — PUBLIC"]) --> Chk{"onlyWrapper /<br/>WRAPPER_ROLE check?"}
-    Chk -- "INTENDED (per NatSpec)" --> Guard["require hasRole(WRAPPER_ROLE)<br/>→ revert for non-wrapper"]
-    Chk -- "DEPLOYED REALITY:<br/>modifier never attached" --> Mint["_mint(account, amount)<br/>⚠️ unbacked xTokens created"]
-    Mint --> Unwrap(["Attacker calls XTokenWrapper.unwrap(xToken, amount)"])
-    Unwrap --> Reg{"xTokenToToken[xToken] != 0?"}
-    Reg -- no --> Rev["revert: not registered"]
-    Reg -- yes --> Burn["burnFrom(caller, amount)<br/>(burns the fake xTokens)"]
-    Burn --> Pay["safeTransfer(underlying, caller, amount)<br/>⚠️ real collateral leaves the wrapper"]
-    Pay --> Drain(["Wrapper reserve drained 1:1<br/>against value minted from nothing"])
+    A["unwrap(fake xDAI)"] --> B{"was it ever registered?"}
+    B -->|"yes: fake xDAI → DAI"| C["deployed code: pay 7,729 DAI"]
+    B -->|"yes"| D{"is it the current xToken for DAI?"}
+    D -->|"no: DAI → real xDAI"| E["fixed code: reject"]
 
-    style Mint fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Pay fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Guard fill:#c8e6c9,stroke:#2e7d32
+    style C fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style E fill:#c8e6c9,stroke:#2e7d32
 ```
 
 ---
 
 ## Remediation
 
-1. **Attach the access-control modifier that already exists.** The fix is one keyword per function:
-   ```diff
-   - function mint(address account, uint256 amount) external {
-   + function mint(address account, uint256 amount) external onlyWrapper {
-         _mint(account, amount);
-     }
-   - function burnFrom(address account, uint256 amount) external {
-   + function burnFrom(address account, uint256 amount) external onlyWrapper {
-         _burn(account, amount);
-     }
-   ```
-   …and ensure `setWrapper(wrapperAddress)` was actually called so the wrapper holds `WRAPPER_ROLE`.
-   (`burnFrom` should additionally enforce an allowance / be restricted so it cannot burn arbitrary
-   third-party balances.)
-2. **Test the negative case.** A unit test asserting that `mint`/`burnFrom` revert when called by a
-   non-wrapper address would have caught this immediately. "Modifier defined but never applied" is a
-   classic gap that access-control unit tests and a linter (e.g. flagging unused modifiers) detect.
-3. **Defense in depth at the wrapper.** Although the wrapper is correctly permissionless by design,
-   consider tracking per-asset wrapped collateral and asserting `underlyingBalance >= xTokenSupply` as an
-   invariant, so a backing breach reverts unwrap rather than silently paying out.
-4. **Verify role wiring at deploy time.** Add a post-deploy check (or constructor assertion) that every
-   registered `XToken` has granted `WRAPPER_ROLE` exclusively to the wrapper and to no other account.
+1. **Check that the token is the current one.** In `unwrap()`, require `tokenToXToken[token] == xToken`.
+2. **Delete the old entry when you replace a token.** If honest users may still hold the old token, give them a separate
+   way to exchange it, with a limit.
+3. **After an incident, undo every change that the attacker made.** List all storage they changed and compare it with the
+   state before. Checking that the product works again is not enough.
+4. **Remove admin contracts that nobody uses.** The January attack started with one that was forgotten after a migration.
 
 ---
 
@@ -356,7 +231,7 @@ before anything is burned or paid, so the whole transaction reverts and the wrap
 succeeds, but nothing can redeem the result.
 
 **Provenance.** From Swarm's [post-mortem](https://medium.com/swarm-com/swarm-markets-exploit-post-mortem-3e1a1c9d5352)
-and the on-chain record, which correct the root cause given above. The two `XToken` contracts
+and the on-chain record. The two `XToken` contracts
 with the public `mint()` are not Swarm's tokens: both were deployed on 25 Jan 2024 (blocks
 19,081,459 and 19,081,795) by the January attacker `0x959e2cc5…560e`, who holds their admin role.
 Per the post-mortem, that attacker had taken over a Proxy Admin left from a 2022 vendor

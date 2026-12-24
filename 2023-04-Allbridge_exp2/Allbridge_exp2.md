@@ -1,4 +1,6 @@
-# Allbridge Core Exploit — StableSwap `withdraw()` Symmetric-Burn Drain via Flash-Loan-Induced Imbalance
+# Allbridge Core Exploit — `withdraw()` Took Equal Amounts From Both Sides and Left a Pool With an Extreme Price
+
+> **Vulnerability classes:** vuln/logic/incorrect-accounting · vuln/defi/price-manipulation · vuln/defi/slippage
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many
@@ -12,7 +14,7 @@
 
 | | |
 |---|---|
-| **Loss** | ~$549,890 in this single PoC run (attacker walks away with **549,889.57 BUSD** of profit); the real-world Allbridge incident totaled ~**$573K** across the BUSD and USDT pools |
+| **Loss** | About **$572,700** from the BUSD and USDT pools. In this PoC run the attacker keeps **549,889.57 BUSD** after the flash-loan fee and swap costs |
 | **Vulnerable contract** | `Pool` (Allbridge Core StableSwap) — BUSD pool [`0x179aaD597399B9ae078acFE2B746C09117799ca0`](https://bscscan.com/address/0x179aaD597399B9ae078acFE2B746C09117799ca0#code) |
 | **Second pool drained** | USDT pool [`0xB19Cd6AB3890f18B662904fd7a40C003703d2554`](https://bscscan.com/address/0xB19Cd6AB3890f18B662904fd7a40C003703d2554#code) |
 | **Router / Bridge** | `Bridge` [`0x7E6c2522fEE4E74A0182B9C6159048361BC3260A`](https://bscscan.com/address/0x7E6c2522fEE4E74A0182B9C6159048361BC3260A#code) |
@@ -20,391 +22,201 @@
 | **Attacker tx (referenced in PoC)** | `0x7ff1364c3b3b296b411965339ed956da5d17058f3164425ce800d64f1aef8210` |
 | **Chain / fork block / date** | BSC / 26,982,067 / April 1, 2023 |
 | **Compiler** | Solidity v0.8.9 (`+commit.e5eed63a`), optimizer 200 runs |
-| **Bug class** | Broken StableSwap invariant — `withdraw()` removes equal `D`-shares from both reserves while the pool is artificially imbalanced, letting an LP redeem far more real token than its share is worth |
+| **Bug class** | `withdraw()` subtracts equal amounts from both sides of a lopsided pool and leaves an extreme price; the next bridge swap uses it |
 
 ---
 
 ## TL;DR
 
-Allbridge Core uses a Curve-style StableSwap pool that tracks two internal reserves: `tokenBalance`
-(real stablecoin, in 3-decimal "system precision") and `vUsdBalance` (a virtual USD accounting
-balance). Liquidity providers hold LP that represents a fraction of the pool invariant `d`.
+Allbridge Core swapped stablecoins through pools. Each pool has two numbers: `tokenBalance`, the real stablecoins, and `vUsdBalance`, a
+virtual dollar balance that exists only in the books. If the two are about equal, one token costs about one virtual dollar. If there are
+far fewer real tokens than virtual dollars, the token becomes extremely expensive.
 
-The flaw is in [`Pool.withdraw()`](sources/Pool_179aaD/Pool.sol#L2519-L2538): it burns the LP, asks
-[`_preWithdrawSwap()`](sources/Pool_179aaD/Pool.sol#L2542-L2564) for a single number `amountSP`, then
-subtracts **that same `amountSP` from BOTH `tokenBalance` and `vUsdBalance`** and pays the user
-`fromSystemPrecision(amountSP)` of the **real** token:
+The weak point is `withdraw()`. It subtracts **the same amount from both numbers**. That is harmless in a balanced pool. But if one side
+is a little smaller, a large withdrawal can bring this side almost to zero while the other side still has a lot.
 
-```solidity
-uint256 amountSP = _preWithdrawSwap(
-    tokenBalance * amountLp / totalLpAmount_,
-    vUsdBalance  * amountLp / totalLpAmount_
-);
-tokenBalance -= amountSP;          // equal amount...
-vUsdBalance  -= amountSP;          // ...removed from both sides
-token.safeTransfer(msg.sender, fromSystemPrecision(amountSP));
-```
+1. The attacker borrows 7,500,000 BUSD and deposits 5,000,000 of it into the BUSD pool. They now own about 94% of it.
+2. They swap 495,784 USDT for BUSD through the bridge. The BUSD pool is now slightly lopsided: 4.83 million real, 5.80 million virtual.
+3. They withdraw almost all of their deposit. The pool subtracts 4,830,999 from both sides, and **43.73 real BUSD against 968,132 virtual
+   dollars** are left ([output.txt:273-277](output.txt)).
+4. They swap 40,000 BUSD through the bridge. The BUSD pool gives **789,394 virtual dollars** for it, and the
+   USDT pool pays these out as **789,647 USDT** ([output.txt:313](output.txt)).
+5. They withdraw the rest, repay the flash loan and keep **549,890 BUSD** ([output.txt:432](output.txt)).
 
-This symmetric removal is only fair when the pool is balanced (`tokenBalance ≈ vUsdBalance`). The
-attacker first **deliberately unbalances the pool** so `vUsdBalance ≫ tokenBalance`, then withdraws.
-Because `_preWithdrawSwap` keys the payout off the *larger* side (the vUSD share), the attacker is
-paid out a `tokenBalance`-denominated amount that vastly exceeds the real token its LP share should
-command — draining the pool's actual stablecoin reserve.
-
-The full attack is one atomic flash-loan transaction: borrow 7.5M BUSD from PancakeSwap, use the
-bridge's cross-pool swap to push the BUSD pool into extreme imbalance, deposit a large LP position,
-unbalance the pool further, withdraw to drain real tokens, repeat the imbalance trick on the USDT
-pool, then repay the flash loan and keep the surplus.
+The withdrawal itself is not where the attacker earns: it pays back about what the deposit cost. The profit comes from step 4, at the
+wrong price that the withdrawal left behind.
 
 ---
 
 ## Background — what Allbridge Core's Pool does
 
-Each `Pool` (one per stablecoin) is a single-sided StableSwap AMM with two internal balances
-([Pool.sol:2445-2447](sources/Pool_179aaD/Pool.sol#L2445-L2447)):
+There is one `Pool` for each stablecoin. Amounts inside a pool have 3 decimals, so `5,322,629,245` means 5,322,629.245 BUSD.
 
-- `tokenBalance` — the real stablecoin held, normalized to **system precision** (3 decimals). The
-  pool reduces 18-decimal balances by `1e15` ([toSystemPrecision](sources/Pool_179aaD/Pool.sol#L2477-L2484)).
-- `vUsdBalance` — a *virtual* USD balance used purely for accounting and cross-chain settlement.
-- `d` — the StableSwap invariant `D` (recomputed by [`_updateD()`](sources/Pool_179aaD/Pool.sol#L2643-L2667)).
-- LP tokens are tracked in `RewardManager` and represent a share of `d`.
+- `tokenBalance`: the stablecoins in the pool.
+- `vUsdBalance`: virtual dollars. They have no token behind them. They are the unit in which pools pay each other.
+- `d`: the size of the pool on the StableSwap curve (the formula from Curve). Deposits and withdrawals change it.
 
-The pool prices swaps using the StableSwap curve `4AD - D = 4A(x + y) - D³/(4xy)`, solving for the
-new `y` (vUSD) given a new `x` (token) via [`getY()`](sources/Pool_179aaD/Pool.sol#L2614-L2624).
-
-Trading happens only through the `Bridge` router. A user never touches a pool directly: the
-[`Bridge.swap()`](sources/Bridge_7E6c25/Bridge.sol#L2630-L2638) takes a `(fromToken → vUsd → toToken)`
-hop, calling `fromPool.swapToVUsd()` then `toPool.swapFromVUsd()`:
-
-```solidity
-function swap(uint256 amount, bytes32 token, bytes32 receiveToken, address recipient) external {
-    ...
-    uint256 vUsdAmount = tokenPool.swapToVUsd(msg.sender, amount);
-    receiveTokenPool.swapFromVUsd(recipient, vUsdAmount);
-}
-```
-
-The `deposit`/`withdraw` LP functions, by contrast, **are permissionless and directly callable on the
-Pool** — that is the entry point the attacker abuses.
-
-On-chain parameters of the BUSD pool at the fork block (read from the trace):
-
-| Parameter | Value |
-|---|---|
-| `feeShareBP` | small (Allbridge used a low swap fee; fees are not the issue here) |
-| System precision | 3 decimals (18-dec balances divided by `1e15`) |
-| BUSD pool starting reserves (after attacker's setup deposit) | `tokenBalance = 5,322,629,245`, `vUsdBalance = 5,306,461,333` (≈ balanced, rate ≈ 1) |
+A swap from USDT to BUSD goes through both pools: the USDT pool takes the tokens and gives virtual dollars, and the BUSD pool takes the virtual dollars
+and gives BUSD. Users call [`Bridge.swap()`](sources/Bridge_7E6c25/Bridge.sol#L2630-L2638) for this. Deposits and withdrawals go directly to
+the pool. Everyone can use both.
 
 ---
 
 ## The vulnerable code
 
-### 1. `withdraw()` removes equal amounts from both reserves
-
-[Pool.sol:2519-2538](sources/Pool_179aaD/Pool.sol#L2519-L2538):
+### 1. `withdraw()` subtracts the same amount from both sides
 
 ```solidity
-function withdraw(uint256 amountLp) external {
-    uint256 totalLpAmount_ = totalLpAmount;
-    _withdrawLp(msg.sender, amountLp);                      // burn LP
+uint256 amountSP = _preWithdrawSwap(
+    tokenBalance * amountLp / totalLpAmount_,
+    vUsdBalance * amountLp / totalLpAmount_
+);
 
-    // pro-rata token and vUsd shares of the burned LP
-    uint256 amountSP = _preWithdrawSwap(
-        tokenBalance * amountLp / totalLpAmount_,
-        vUsdBalance  * amountLp / totalLpAmount_
-    );
-
-    // Always equal amounts removed from actual and virtual tokens
-    tokenBalance -= amountSP;        // ⚠️ both decremented by the SAME number
-    vUsdBalance  -= amountSP;        // ⚠️
-
-    _updateD();
-    token.safeTransfer(msg.sender, fromSystemPrecision(amountSP));  // ⚠️ pays real token == amountSP
-}
+// Always equal amounts removed from actual and virtual tokens
+tokenBalance -= amountSP;     // ⚠️ 4,831,042 − 4,830,999 = almost nothing
+vUsdBalance -= amountSP;      // ⚠️ 5,799,131 − 4,830,999 = 968,132
 ```
+([Pool.sol:2519-2538](sources/Pool_179aaD/Pool.sol#L2519-L2538))
 
-### 2. `_preWithdrawSwap()` keys the payout off the larger side
+`_preWithdrawSwap()` calculates a fair amount: it takes the user's share of both sides and changes the virtual part into real tokens at the curve price
+([Pool.sol:2542-2564](sources/Pool_179aaD/Pool.sol#L2542-L2564)). But nothing checks **what is left** in the pool.
 
-[Pool.sol:2542-2564](sources/Pool_179aaD/Pool.sol#L2542-L2564):
+### 2. The next swap uses the price of the pool that is left
 
 ```solidity
-function _preWithdrawSwap(uint256 amountToken, uint256 amountVUsd) internal view returns (uint256) {
-    if (amountToken > amountVUsd) {
-        ...                                       // balanced/token-heavy branch
-    } else {
-        uint256 extraVUsd;
-        unchecked { extraVUsd = (amountVUsd - amountToken) >> 1; }
-        uint256 extraToken = tokenBalance - this.getY(vUsdBalance + extraVUsd);
-        unchecked {
-            return Math.min(amountVUsd - extraVUsd, amountToken + extraToken);
-        }
-    }
+tokenBalance += amountIn;                              // 43.73 + 39,940 BUSD
+uint256 vUsdNewAmount = this.getY(tokenBalance);       // the curve: only 178,739 virtual dollars are needed now
+if (vUsdBalance > vUsdNewAmount) {
+    result = vUsdBalance - vUsdNewAmount;              // ⚠️ 789,394 virtual dollars for 40,000 BUSD
 }
 ```
+([Pool.sol:2567-2588](sources/Pool_179aaD/Pool.sol#L2567-L2588))
 
-When the pool is imbalanced with `vUsdBalance ≫ tokenBalance`, the LP's `amountVUsd` share is much
-larger than its `amountToken` share, so the `else` branch runs. The returned `amountSP` is roughly
-the **vUSD share minus half the gap** — i.e. it is denominated by the *inflated* virtual side. That
-number is then paid out **in real token** at line 2537. The pool's tiny real `tokenBalance` is
-emptied while the bookkeeping only debits the same `amountSP` from each side.
-
-### 3. `deposit()` mints LP from the `D` increase
-
-[Pool.sol:2496-2516](sources/Pool_179aaD/Pool.sol#L2496-L2516) adds the deposit equally to both
-reserves and mints LP proportional to the rise in `d`. The attacker uses this to acquire a large LP
-position **while the pool is still roughly balanced**, so the LP is cheap, and then unbalances the
-pool *after* depositing.
+The other pool accepts virtual dollars from the bridge at its own, normal price. It can't know that they were so cheap.
 
 ---
 
 ## Root cause — why it was possible
 
-The StableSwap math is self-consistent only when redemptions are priced on the curve. Allbridge's
-`withdraw()` instead applies a **balanced, symmetric burn** (`tokenBalance -= amountSP; vUsdBalance -=
-amountSP;`) regardless of the pool's actual `token:vUsd` ratio, and pays the user the *token* leg of a
-number derived largely from the *vUsd* leg.
+A withdrawal should make the pool **smaller, but not change its price**. For that, it has to take the same *percentage* from both sides. Allbridge's
+`withdraw()` took the same *amount*.
 
-The chain of design decisions that compose into the bug:
+The size `d` shows the damage. Before the withdrawal, each LP unit stood for about 2.0 units of `d`. After it, only for 0.45:
 
-1. **Symmetric reserve debit on an asymmetric pool.** Subtracting the same `amountSP` from both
-   balances is correct only at balance. When `vUsdBalance ≫ tokenBalance`, the vUSD side can absorb
-   the debit while the token side is over-drained relative to the LP's true claim.
+| BUSD pool | Before `withdraw()` | After `withdraw()` | Change |
+|---|---:|---:|---:|
+| `tokenBalance` | 4,831,042,788 | **43,730** | −99.999% |
+| `vUsdBalance` | 5,799,131,323 | 968,132,265 | −83.3% |
+| LP units | 5,311,045,087 | 480,782,471 | −90.9% |
+| `d` | 10,629,090,279 | 216,968,369 | −98.0% |
 
-2. **Payout denominated in real token, sized by virtual balance.** `_preWithdrawSwap` returns a value
-   anchored to the larger (virtual) side, but `withdraw` pays that out in scarce real token at
-   [L2537](sources/Pool_179aaD/Pool.sol#L2537). The virtual `vUsdBalance` has no real-asset backing —
-   it is just an integer the protocol increments on inbound swaps.
+([output.txt:273-278](output.txt))
 
-3. **Permissionless, atomic deposit + unbalance + withdraw.** `deposit` and `withdraw` are public and
-   callable in the same transaction, and the pool can be unbalanced *between* them using the bridge's
-   cross-pool `swap()`. There is no time-lock, no oracle, and no per-block guard, so the entire
-   sequence is flash-loan-financed and risk-free.
+The remaining LP units belong to the other users and, in small part, to the attacker. Their value was not paid out to anyone in this step. It
+stayed in the pool as a wrong price, and the first person to swap could take it. In the same transaction, this was the attacker.
 
-4. **The imbalance is attacker-controllable for free.** Routing a large `swapToVUsd` into the BUSD
-   pool (via a USDT→BUSD bridge hop, [L2549-2563](sources/Pool_179aaD/Pool.sol)) pushes `vUsdBalance`
-   far above `tokenBalance`. Because the attacker both supplies and removes the capital in one tx, the
-   only realized cost is the swap fee — dwarfed by the drained liquidity.
-
-In short: the pool let an LP redeem against an imbalance it created itself, converting virtual
-(unbacked) vUSD into real stablecoin at the expense of honest LPs.
+There was also no limit for how lopsided a pool may become. The fix below adds one.
 
 ---
 
 ## Preconditions
 
-- A large flash loan of stablecoin to (a) acquire a dominant LP position and (b) move the pool's
-  internal balances. The PoC borrows **7,500,000 BUSD** from the PancakeSwap BUSD/USDT pair
-  ([test/Allbridge_exp2.sol:64](test/Allbridge_exp2.sol#L64)).
-- `deposit`/`withdraw` reachable directly on the `Pool` (they are — permissionless, no router gate).
-- The bridge `swap()` reachable to unbalance the pool between deposit and withdraw (it is — public).
-- All steps execute atomically inside `pancakeCall`, so the only realized cost is swap fees; the
-  attack is fully **flash-loanable** and capital-free.
+- **A large part of the pool's LP.** The attacker deposits 5,000,000 BUSD into a pool that had 322,629 BUSD in its books.
+- **A lopsided pool.** One swap through the bridge is enough, and the attacker gets nearly equal value back for it.
+- **Money for one transaction.** A PancakeSwap flash loan of 7,500,000 BUSD, fee 22,500 BUSD.
+- **No waiting time** between deposit, swap and withdrawal.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures are taken directly from the `console.log` lines and `Transfer`/`Withdraw` events in
-[output.txt](output.txt). Pool balances are in **system precision** (3 decimals): e.g. `5322629245`
-means ≈ 5,322,629 BUSD.
+The balances are those of the BUSD pool, in units with 3 decimals.
 
-The whole exploit runs inside [`pancakeCall`](test/Allbridge_exp2.sol#L71-L116), invoked by the
-PancakeSwap flash-swap of 7.5M BUSD ([L64](test/Allbridge_exp2.sol#L64)).
+| # | Step | `tokenBalance` | `vUsdBalance` | Trace |
+|---|---|---:|---:|---|
+| 1 | Change 2,003,300 BUSD into USDT in another pool, then deposit 5,000,000 BUSD | 5,322,629,245 | 5,306,461,333 | [:61-127](output.txt) |
+| 2 | Change 496,700 BUSD into USDT, then deposit 2,000,000 USDT into the USDT pool | same | same | [:129-194](output.txt) |
+| 3 | Bridge: 495,784.26 USDT → 490,849.07 BUSD | 4,831,042,788 | 5,799,131,323 | [:210-240](output.txt) |
+| 4 | Withdraw 4,830,262,616 LP → 4,830,999.06 BUSD + 554.99 rewards | **43,730** | 968,132,265 | [:255-278](output.txt) |
+| 5 | Bridge: 40,000 BUSD → **789,647.46 USDT** | 39,983,730 | 178,738,726 | [:291-322](output.txt) |
+| 6 | Withdraw 1,993,728,530 LP from the USDT pool → 1,995,192.85 USDT + 1,237.66 rewards | same | same | [:336-359](output.txt) |
+| 7 | Change all USDT into 2,789,986.45 BUSD and repay 7,522,500 | same | same | [:363-432](output.txt) |
 
-| # | Step (source) | BUSD pool `tokenBalance` | BUSD pool `vUsdBalance` | Effect |
-|---|---|---:|---:|--------|
-| 0 | **Flash-borrow 7.5M BUSD** from Pancake BUSD/USDT pair ([L64](test/Allbridge_exp2.sol#L64)) | — | — | Working capital, zero cost if repaid. |
-| 1 | **Swap 2,003,300 BUSD → USDT** through the bridge `Swap` router ([L76](test/Allbridge_exp2.sol#L76)) | — | — | Pre-positions USDT for the imbalance step; also seeds the BUSD pool. |
-| 2 | **`BUSDPool.deposit(5,000,000 BUSD)`** ([L77](test/Allbridge_exp2.sol#L77)) | builds up | builds up | Attacker mints a dominant LP stake **while the pool is still balanced** (cheap LP). |
-| 3 | **Swap 496,700 BUSD → USDT** ([L78](test/Allbridge_exp2.sol#L78)) + **`USDTPool.deposit(2,000,000 USDT)`** ([L79](test/Allbridge_exp2.sol#L79)) | `5,322,629,245` | `5,306,461,333` | Pool balanced, rate ≈ 1 (logged). LP positions established in both pools. |
-| 4 | **`BridgeSwap.swap(USDT → BUSD)`** of the attacker's full USDT balance (≈495,784 USDT) ([L89](test/Allbridge_exp2.sol#L89)) | `4,831,042,788` | `5,799,131,323` | **Unbalance #1**: vUsd now ≫ token in the BUSD pool. |
-| 5 | **`BUSDPool.withdraw(4,830,262,616 LP)`** ([L97](test/Allbridge_exp2.sol#L97)) | **`43,730`** | `968,132,265` | **The drain**: symmetric burn on the imbalanced pool pays out ≈**4,831,554 BUSD** in real token (4,830,999 + 555 reward), crushing `tokenBalance` to `43,730` (rate **22,138**). |
-| 6 | **`BridgeSwap.swap(40,000 BUSD → USDT)`** ([L105](test/Allbridge_exp2.sol#L105)) | `39,983,730` | `178,738,726` | **Unbalance #2 / cross-pool**: pushes value into the USDT pool, setting up its drain (rate ≈ 4). |
-| 7 | **`USDTPool.withdraw(1,993,728,530 LP)`** ([L112](test/Allbridge_exp2.sol#L112)) | (USDT pool) | (USDT pool) | Drains the USDT pool: transfers ≈**1,995,193 USDT** + 1,237 reward to attacker. |
-| 8 | **Swap entire USDT balance (2,786,078 USDT) → BUSD** via router ([L114](test/Allbridge_exp2.sol#L114)) | — | — | Consolidates the looted USDT back into BUSD (≈2,789,986 BUSD out). |
-| 9 | **Repay flash loan**: `BUSD.transfer(Pair, 7,522,500 BUSD)` ([L115](test/Allbridge_exp2.sol#L115)) | — | — | Returns 7.5M + 0.3% fee to Pancake. Surplus is profit. |
+### Where the profit comes from
 
-After repayment, the attacker holds **549,889.57 BUSD** (trace [L432](output.txt), final
-`log_named_decimal_uint`).
-
-### Why step 5 drains the pool
-
-Before the withdraw, the BUSD pool holds `tokenBalance = 4,831,042,788` and `vUsdBalance =
-5,799,131,323` (system precision). The attacker owns nearly all the LP. `withdraw` computes the LP's
-pro-rata shares — token share ≈ `4,830,262` and vUsd share ≈ `5,798,194` — and routes into the `else`
-branch of `_preWithdrawSwap` because `amountVUsd > amountToken`. The returned `amountSP` is anchored to
-the larger vUSD side, so `withdraw` subtracts that big number from both balances and pays it out **in
-real BUSD**:
-
-- `BUSD.transfer(attacker, 4,830,999,058 ×1e15)` = **4,830,999 BUSD** ([L266-267](output.txt))
-- plus a `554,990,139,715,101,532,521` wei = **554.99 BUSD** reward leg ([L256-257](output.txt))
-
-The pool's real `tokenBalance` collapses from `4,831,042,788 → 43,730` ([L277](output.txt), `@ slot 10`),
-i.e. from ≈4.83M BUSD down to ≈$43.73, while `vUsdBalance` (the unbacked virtual side) only drops to
-`968,132,265`. The attacker has converted virtual accounting units into real BUSD that belonged to
-honest LPs.
-
-### Profit accounting (BUSD-equivalent)
-
-| Direction | Amount |
+| Item | About, in USD |
 |---|---:|
-| Flash-borrowed | 7,500,000.00 BUSD |
-| Flash repayment (incl. 0.3% fee) | 7,522,500.00 BUSD |
-| BUSD drained from BUSD pool (step 5) | ≈ 4,831,554 BUSD |
-| USDT drained from USDT pool (step 7) | ≈ 1,996,430 USDT |
-| **Net attacker BUSD after repay** | **+549,889.57 BUSD** |
+| Step 5: 789,647 received for 40,000 | +749,647 |
+| LP units that the attacker left in both pools | −169,600 |
+| Flash-loan fee | −22,500 |
+| Step 3: cost of the first bridge swap | −4,900 |
+| Deposits and withdrawals, compared with their cost | −2,500 |
+| Swaps in the other pool | −300 |
+| **Profit** | **≈ 549,890** |
 
-The drained value (~$549.9K in this run) is bounded by the real stablecoin sitting in the two pools at
-the fork block; the historical incident across both pools was ≈$573K.
+The two withdrawals together cost the attacker a little money. The BUSD pool went from 325,707.53 to 43,304.41 BUSD, and the USDT pool from
+488,514.69 to 198,220.99 USDT.
+
 
 ---
 
 ## Diagrams
 
-### Sequence of the attack
+```mermaid
+flowchart TD
+    A["Deposit 5,000,000 BUSD<br/>real 5,322,629 / virtual 5,306,461"] --> B["Swap 495,784 USDT for BUSD<br/>real 4,831,042 / virtual 5,799,131"]
+    B --> C["Withdraw: minus 4,830,999 on BOTH sides<br/>real 43.73 / virtual 968,132"]
+    C --> D["Swap 40,000 BUSD<br/>the pool gives 789,394 virtual dollars"]
+    D --> E["The USDT pool pays<br/>789,647 USDT"]
+
+    style C fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style D fill:#fff3e0,stroke:#ef6c00
+    style E fill:#ffcdd2,stroke:#c62828
+```
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker contract"
-    participant FP as "Pancake BUSD/USDT pair<br/>(flash loan)"
-    participant R as "Bridge / Swap router"
-    participant BP as "BUSD Pool"
-    participant UP as "USDT Pool"
+    actor A as Attacker
+    participant B as Bridge
+    participant P as BUSD pool
+    participant U as USDT pool
 
-    A->>FP: "swap(0, 7.5M BUSD) flash loan"
-    FP-->>A: "7.5M BUSD + pancakeCall()"
-
-    rect rgb(227,242,253)
-    Note over A,UP: "Setup — balanced deposits"
-    A->>R: "swap 2.0033M BUSD -> USDT"
-    A->>BP: "deposit 5M BUSD (cheap LP, pool balanced)"
-    A->>R: "swap 496.7K BUSD -> USDT"
-    A->>UP: "deposit 2M USDT"
-    Note over BP: "token 5,322,629,245 / vUsd 5,306,461,333 (rate 1)"
-    end
-
-    rect rgb(255,243,224)
-    Note over A,UP: "Unbalance #1"
-    A->>R: "BridgeSwap 495,784 USDT -> BUSD"
-    R->>UP: "swapToVUsd"
-    R->>BP: "swapFromVUsd"
-    Note over BP: "token 4,831,042,788 / vUsd 5,799,131,323 (vUsd >> token)"
-    end
-
-    rect rgb(255,235,238)
-    Note over A,UP: "Drain BUSD pool"
-    A->>BP: "withdraw(4,830,262,616 LP)"
-    BP-->>A: "4,830,999 BUSD + 555 reward (real token)"
-    Note over BP: "token 43,730 / vUsd 968,132,265 (rate 22,138) - drained"
-    end
-
-    rect rgb(243,229,245)
-    Note over A,UP: "Drain USDT pool"
-    A->>R: "BridgeSwap 40,000 BUSD -> USDT"
-    A->>UP: "withdraw(1,993,728,530 LP)"
-    UP-->>A: "1,995,193 USDT + 1,237 reward"
-    end
-
-    A->>R: "swap 2,786,078 USDT -> BUSD"
-    A->>FP: "repay 7,522,500 BUSD"
-    Note over A: "Net +549,889.57 BUSD profit"
-```
-
-### BUSD pool reserve evolution
-
-```mermaid
-flowchart TD
-    S0["Stage 0 - balanced<br/>token 5,322,629,245 | vUsd 5,306,461,333<br/>rate ~= 1"]
-    S1["Stage 1 - after USDT->BUSD bridge swap<br/>token 4,831,042,788 | vUsd 5,799,131,323<br/>vUsd >> token (imbalanced)"]
-    S2["Stage 2 - after withdraw(4.83e9 LP)<br/>token 43,730 | vUsd 968,132,265<br/>real token drained, rate 22,138"]
-    S3["Stage 3 - after BUSD->USDT bridge swap<br/>token 39,983,730 | vUsd 178,738,726<br/>value pushed to USDT pool"]
-
-    S0 -->|"deposit big LP while balanced"| S0
-    S0 -->|"bridge USDT -> BUSD (unbalance)"| S1
-    S1 -->|"withdraw: symmetric burn pays real token"| S2
-    S2 -->|"bridge BUSD -> USDT"| S3
-
-    style S2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S1 fill:#fff3e0,stroke:#ef6c00
-```
-
-### The flaw inside `withdraw()`
-
-```mermaid
-flowchart TD
-    Start(["withdraw(amountLp) - PUBLIC, no router gate"]) --> Burn["_withdrawLp(): burn attacker LP"]
-    Burn --> Shares["tokenShare = tokenBalance*lp/total<br/>vUsdShare  = vUsdBalance*lp/total"]
-    Shares --> Pre{"_preWithdrawSwap:<br/>vUsdShare > tokenShare?"}
-    Pre -- "no (balanced)" --> Fair["amountSP ~ fair token claim<br/>(safe)"]
-    Pre -- "yes (attacker unbalanced it)" --> Big["amountSP anchored to<br/>INFLATED vUsd side"]
-    Big --> Sub["tokenBalance -= amountSP<br/>vUsdBalance  -= amountSP<br/>(equal debit, asymmetric pool)"]
-    Sub --> Pay["⚠️ token.safeTransfer(user,<br/>fromSystemPrecision(amountSP))<br/>pays SCARCE real token"]
-    Pay --> Drain(["Real tokenBalance crashes to dust;<br/>virtual vUsd absorbs the debit"])
-
-    style Big fill:#fff3e0,stroke:#ef6c00
-    style Pay fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-```
-
-### Why it is theft: real vs. virtual reserve
-
-```mermaid
-flowchart LR
-    subgraph Before["Before withdraw (imbalanced)"]
-        B["tokenBalance = 4,831,042,788 (REAL BUSD)<br/>vUsdBalance  = 5,799,131,323 (VIRTUAL, unbacked)"]
-    end
-    subgraph After["After withdraw"]
-        Af["tokenBalance = 43,730 (REAL BUSD ~= $43)<br/>vUsdBalance  = 968,132,265 (VIRTUAL)"]
-    end
-    Before -->|"symmetric burn pays<br/>~4,831,554 real BUSD out"| After
-    Af -->|"honest LP token gone"| Loss(["Attacker converted unbacked<br/>vUSD into ~4.83M real BUSD"])
-
-    style Af fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Loss fill:#c8e6c9,stroke:#2e7d32
+    A->>P: deposit 5,000,000 BUSD
+    A->>U: deposit 2,000,000 USDT
+    A->>B: swap 495,784 USDT for BUSD
+    B->>U: take USDT, give 492,670 virtual dollars
+    B->>P: take virtual dollars, pay 490,849 BUSD
+    A->>P: withdraw 4,830,262,616 LP
+    P-->>A: 4,830,999 BUSD
+    Note over P: real 43.73, virtual 968,132
+    A->>B: swap 40,000 BUSD for USDT
+    B->>P: take BUSD, give 789,394 virtual dollars
+    B->>U: take virtual dollars
+    U-->>A: 789,647 USDT
+    A->>U: withdraw 1,993,728,530 LP
+    Note over A: repay 7,522,500 BUSD
 ```
 
 ---
 
 ## Why each magic number
 
-- **`Pair.swap(0, 7.5M BUSD)` ([L64](test/Allbridge_exp2.sol#L64)):** the flash loan. 7.5M BUSD is
-  enough working capital to both buy a dominant LP position and move the pool's internal balances; it
-  is repaid in full plus the 0.3% Pancake fee (7,522,500 BUSD) at [L115](test/Allbridge_exp2.sol#L115).
-- **`deposit(5,000,000 BUSD)` ([L77](test/Allbridge_exp2.sol#L77)):** taken *before* unbalancing, so the
-  minted LP is priced against a balanced pool — the LP is cheap relative to the real token it can later
-  redeem.
-- **`BridgeSwap.swap(USDT → BUSD)` ([L89](test/Allbridge_exp2.sol#L89)):** pushes `vUsdBalance` of the
-  BUSD pool above `tokenBalance`, forcing `withdraw` into the over-paying `else` branch of
-  `_preWithdrawSwap`.
-- **`withdraw(4,830,262,616 LP)` ([L97](test/Allbridge_exp2.sol#L97)):** burns nearly all of the
-  attacker's LP at the moment of maximum imbalance, extracting ≈4.83M real BUSD while only $43.73 of
-  real token remains in the pool.
-- **`withdraw(1,993,728,530 LP)` ([L112](test/Allbridge_exp2.sol#L112)):** the same trick applied to the
-  USDT pool after step 6 re-imbalances it.
+- **5,000,000 BUSD deposit:** makes the attacker the owner of about 94% of the BUSD pool, so one withdrawal can take almost everything.
+- **495,784 USDT swap:** this is all the USDT the attacker has left. It makes the real side the smaller one.
+- **4,830,262,616 LP:** chosen so that the withdrawal takes 4,830,999 BUSD out of 4,831,042. Only 43.73 BUSD are left. The attacker leaves
+  166 million LP units behind, because a larger withdrawal would need more real BUSD than the pool has.
+- **40,000 BUSD:** a small payment into a pool with 43.73 BUSD, but enough to get most of the 968,132 virtual dollars.
+- **1,993,728,530 LP:** takes the second deposit out of the USDT pool again.
 
 ---
 
 ## Remediation
 
-1. **Price withdrawals on the curve, not by symmetric debit.** A withdrawal must return the LP holder's
-   true share of *each* reserve at the current `D`, computed from the StableSwap invariant — never
-   subtract the same scalar from both `tokenBalance` and `vUsdBalance` regardless of their ratio.
-2. **Never pay real token sized by the virtual balance.** The payout at
-   [Pool.sol:2537](sources/Pool_179aaD/Pool.sol#L2537) must be bounded by the LP's real-token claim;
-   `vUsdBalance` is unbacked accounting and must not directly drive token transfers.
-3. **Make deposit + manipulate + withdraw non-atomic / oracle-protected.** Add a withdrawal delay, a
-   per-block LP-mint/burn guard, or price the curve from a manipulation-resistant reference so an
-   attacker cannot deposit, self-unbalance, and redeem in one transaction.
-4. **Reject withdrawals when the pool is far from balance.** If `|tokenBalance - vUsdBalance|` exceeds a
-   small tolerance, require rebalancing (or apply a curve-correct slippage) before honoring a withdraw,
-   so an artificial imbalance cannot be monetized.
-5. **Restrict who can move pool state.** Consider routing all reserve-affecting operations (including LP
-   deposit/withdraw) through logic that re-derives `D` and validates conservation of value, rather than
-   trusting `_preWithdrawSwap`'s single-number output.
-
-Allbridge's actual post-incident fix added balance-ratio guards and corrected the withdrawal accounting
-so that redemptions are priced against the curve rather than via a symmetric debit.
+1. **Withdraw the same percentage from both sides.** Then a withdrawal doesn't change the price. Allbridge did this in its new version.
+2. **Limit how lopsided a pool can become.** This is the fix below. Allbridge added the same check to its swaps.
+3. **Check the state after a withdrawal**, not only the amount that is paid out. The value per LP unit for the users who stay must not fall.
+4. **Add a waiting time** between a deposit and its withdrawal. The attack needs both in one transaction.
 
 ---
 
@@ -468,9 +280,8 @@ ledger. The guard here is that modifier verbatim, with three deviations: the thr
 withdraw is left out, because it needs the new `reserves` storage and different LP units. Only the
 BUSD pool is patched. The USDT pool (`0xB19C…2554`) has the same bug in a slightly different
 verified `Pool.sol` and would need the same change; the attack reverts in the BUSD pool before it
-reaches the USDT pool's `withdraw()`. The Remediation section above describes the relaunched
-withdraw as "priced against the curve". In fact it removes amounts proportional to each balance,
-which leaves the curve price unchanged.
+reaches the USDT pool's `withdraw()`. The relaunched withdraw removes amounts
+proportional to each balance, which leaves the curve price unchanged.
 
 **Verified with Foundry.** The patched source ([patch/src/Pool.sol](patch/src/Pool.sol)) is compiled
 with the on-chain contract's exact compiler settings (solc 0.8.9, optimizer 200 runs) and etched

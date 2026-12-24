@@ -1,14 +1,14 @@
-# GMX v1 Exploit — GLP Share-Price Manipulation via `globalShortAveragePrice`
+# GMX v1 Exploit — An ETH Payout Lets a Trader Open Shorts That GMX's Price Tracker Never Sees (~$41M)
 
-> **Vulnerability classes:** vuln/oracle/price-manipulation · vuln/reentrancy/single-function · vuln/logic/state-update
+> **Vulnerability classes:** vuln/reentrancy/cross-contract · vuln/logic/missing-state-update · vuln/logic/incorrect-accounting
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo
 > contains many unrelated PoCs that do not whole-compile, so this one was extracted).
 > Full verbose trace: [output.txt](output.txt).
-> Verified vulnerable sources under [sources/](sources/) — the core bug lives in
-> [Vault.sol](sources/Vault_489ee0/Vault.sol) and
-> [GlpManager.sol](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol).
+> Verified vulnerable sources under [sources/](sources/) — the bug is in how
+> [OrderBook.sol](sources/OrderBook_09f77E/contracts_core_OrderBook.sol) pays out ETH, and the damage is in
+> [ShortsTracker.sol](sources/ShortsTracker_f58eEc/contracts_core_ShortsTracker.sol) and [GlpManager.sol](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol).
 
 ---
 
@@ -17,47 +17,32 @@
 | | |
 |---|---|
 | **Loss** | **~$41M** — GLP-pool reserves drained across 9 tokens (WETH, BTC/WBTC, USDC, USDe, LINK, UNI, USDT, FRAX, DAI) |
-| **Vulnerable contracts** | GMX v1 **Vault** — [`0x489ee077994B6658eAfA855C308275EAd8097C4A`](https://arbiscan.io/address/0x489ee077994B6658eAfA855C308275EAd8097C4A#code) · **GlpManager** — [`0x3963FfC9dff443c2A94f21b129D429891E32ec18`](https://arbiscan.io/address/0x3963FfC9dff443c2A94f21b129D429891E32ec18#code) |
+| **Vulnerable contracts** | GMX v1 **OrderBook** — [`0x09f77E8A13De9a35a7231028187e9fD5DB8a2ACB`](https://arbiscan.io/address/0x09f77E8A13De9a35a7231028187e9fD5DB8a2ACB#code) (the re-entrancy) · **ShortsTracker** `0xf58eEc83Ba28ddd79390B9e90C4d3EbfF1d434da` and **GlpManager** — [`0x3963FfC9dff443c2A94f21b129D429891E32ec18`](https://arbiscan.io/address/0x3963FfC9dff443c2A94f21b129D429891E32ec18#code) (the wrong price) |
 | **Victim pool** | GMX v1 GLP pool (the Vault); GLP token `0x4277f8F2c384827B5273592FF7CeBd9f2C1ac258` |
-| **Enabling contracts** | OrderBook `0x09f77E…2ACB`, PositionRouter `0xb87a43…09868`, PositionManager `0x75E42e…4A0C`, ShortsTracker `0xf58eEc…434da`, FastPriceFeed `0x11D628…3BB7`, RewardRouterV2 `0xB95DB5…71F5` |
+| **Other contracts used** | Vault `0x489ee0…7C4A`, PositionManager `0x75E42e…4A0C`, PositionRouter `0xb87a43…09868`, FastPriceFeed `0x11D628…3BB7`, RewardRouterV2 `0xB95DB5…71F5` |
 | **Attack tx (first leg)** | `0x0b8cd648fb585bc3d421fc02150013eab79e211ef8d1c68100f2820ce90a4712` (open ETH long); profit leg traced through the PoC |
 | **Chain / block / date** | Arbitrum One / fork at **355,878,384** (block of attack 355,878,385) / **2025-07-09** (12:22 UTC) |
 | **Compiler (Vault)** | Solidity **v0.6.12**, optimizer 1 run |
-| **Bug class** | Stale / asymmetric global-short accounting → manipulable share (GLP) price; reentrancy-assisted price ratcheting |
+| **Bug class** | Re-entrancy across contracts: the trader gets control while direct trading on the Vault is switched on, and skips the contract that tracks the average short price |
 
-> Reference: [GMX official postmortem thread](https://x.com/GMX_IO/status/1943336664102756471) — "Share price manipulation", ~$42M. DeFiHackLabs registry records **$41M**, which matches the ~$41.1M this PoC reproduces.
+> References: GMX's write-up, [GLP funds on Arbitrum fully recovered](https://gmxio.substack.com/p/glp-funds-on-arbitrum-fully-recovered), and its [first statement](https://x.com/GMX_IO/status/1943336664102756471) (~$42M). The DeFiHackLabs registry records **$41M**, which matches the ~$41.1M this PoC reproduces.
 
 ---
 
 ## TL;DR
 
-GMX v1 prices its liquidity-provider token, **GLP**, off the Vault's *Assets Under Management* (AUM).
-For each non-stable token, AUM includes the **aggregate unrealised PnL of all short positions**:
+GMX v1 sent ETH to a trader in the middle of closing their order. At that moment, direct trading on GMX's main vault was switched on. The attacker's contract used the ETH payment to run its own code and open large Bitcoin shorts directly on the vault. GMX's average short price was not updated for them, so its records went wrong, the price of its GLP token jumped, and the attacker cashed in GLP for about $41M.
 
-```
-delta = globalShortSize × |globalShortAveragePrice − markPrice| / globalShortAveragePrice
-if shorts are losing → aum += delta        // shorts' loss is the pool's profit
-```
-
-The Vault recomputes `globalShortAveragePrices[token]` **only when a short is *opened*** (`increasePosition`,
-[Vault.sol:1336](sources/Vault_489ee0/Vault.sol#L1336)). When a short is *closed* it only shrinks the size
-(`_decreaseGlobalShortSize`, [Vault.sol:1399](sources/Vault_489ee0/Vault.sol#L1399)) — **the average price is
-never re-derived.** The open-side formula
-
-```
-nextAveragePrice = nextPrice × nextSize / (nextSize ± delta)      // Vault.sol:1654
-```
-
-is convex and, combined with a self-chosen mark price (the attacker controls keeper/price-feed roles in the
-PoC the same way the real attacker chained legitimate keeper executions), can be driven to an **arbitrarily small
-value**. The attacker repeatedly opens/closes BTC shorts (reentering through GMX's `gmxPositionCallback`) and
-ratchets `globalShortAveragePrice` for BTC down from **1.087e35 → 1.122e33** — a ~97% collapse.
-
-Because that price sits in the **denominator** of the short-PnL `delta`, the fictitious "short loss" added to AUM
-explodes from its honest value of **~$105k to ~$1.49 *billion***. GLP NAV is inflated by orders of magnitude. The
-attacker then mints GLP with a small flash-loaned USDC deposit and **redeems it across every pool token**, walking
-away with **~$41M** of real reserves for tokens that were credited to him at the manipulated, hugely-inflated GLP
-price.
+1. GMX v1 allows new positions only while a switch, `isLeverageEnabled`, is on. Its own contracts turn it on for one
+   order and then off again. Before that, they update the average short price in **ShortsTracker**.
+2. The attacker closes half of an ETH long. While the switch is on ([output.txt:900](output.txt)), **OrderBook** sends
+   them 0.0996 ETH with no gas limit, and their `fallback()` runs ([output.txt:1069](output.txt)).
+3. From there they call `Vault.increasePosition` directly and open a $90,030 BTC short. **ShortsTracker isn't told.**
+4. They close the short the normal way. ShortsTracker is told about the close only, and does its sum with a position it
+   never saw being opened. Its average BTC short price falls from $108,758 to $104,920.
+5. After five rounds the average is **$1,122**, while BTC trades at about $109,500 ([output.txt:16-22](output.txt)).
+6. The attacker mints GLP, then opens a $15.4M short the same way. GMX now believes that its traders are losing
+   **$1.49 billion** to the pool. GLP looks far more valuable, and the attacker redeems it for the pool's tokens.
 
 ---
 
@@ -88,17 +73,22 @@ if (size > 0) {
 
 Traders open shorts/longs via the **OrderBook** / **PositionRouter**; orders are settled by keepers
 (`PositionManager.executeIncreaseOrder/executeDecreaseOrder`, `PositionRouter.executeDecreasePositions`),
-which read prices from the **FastPriceFeed**. The PositionRouter fires a user-supplied
-**`gmxPositionCallback`** after settling a market order — this is the reentrancy hook the attacker abuses.
+which read prices from the **FastPriceFeed**. The PositionRouter also calls a function chosen by the trader,
+`gmxPositionCallback`, after it settles an order. The attacker used that only to queue the next order.
+
+Two contracts store an average short price. The Vault has its own, but GLP doesn't use it. `GlpManager` reads the one
+in **ShortsTracker** (`isGlobalShortDataReady` is true, with full weight). ShortsTracker doesn't watch the Vault. It
+knows only what GMX's order contracts tell it.
 
 On-chain state at the fork block (from the trace, [output.txt](output.txt)):
 
 | Item | Value |
 |---|---|
 | GLP totalSupply (start of profit leg) | 36,401,537 × 1e18 GLP |
-| BTC `globalShortSizes` after ramp | 1.540e37 (1e30-USD) |
-| BTC `globalShortAveragePrices` honest | **1.087e35** (≈ $108,757 / BTC × 1e30) |
-| BTC `globalShortAveragePrices` after attack | **1.122e33** (≈ $1,122 / BTC × 1e30 — manipulated) |
+| BTC `globalShortSizes` before the attack | 1.537e34 (≈ $15,373) |
+| BTC `globalShortSizes` during the redemption | 1.540e37 (≈ $15.4M) |
+| BTC average short price in ShortsTracker, before | **1.087e35** (≈ $108,757 / BTC × 1e30) |
+| BTC average short price in ShortsTracker, after | **1.122e33** (≈ $1,122 / BTC × 1e30) |
 | BTC `getMinPrice` (mark) | 1.095e35 (≈ $109,505) |
 | Vault tokens whitelisted | 10 |
 
@@ -106,129 +96,127 @@ On-chain state at the fork block (from the trace, [output.txt](output.txt)):
 
 ## The vulnerable code
 
-### 1. Average short price is updated ONLY on open, never on close
+### 1. The order contract opens a window
 
 ```solidity
-// Vault.increasePosition — short branch (Vault.sol:1332-1339)
-} else {
-    if (globalShortSizes[_indexToken] == 0) {
-        globalShortAveragePrices[_indexToken] = price;
-    } else {
-        globalShortAveragePrices[_indexToken] =
-            getNextGlobalShortAveragePrice(_indexToken, price, _sizeDelta);   // ⚠️ only here
-    }
-    globalShortSizes[_indexToken] = globalShortSizes[_indexToken].add(_sizeDelta);
+// PositionManager.executeDecreaseOrder
+// should be called strictly before position is updated in Vault
+IShortsTracker(shortsTracker).updateGlobalShortData(_account, collateralToken, indexToken, isLong, sizeDelta, markPrice, false);
+
+ITimelock(timelock).enableLeverage(_vault);                                    // ⚠️ window opens
+IOrderBook(orderBook).executeDecreaseOrder(_account, _orderIndex, _feeReceiver);
+ITimelock(timelock).disableLeverage(_vault);                                   // window closes
+```
+([PositionManager.executeDecreaseOrder](sources/PositionManager_75E42e/contracts_core_PositionManager.sol#L249-L273))
+
+### 2. Inside the window, OrderBook gives the trader control (the bug)
+
+```solidity
+// OrderBook.executeDecreaseOrder
+if (order.collateralToken == weth) {
+    _transferOutETH(amountOut, payable(order.account));   // ⚠️ runs the trader's code
+}
+
+function _transferOutETH(uint256 _amountOut, address payable _receiver) private {
+    IWETH(weth).withdraw(_amountOut);
+    _receiver.sendValue(_amountOut);                      // ⚠️ forwards all remaining gas
 }
 ```
+([payout, L875](sources/OrderBook_09f77E/contracts_core_OrderBook.sol#L875) ·
+[_transferOutETH](sources/OrderBook_09f77E/contracts_core_OrderBook.sol#L953-L956))
+
+The function is `nonReentrant`, but that protects OrderBook only. The attacker re-enters a different contract, the Vault.
+
+### 3. The Vault accepts a direct call during the window
 
 ```solidity
-// Vault._decreasePosition — close branch (Vault.sol:1398-1400)
-if (!_isLong) {
-    _decreaseGlobalShortSize(_indexToken, _sizeDelta);   // ⚠️ shrinks SIZE only — avgPrice untouched
-}
+function increasePosition(address _account, address _collateralToken, address _indexToken, uint256 _sizeDelta, bool _isLong) external override nonReentrant {
+    _validate(isLeverageEnabled, 28);   // ⚠️ on, because an order is being executed
+    _validateGasPrice();
+    _validateRouter(_account);          // passes: an account may act for itself
 ```
+([Vault.increasePosition](sources/Vault_489ee0/Vault.sol#L1280-L1283))
 
-[`increasePosition` short branch](sources/Vault_489ee0/Vault.sol#L1332-L1339) ·
-[`_decreasePosition` close](sources/Vault_489ee0/Vault.sol#L1398-L1400) ·
-[`_decreaseGlobalShortSize`](sources/Vault_489ee0/Vault.sol#L1964-L1972)
+The switch exists so that positions are opened only through GMX's own contracts, which update ShortsTracker first. It
+can't tell which call the window was opened for.
 
-### 2. The convex open-side average-price formula
+### 4. ShortsTracker works with a size that it was never told about
 
 ```solidity
-// Vault.sol:1644-1655
-// for shorts: nextAveragePrice = (nextPrice * nextSize) / (nextSize - delta)
-function getNextGlobalShortAveragePrice(address _indexToken, uint256 _nextPrice, uint256 _sizeDelta)
-    public view returns (uint256)
-{
-    uint256 size        = globalShortSizes[_indexToken];
-    uint256 averagePrice= globalShortAveragePrices[_indexToken];
-    uint256 priceDelta  = averagePrice > _nextPrice ? averagePrice - _nextPrice : _nextPrice - averagePrice;
-    uint256 delta       = size.mul(priceDelta).div(averagePrice);
-    bool   hasProfit    = averagePrice > _nextPrice;
-
-    uint256 nextSize    = size.add(_sizeDelta);
-    uint256 divisor     = hasProfit ? nextSize.sub(delta) : nextSize.add(delta);
-    return _nextPrice.mul(nextSize).div(divisor);   // ⚠️ divisor → 0 ⇒ price → ∞ ; large delta ⇒ price → tiny
-}
+// ShortsTracker.getNextGlobalShortData
+uint256 size = vault.globalShortSizes(_indexToken);          // ⚠️ includes the attacker's short
+nextSize = _isIncrease ? size.add(_sizeDelta) : size.sub(_sizeDelta);
+...
+delta = size.mul(priceDelta).div(averagePrice);              // ⚠️ uses the old average for all of it
 ```
+([ShortsTracker.getNextGlobalShortData](sources/ShortsTracker_f58eEc/contracts_core_ShortsTracker.sol#L101-L140))
 
-[`getNextGlobalShortAveragePrice`](sources/Vault_489ee0/Vault.sol#L1644-L1655)
-
-### 3. AUM credits short losses using that average price as a divisor
+### 5. GLP trusts that average
 
 ```solidity
-// GlpManager.sol:181-186
-function getGlobalShortDelta(address _token, uint256 _price, uint256 _size) public view returns (uint256, bool) {
-    uint256 averagePrice = getGlobalShortAveragePrice(_token);
-    uint256 priceDelta   = averagePrice > _price ? averagePrice - _price : _price - averagePrice;
-    uint256 delta        = _size.mul(priceDelta).div(averagePrice);   // ⚠️ small averagePrice ⇒ huge delta
-    return (delta, averagePrice > _price);
-}
+// GlpManager.getGlobalShortDelta
+uint256 averagePrice = getGlobalShortAveragePrice(_token);   // read from ShortsTracker
+uint256 priceDelta   = averagePrice > _price ? averagePrice.sub(_price) : _price.sub(averagePrice);
+uint256 delta        = _size.mul(priceDelta).div(averagePrice);
 ```
+([getGlobalShortAveragePrice](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol#L188-L207) ·
+[getAum](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol#L136-L179))
 
-[`getGlobalShortDelta`](sources/Vault_489ee0/Vault.sol#L1657-L1668) (Vault) and the AUM consumer
-[`GlpManager.getAum`](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol#L136-L179).
-
-### 4. The reentrancy hook
-
-After settling a market decrease, the PositionRouter calls back into the attacker:
-
-```solidity
-// PositionRouter.sol:538 (inside executeDecreasePosition, AFTER _decreasePosition + payout)
-_callRequestCallback(request.callbackTarget, _key, true, false);
-```
-
-[`_callRequestCallback` → `gmxPositionCallback`](sources/PositionRouter_b87a43/contracts_core_PositionRouter.sol#L760-L784).
-The PoC's `gmxPositionCallback` re-issues a fresh decrease order
-([test/gmx_exp.sol:271-273](test/gmx_exp.sol#L271-L273)); its `fallback()`
-([:277-300](test/gmx_exp.sol#L277-L300)) opens and closes BTC shorts directly on the Vault. Because the Vault's
-`nonReentrant` is per-function and the outer `_decreasePosition` has already returned by the time the callback
-fires, these nested calls succeed and let the attacker iterate the price-ratchet inside one keeper execution.
+If the price is above the average, short sellers are losing. Their loss is the pool's gain, so it is added to GLP's value.
 
 ---
 
 ## Root cause — why it was possible
 
-The single decisive flaw is the **asymmetry between opening and closing a global short**:
+**OrderBook paid a trader in ETH while the Vault was open for trading.** GMX relied on one rule: every position goes
+through its order contracts, so ShortsTracker always hears about it. The payout let the attacker break that rule. GMX's
+own write-up names the same cause.
 
-> Opening a short re-derives `globalShortAveragePrice` with a *path-dependent, convex* formula.
-> Closing a short reduces only the *size* and leaves the average price frozen.
+### How the average falls
 
-This breaks the accounting invariant that "the stored average short price reflects the true cost-basis of the
-outstanding short interest". By interleaving opens (at a chosen mark price) and closes (which keep the now-poisoned
-average), the attacker walks `globalShortAveragePrice` to any target value — here **1,122 instead of 108,757**.
+Take the first round. The Vault has $15,373 of BTC shorts at an average of $108,758, and BTC is at $109,506.
 
-That poisoned value then propagates into GLP NAV through three compounding mistakes:
+1. The attacker opens a $90,030 short directly. Total size is now $105,403. ShortsTracker still has the old average.
+2. The attacker closes it through PositionRouter. ShortsTracker multiplies the **whole** $105,403 by the gap to the old
+   average, and finds a loss of $725. But the attacker's own short was opened at $109,441, and really lost only $53.
+3. ShortsTracker subtracts the $53 and puts the other $672 on the $15,373 that remains. To explain a loss that large on
+   so few shorts, the average must be lower: **$104,920**.
 
-1. **`averagePrice` is in the denominator** of `delta = size × |avg − price| / avg`. Halving `avg` *more than*
-   doubles the credited short-loss; crushing it 97% inflates the term ~14,000×.
-2. **A short "loss" is added directly to AUM** (`!hasProfit ⇒ aum += delta`,
-   [GlpManager.sol:162-164](sources/GlpManager_3963Ff/contracts_core_GlpManager.sol#L162-L164)). The poisoned BTC
-   term alone added **~$1.49B** of phantom assets to a Vault holding only tens of millions.
-3. **GLP mint/redeem trust the instantaneous AUM** with no TWAP, no sanity bound on per-token short PnL, and no
-   check that `globalShortAveragePrice` is within a plausible band of the oracle price.
+The next round starts from this wrong average, so the gap is bigger and the error grows faster:
 
-With NAV inflated, `redeemAmount = glp × AUM / glpSupply` pays out far more underlying than the GLP is worth, so a
-cheaply-minted GLP position redeems the real basket.
+| Round | Average before | Loss that ShortsTracker computes | Average after |
+|---:|---:|---:|---:|
+| 1 | $108,758 | $725 | $104,920 |
+| 2 | $104,920 | $4,606 | $84,258 |
+| 3 | $84,258 | $31,583 | $35,851 |
+| 4 | $35,851 | $216,545 | $7,259 |
+| 5 | $7,259 | $1,484,710 | **$1,122** |
 
-The reentrancy callback is an **accelerant**, not the root cause: it lets the attacker perform the open/close
-ratchet repeatedly inside a single keeper-driven transaction.
+The losses are calculated from the sizes and prices in the trace. They give the traced average in every round.
+
+### How a wrong average becomes $41M
+
+After round 5 the invented loss is about $1.5M. The attacker mints GLP at close to its normal price. Then they open one
+more direct short, of $15.4M. ShortsTracker's average still isn't updated, so GLP values this new short as if it had
+been opened at $1,122. The invented loss becomes 1,000 times bigger, **$1.49 billion**, and GLP's price rises with it.
+
+### What is not the cause
+
+- **The Vault's own average price.** The Vault updates it when a short opens and not when one closes. That is a
+  weakness, but GLP didn't read this value.
+- **`gmxPositionCallback`.** It runs after the window has closed. The attacker used it to queue the next order.
 
 ---
 
 ## Preconditions
 
-- A non-stable index token (BTC) with non-zero `globalShortSizes` whose `globalShortAveragePrice` can be moved by
-  opening new shorts. The attacker grows BTC short interest enormously (1.540e37) so the manipulated term dominates AUM.
-- Ability to open/close shorts at a chosen mark price within one execution window. In GMX v1 this is mediated by
-  keepers and the FastPriceFeed; the PoC reproduces it by pranking the order-book keeper
-  (`0xd4266F…60F3`) and the position keeper (`0x2BcD0d…12d0`) and calling
-  `FastPriceFeed.setPricesWithBitsAndExecute` ([test/gmx_exp.sol:254-267](test/gmx_exp.sol#L254-L267)).
-- A user-supplied `callbackTarget` on the decrease request — permissionless — used to reenter
-  ([test/gmx_exp.sol:286-298](test/gmx_exp.sol#L286-L298)).
-- Working capital to mint GLP. The PoC `deal`s **7,538,567.62 USDC** as a flash-loan stand-in
-  ([test/gmx_exp.sol:305-306](test/gmx_exp.sol#L305-L306), repaid at [:332](test/gmx_exp.sol#L332)); only ~$0
-  net is at risk because the redeemed basket far exceeds the deposit.
+- The trader is a contract, so receiving ETH runs its code. Anyone can do this.
+- An open ETH long with WETH collateral. Closing part of it causes the ETH payout. The attacker used 0.1 ETH twice.
+- GMX's keepers execute the orders, as they do for every user. The PoC plays the keepers with `vm.startPrank`
+  ([test/gmx_exp.sol:254-267](test/gmx_exp.sol#L254-L267)). The real attacker didn't need to control them.
+- A BTC price different from the average short price. A gap of 0.7% was enough to start.
+- Money to mint GLP and back the last short. The PoC creates **7,538,567.62 USDC** in place of a flash loan
+  ([test/gmx_exp.sol:305-306](test/gmx_exp.sol#L305-L306)) and pays it back at [:332](test/gmx_exp.sol#L332).
 
 ---
 
@@ -239,17 +227,17 @@ All BTC `globalShortAveragePrice` values below are the `getGlobalShortAveragePri
 
 | # | PoC step | What happens | BTC `globalShortAveragePrice` |
 |---|----------|--------------|------------------------------:|
-| 0 | `setUp` | Fork Arbitrum @355,878,384; deal 3,001 USDC + 2 ETH; approve plugins | 1.087e35 (honest, ≈ $108,757) |
+| 0 | `setUp` | Fork Arbitrum @355,878,384; deal 3,001 USDC + 2 ETH; approve plugins | 1.087e35 (≈ $108,757) |
 | 1 | `createOpenETHPosition`×2 + `keeperExecuteOpenETHPosition`×2 | Seed two 2.003× ETH longs (collateral 0.1 ETH each, size 5.31e32) to establish a position to close later | 1.087e35 |
-| 2 | `createCloseETHPosition` | Queue a decrease order on the ETH long (size/2, collateral/2) | 1.087e35 |
-| 3 | `keeperExecuteCloseETHPosition`/`…CloseBTCPosition` ×5 | Each keeper execution settles the decrease, fires `gmxPositionCallback`, and in `fallback()` the attacker opens a **BTC short** (size 9.003e34) then immediately queues its decrease. The open re-derives `getNextGlobalShortAveragePrice` and **ratchets the BTC average down** | 1.087e35 → 1.049e35 → 8.43e34 → 3.59e34 → 7.26e33 → **1.122e33** |
-| 4 | `isProfit = true; keeperExecuteCloseETHPosition` → `fallback` → `profitAttack` | With BTC avg poisoned to **1.122e33**, harvest the inflated NAV | 1.122e33 |
-| 4a | `deal 7,538,567.62 USDC` (flash-loan), `mintAndStakeGlp(USDC, 6,000,000)` | Mint GLP cheaply at honest-ish entry, then push 7.54M USDC into Vault and open a 1.539e37 BTC short to lock the inflated AUM | — |
-| 4b | `getProfitForETH/BTC/USDC/USDE/LINK/UNI/USDT/FRAX/DAI` | For each token compute `glpAmount = (poolAmount−reserved)·price/1e12 · glpSupply / aumInUsdg` and `unstakeAndRedeemGlp` — redeeming GLP for *real* basket tokens at the inflated NAV | — |
+| 2 | `createCloseETHPosition` | Queue an order to close half of the ETH long | 1.087e35 |
+| 3 | `keeperExecuteCloseETHPosition` + `keeperExecuteCloseBTCPosition`, 5 times | The first call pays out ETH while leverage is on. `fallback()` opens a **BTC short** (9.003e34) directly on the Vault and queues its close. The second call closes the short through PositionRouter, which updates ShortsTracker ([output.txt:1337](output.txt)), then `gmxPositionCallback` queues the next ETH order | 1.087e35 → 1.049e35 → 8.43e34 → 3.59e34 → 7.26e33 → **1.122e33** |
+| 4 | `isProfit = true; keeperExecuteCloseETHPosition` → `fallback` → `profitAttack` | The same ETH payout, used one last time to take the money | 1.122e33 |
+| 4a | `deal 7,538,567.62 USDC` (flash loan), `mintAndStakeGlp(USDC, 6,000,000)` | Mint GLP close to its normal price, then use the other 1.54M USDC to open a 1.539e37 BTC short directly. GLP's price jumps | 1.122e33 |
+| 4b | `getProfitForETH/BTC/USDC/USDE/LINK/UNI/USDT/FRAX/DAI` | For each token compute `glpAmount = (poolAmount−reserved)·price/1e12 · glpSupply / aumInUsdg` and `unstakeAndRedeemGlp` — redeeming GLP for the pool's tokens at the wrong price | — |
 | 4c | `decreasePosition` BTC short to 0, then 10× FRAX mint→short→redeem loop | Squeeze remaining FRAX/USDC reserves; `glpAmount` minted grows 1.92e25 → 1.40e27 across the loop | — |
 | 5 | `usdc.transfer(0x1, 7,538,567.62)` | Repay the flash loan | — |
 
-At redemption time `GlpManager.getGlobalShortDelta(BTC)` computed, with the poisoned average:
+During the redemption, `GlpManager.getGlobalShortDelta(BTC)` computed:
 
 ```
 size       = 1.540e37
@@ -257,8 +245,7 @@ priceDelta = |1.122e33 − 1.095e35|  ≈ 1.084e35
 delta      = size × priceDelta / 1.122e33 ≈ 1.487e39  (1e30-USD)  ⇒  ≈ $1.487 BILLION added to AUM
 ```
 
-Had `globalShortAveragePrice` been honest (1.087e35), that same `delta` would have been only **≈ $105k**. The
-~$1.49B of phantom AUM is the entire engine of the theft.
+With the correct average (1.087e35), the same `delta` would have been about **$106k**.
 
 ### Profit accounting (Vault drained vs attacker received)
 
@@ -291,92 +278,79 @@ straight out of the pool. **Net profit ≈ $41M**, matching the registry's recor
 sequenceDiagram
     autonumber
     actor A as "Attacker contract"
-    participant OB as "OrderBook / PositionManager"
-    participant PR as "PositionRouter"
+    participant K as "Keeper + PositionManager"
+    participant OB as "OrderBook"
     participant V as "GMX Vault"
-    participant GM as "GlpManager"
-    participant RR as "RewardRouterV2 (GLP)"
+    participant ST as "ShortsTracker"
+    participant G as "GLP"
 
-    Note over V: BTC globalShortAveragePrice = 1.087e35 (honest)
-
-    rect rgb(255,243,224)
-    Note over A,V: Phase 1 — seed & set up ETH longs
-    A->>OB: createIncreaseOrder (ETH long) x2
-    OB->>V: increasePosition (long)
-    end
+    Note over ST: BTC average short price $108,758
 
     rect rgb(255,235,238)
-    Note over A,V: Phase 2 — RATCHET the BTC short average down
-    loop 5x keeper executions
-        A->>OB: createDecreaseOrder (ETH long)
-        OB->>V: decreasePosition  (settles)
-        V-->>A: gmxPositionCallback / fallback()
-        A->>V: increasePosition (BTC short, size 9.003e34)
-        Note over V: getNextGlobalShortAveragePrice<br/>drags BTC avg DOWN
-        A->>OB: createDecreaseOrder (BTC short) -> _decreaseGlobalShortSize<br/>(size shrinks, avg stays poisoned)
+    Note over A,ST: Five rounds
+    loop 5 times
+        K->>V: switch leverage ON
+        K->>OB: executeDecreaseOrder (ETH long)
+        OB->>A: send ETH, all gas
+        A->>V: increasePosition (BTC short $90,030)
+        Note over ST: not told about the open
+        K->>V: switch leverage OFF
+        K->>ST: updateGlobalShortData (close only)
+        Note over ST: average falls
+        K->>V: close the BTC short
+        K-->>A: gmxPositionCallback: queue the next order
     end
-    Note over V: BTC avg = 1.122e33  (-97%)
+    Note over ST: average is now $1,122
     end
 
     rect rgb(232,245,233)
-    Note over A,GM: Phase 3 — harvest inflated GLP NAV
-    A->>RR: mintAndStakeGlp(USDC, 6,000,000)  (flash-loaned USDC)
-    A->>V: increasePosition (BTC short 1.539e37)  (locks inflated AUM)
-    A->>GM: getAumInUsdg(false)
-    Note over GM: short-loss delta ≈ $1.487B<br/>added to AUM
-    loop for each pool token
-        A->>RR: unstakeAndRedeemGlp(token, glpAmount)
-        RR->>V: redeem at inflated NAV
-        V-->>A: real basket tokens
+    Note over A,G: Last ETH payout
+    A->>G: mint GLP with 6,000,000 USDC
+    A->>V: increasePosition (BTC short $15.4M)
+    Note over G: sees a $1.49 billion gain
+    A->>G: redeem GLP for every pool token
+    G-->>A: about $41M in tokens
     end
-    A->>A: repay flash loan (7,538,567.62 USDC)
-    end
-
-    Note over A: Net +~$41M (the GLP pool reserves)
 ```
 
-### How the poisoned average price inflates AUM
+### How one ETH payment changes the GLP price
 
 ```mermaid
 flowchart TD
-    Open["increasePosition (short)<br/>getNextGlobalShortAveragePrice<br/>avg = nextPrice*nextSize / (nextSize +/- delta)"]
-    Close["decreasePosition (short)<br/>_decreaseGlobalShortSize ONLY<br/>(avg NOT recomputed)"]
-    Poison["globalShortAveragePrice[BTC]<br/>1.087e35 --> 1.122e33  (-97%)"]
-    Delta["GlpManager.getGlobalShortDelta<br/>delta = size * |avg - mark| / avg<br/>(avg in DENOMINATOR)"]
-    Aum["getAum: !hasProfit => aum += delta<br/>phantom AUM += ~$1.487B"]
-    Nav["glpPrice = AUM / glpSupply<br/>NAV hugely inflated"]
-    Drain(["unstakeAndRedeemGlp pays<br/>glp * AUM / glpSupply<br/>real basket walks out (~$41M)"])
+    A["PositionManager switches leverage ON"] --> B["OrderBook pays the trader in ETH<br/>with no gas limit"]
+    B --> C["the trader's fallback() runs"]
+    C --> D["Vault.increasePosition, called directly<br/>the switch is on, so it is allowed"]
+    D --> E["short size grows<br/>ShortsTracker is not told"]
+    E --> F["the short is closed the normal way<br/>ShortsTracker updates with a size it never saw"]
+    F --> G["average short price falls<br/>$108,758 to $1,122 in 5 rounds"]
+    G --> H["one more direct short of $15.4M<br/>GLP counts a $1.49 billion gain"]
+    H --> I(["GLP redeemed for about $41M"])
 
-    Open -->|"repeated, reentrant via gmxPositionCallback"| Poison
-    Close -->|"keeps poisoned avg, shrinks size"| Poison
-    Poison --> Delta --> Aum --> Nav --> Drain
-
-    style Poison fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
-    style Delta fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Aum fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
+    style B fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style E fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style G fill:#ffe0b2,stroke:#ef6c00
 ```
 
-### BTC global-short-average-price evolution (state machine)
+### The BTC average short price, round by round
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> S0
-    S0: "Honest<br/>avg = 1.087e35"
+    S0: "Before<br/>avg = 1.087e35"
     S1: "Iter 1<br/>avg = 1.049e35"
     S2: "Iter 2<br/>avg = 8.43e34"
     S3: "Iter 3<br/>avg = 3.59e34"
     S4: "Iter 4<br/>avg = 7.26e33"
-    S5: "Iter 5 — POISONED<br/>avg = 1.122e33"
-    S6: "Harvest<br/>AUM short-loss = ~$1.487B"
+    S5: "Iter 5<br/>avg = 1.122e33"
+    S6: "Redeem GLP<br/>invented loss = ~$1.487B"
 
     S0 --> S1: "open+close BTC short"
     S1 --> S2: "open+close BTC short"
     S2 --> S3: "open+close BTC short"
     S3 --> S4: "open+close BTC short"
     S4 --> S5: "open+close BTC short"
-    S5 --> S6: "mint GLP, redeem basket"
+    S5 --> S6: "mint GLP, open $15.4M short"
     S6 --> [*]: "repay flash loan, net +~$41M"
 ```
 
@@ -384,43 +358,33 @@ stateDiagram-v2
 
 ## Why each magic number
 
-- **`sizeDelta = 5.31e32` ETH long (2.003×):** a small (0.1 ETH collateral) long whose later *decrease* gives the
-  attacker a keeper-settled decrease order that fires `gmxPositionCallback` — the reentrancy entry point. The
-  longs themselves are throwaway; they exist only to host the callback.
-- **`sizeDelta = 9.003e34` BTC short (ratchet) and `1.539e37` (harvest):** opening shorts is what re-derives the
-  BTC average price. Each ratchet open uses the convex `getNextGlobalShortAveragePrice` to pull the average lower;
-  the final 1.539e37 makes the BTC short interest dominate AUM so the poisoned term is the whole NAV.
-- **`setPricesWithBitsAndExecute(650780127152856667663437440412910, …)`:** packs the mark prices fed to the keeper
-  execution; the attacker (as keeper in the PoC) chooses the BTC mark relative to the stored average so the open-side
-  `divisor = nextSize − delta` (profit branch) shrinks the resulting average price toward zero.
-- **`mintAndStakeGlp(USDC, 6,000,000)` + `deal 7,538,567.62 USDC`:** the GLP is minted at near-honest cost, but
-  redeemed at the inflated NAV — the deposit is recovered (flash loan repaid at [:332](test/gmx_exp.sol#L332)), so
-  net capital at risk is ~0.
-- **`getProfitForX` formula `glpAmount = (poolAmount − reserved)·price/1e12 · glpSupply / aumInUsdg`:** computes the
-  exact GLP needed to redeem each token's free reserves, so the loop empties the Vault token-by-token without
-  reverting on insufficient liquidity.
+- **ETH long of `5.31e32` ($531, 2.003×):** needed only because closing it pays out ETH. Each round closes half of what is
+  left, so the same long serves every round.
+- **`triggerPrice = 1.5e33` ($1,500), trigger above:** ETH was at about $2,655, so the order could be executed at once.
+- **BTC short of `9.003e34` ($90,030):** about 30 times the 3,001 USDC behind it, and almost 6 times all other BTC shorts.
+  The bigger it is next to the others, the faster the average falls.
+- **BTC short of `1.539e37` ($15,385,676):** exactly 10 times the 1,538,567.62 USDC left after minting. Its size sets how
+  large the invented gain is.
+- **`setPricesWithBitsAndExecute(650780127152856667663437440412910, …)`:** the packed prices that the keeper submitted.
+  They are normal market prices. The attack didn't depend on a false price.
+- **`mintAndStakeGlp(USDC, 6,000,000)`:** GLP bought before the last short, so close to its normal price.
+- **`glpAmount = (poolAmount − reserved)·price/1e12 · glpSupply / aumInUsdg`:** how much GLP to redeem to take everything
+  available of one token.
 
 ---
 
 ## Remediation
 
-1. **Recompute (or invalidate) `globalShortAveragePrice` symmetrically.** The average short cost-basis must stay
-   consistent whether shorts are opened *or* closed. Closing a short should re-derive the weighted average exactly
-   as opening does — the asymmetry at [Vault.sol:1398-1400](sources/Vault_489ee0/Vault.sol#L1398-L1400) is the root
-   flaw. (GMX's own ShortsTracker was introduced for exactly this — but the Vault still self-maintains
-   `globalShortAveragePrices` and the AUM path can read a stale/poisoned value.)
-2. **Bound the per-token short PnL contribution to AUM.** A single index token's `getGlobalShortDelta` returning a
-   value many multiples of total pool value is non-physical; cap it (e.g. relative to `globalShortSize × markPrice`)
-   and revert/clamp on anomalies.
-3. **Sanity-check `globalShortAveragePrice` against the oracle.** If the stored average diverges from the live
-   oracle price by more than a sane band (e.g. ±50%), treat it as stale and refuse to use it for NAV.
-4. **Price GLP mint/redeem off a manipulation-resistant AUM** — use a TWAP of AUM or enforce a per-block /
-   per-transaction cap on GLP supply change, so NAV cannot be inflated and harvested atomically.
-5. **Harden the callback path.** `gmxPositionCallback` lets an attacker reenter while Vault accounting is mid-flight;
-   either disallow position mutations from within a callback (a global reentrancy lock spanning router→vault), or
-   make AUM-affecting state immutable for the duration of an order execution.
-6. **Require a fresh, signed price for opening shorts** so the mark price used in `getNextGlobalShortAveragePrice`
-   cannot be chosen adversarially relative to the stored average.
+1. **Don't give control to a trader while leverage is enabled.** Send ETH with a small gas limit, or pay WETH, or pay
+   after the window has closed.
+2. **Use one re-entrancy lock for the whole system.** A lock inside OrderBook doesn't protect the Vault. PositionManager,
+   OrderBook and the Vault share one operation and need one lock.
+3. **Tie the permission to a caller, not to a moment.** Let the Vault accept new positions only from GMX's own contracts,
+   instead of from everyone while a switch is on.
+4. **Update the average where the position changes.** If the Vault told ShortsTracker about every change, no path could
+   skip it.
+5. **Limit what one input can do to the GLP price.** A gain many times larger than the pool, from $15M of shorts, should
+   stop minting and redemption.
 
 ---
 
@@ -459,7 +423,7 @@ stateDiagram-v2
 
 **Why it stops the exploit.** Every round of the attack starts in the exploit's `fallback()`, run by this ETH payout while leverage is still enabled. From there it calls `Vault.increasePosition` directly, so the BTC shorts it opens are never recorded by `ShortsTracker`, whose average price `GlpManager.getAum` uses. With 2300 gas the fallback cannot make that call: the send fails, the exploit receives its released collateral (0.0996 ETH) as WETH, and BTC short interest and the BTC average short price (1.0876e35) stay exactly as they were. No BTC decrease request is queued, so `gmxPositionCallback` never queues the next ETH decrease order, and the next keeper round reverts on the already-executed order (`VaultPriceFeed: invalid price feed`, from the zeroed index token). Nothing is drained: every Vault balance is at least what it was, and the exploit keeps its 3,001 USDC and gains none. On the original code the same contract drives the average down to 1.1222e33 and nets 9,569,659.68 USDC plus 3,209 WETH, 9.75M FRAX and the other basket tokens.
 
-**Provenance.** GMX's write-up ([GLP funds on Arbitrum fully recovered](https://gmxio.substack.com/p/glp-funds-on-arbitrum-fully-recovered)) gives the cause as a re-entrancy from `OrderBook`. Its link points at this collateral payout. `OrderBook`'s `nonReentrant` only covers OrderBook's own functions, so the attacker could call `Vault.increasePosition` directly instead of through PositionRouter/PositionManager, which keep the average short price correct. GMX's response was operational: GMX v1 trading, order execution and GLP minting/redemption were disabled. The `gmx-contracts` repository has no code fix for this bug, so this code fix is ours. It applies GMX's own pattern for ETH payouts in the same deployment: `BasePositionManager._transferOutETHWithGasLimitIgnoreFail` sends with the 2300-gas stipend. The one difference is that a failed send here pays WETH rather than leaving the ETH stuck in the OrderBook. Only this payout changes. It is the only ETH sent to an order's account while leverage is enabled: swap orders run outside the window, and execution fees go to the keeper's chosen receiver. Note that `GlpManager.getGlobalShortAveragePrice` reads `ShortsTracker`'s average at the fork block (`isGlobalShortDataReady` = true, full weight), not the Vault's. GMX's analysis puts the cause in the re-entrant direct `Vault.increasePosition` that bypasses `ShortsTracker`. The open/close asymmetry in the Vault's own `globalShortAveragePrices`, which the Root cause and Remediation sections above describe, is not where it puts the cause.
+**Provenance.** GMX's write-up ([GLP funds on Arbitrum fully recovered](https://gmxio.substack.com/p/glp-funds-on-arbitrum-fully-recovered)) gives the cause as a re-entrancy from `OrderBook`. Its link points at this collateral payout. `OrderBook`'s `nonReentrant` only covers OrderBook's own functions, so the attacker could call `Vault.increasePosition` directly instead of through PositionRouter/PositionManager, which keep the average short price correct. GMX's response was operational: GMX v1 trading, order execution and GLP minting/redemption were disabled. The `gmx-contracts` repository has no code fix for this bug, so this code fix is ours. It applies GMX's own pattern for ETH payouts in the same deployment: `BasePositionManager._transferOutETHWithGasLimitIgnoreFail` sends with the 2300-gas stipend. The one difference is that a failed send here pays WETH rather than leaving the ETH stuck in the OrderBook. Only this payout changes. It is the only ETH sent to an order's account while leverage is enabled: swap orders run outside the window, and execution fees go to the keeper's chosen receiver. Note that `GlpManager.getGlobalShortAveragePrice` reads `ShortsTracker`'s average at the fork block (`isGlobalShortDataReady` = true, full weight), not the Vault's. GMX's analysis puts the cause in the re-entrant direct `Vault.increasePosition` that bypasses `ShortsTracker`.
 
 **Verified with Foundry.** Patched source: [patch/src/contracts/core/OrderBook.sol](patch/src/contracts/core/OrderBook.sol). Its runtime ([patch/runtime/](patch/runtime/), built by [patch/build-runtime.py](patch/build-runtime.py) with solc 0.6.12, optimizer runs 1, the settings under which the verified source reproduces the on-chain bytecode exactly) is etched over the OrderBook in [test/gmx_patch.sol](test/gmx_patch.sol). The test replays the PoC's own exploit contract (`ContractTest`).
 

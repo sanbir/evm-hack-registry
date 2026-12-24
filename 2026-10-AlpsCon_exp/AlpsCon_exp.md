@@ -1,6 +1,6 @@
-# AlpsCon AI Trade Hub — a public Hardhat address is whitelisted, and a zero entry index pays the historical USDC index
+# AlpsCon Exploit — A New Deposit in the Old Hub Earned All Past Profits of the New Hub
 
-> **Vulnerability classes:** vuln/logic/reward-calculation · vuln/access-control/broken-logic · vuln/logic/missing-check
+> **Vulnerability classes:** vuln/logic/reward-calculation · vuln/logic/missing-state-update · vuln/access-control/broken-logic
 > **Reproduction:** offline. This folder has an `anvil_state.json`, so `_shared/run_poc.sh 2026-10-AlpsCon_exp` replays it with no network. The committed trace [output.txt](output.txt) is the full run — both `testExploit()` and `testWhitelistStillTrustsHardhatAccount()` pass (2/2). Folder: [(.)](.). Verified source: [sources/AiTradeHubContract_9B210D](sources/AiTradeHubContract_9B210D) (V9), [sources/AiTradeHubContract_74F091](sources/AiTradeHubContract_74F091) (V6), [sources/SwapContract_9be357](sources/SwapContract_9be357) (whitelist).
 ---
 ## Key info
@@ -13,119 +13,186 @@
 | **Attack tx** | [`0x824b83f94bdc2e69b81f1cb2dfdf9d4aeed066114e3de29e3af59bd2d9355fc2`](https://bscscan.com/tx/0x824b83f94bdc2e69b81f1cb2dfdf9d4aeed066114e3de29e3af59bd2d9355fc2) |
 | **Chain / block / date** | BNB Chain (chain id 56) / fork block **128,315,187**, one block before the attack / 18 October 2026 |
 | **Compiler** | V9 `v0.8.20+commit.a1b79de6`, optimizer on, 185 runs ([_meta.json](sources/AiTradeHubContract_9B210D/_meta.json)). V6 and the whitelist `v0.8.19+commit.7dd6d404`, 200 runs |
-| **Bug class** | `onlyVerified` still accepts the published Hardhat account, and V9's share-earnings formula applies the full stored `profitPerShare` to a prior-hub balance whose `entryProfitPerShare` is still zero |
+| **Bug class** | V9 pays profits on credits in the older hubs that it has never seen before, and calculates them from the very beginning. A public Hardhat account on the whitelist opened the door for the attacker |
 
 ## TL;DR
-AlpsCon's AI Trade Hub sells ALPS "service credits" and later pays USDC "service results" from a per-share index. Reward entrypoints are gated by `onlyVerified`, which is `SwapContract.isInWhiteList`. At the fork block that list still contains `0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`, Hardhat's default account #0. Its private key is the one Hardhat publishes. The attacker does not steal a user key. They sign an EIP-7702 authorization for that address, point it at their own code, and every hub call from it passes the whitelist.
 
-The second bug is the index. V9 `_getUserLockedAmount` adds the previous hub's locked balance while `contributors[user].migrated` is false, and `_calculateUserEarningByShares` multiplies that balance by `stats.profitPerShare` and subtracts `entryProfitPerShare`. A brand-new record has `entryProfitPerShare == 0`, so the account is paid the whole accumulated index, not the index growth since its own deposit.
+In AlpsCon's AI Trade Hub, users deposit ALPS tokens as "credits". For these, they get a part of the profits in USDC. The project has published several versions of the contract.
+The newest one, **V9**, also counts credits that are still in the older versions V8, V7 and V6.
 
-The PoC flash-borrows **1,027,990 USDC** (18-decimal BSC USDC) from Aave V3, buys ALPS, deposits on the still-open V6 hub, calls `V6.migrate()` so the new credits become locked, then `V9.claimServiceResults()`. It withdraws the stake, sells the ALPS, and repays the loan. The test asserts a reconstructed net of **129,775.607409916739393535 USDC**, logged at [output.txt:360](output.txt). The header's on-chain net is **152,295.3625 USDC**. The committed [output.txt](output.txt) is the full offline run: `testExploit()` passes with the profit above, and `testWhitelistStillTrustsHardhatAccount()` proves the whitelist — `isInWhiteList` returns true for the Hardhat account [output.txt:1361](output.txt)–[output.txt:1362](output.txt) and false for `0x…dEaD` [output.txt:1365](output.txt)–[output.txt:1366](output.txt).
+V9 remembers for each user up to which point they have been paid. But if a **new** deposit appears in V6, V9 doesn't notice. At the next claim it sees the credits, finds no
+stored starting point, and pays all profits **since the start of V9**.
+
+1. The attacker borrows 1,027,990 USDC and buys 9.97 million ALPS.
+2. They deposit them in V6. After the fee, 9,172,422 credits are there ([output.txt:505](output.txt)).
+3. A few calls later, they claim in V9. The credits are only a moment old. V9 calculates 0.0361 USDC for each one, **331,311 USDC** in total. After fees, the attacker gets
+   312,916 USDC ([output.txt:1095](output.txt)).
+4. They withdraw the ALPS, sell them and repay the loan. **129,775.61 USDC** are left ([output.txt:360](output.txt)).
+
+**How did they get in?** The hub is only for accounts on a whitelist. On this list was the first test account of Hardhat (`0xf39F…2266`). Its private key is
+printed in the documentation of Hardhat, so anyone can use it.
+
+In the real transaction, the attacker got 152,295.36 USDC. The difference of 22,519.75 USDC came from V7 and V8, and the PoC doesn't repeat this part.
+
+---
 
 ## Background — what the hubs do
-Each hub version holds ALPS as service credits (`payableERC20`) and pays USDC (`paymentERC20`). `purchaseServiceCredits` pulls ALPS, takes `contributionFee / 1000`, and credits the rest as `pendingAmount`. A later conversion moves pending into `lockedAmount`. Distributions do not pay users directly. `_distributeServiceResults` adds `amount * 1e10 / totalLocked` to `stats.profitPerShare`. A user's unpaid result is locked credits times the index gap since `entryProfitPerShare`.
 
-The versions are chained. V6 `migrate()` pulls V4/V5 credit and USDC balances into V6 and then converts pending credits to locked. V9 `migrate()` pulls the V8 record across. Until that flag is set, V9's views still read V8 via `getV8Stats`, and V8's own `getStats` is what surfaces the stake sitting on the earlier hub. `claimServiceResults` is the cash-out: it checkpoints the index, then transfers USDC minus `withdrawalFee`.
+**Profit per share.** Paying thousands of users one by one would be too expensive. So the contract keeps one number, `profitPerShare`: the total profit of one credit since the start.
+Each user has a starting point, `entryProfitPerShare`. The user gets:
 
-ALPS and USDC on this deployment are both 18-decimal BEP-20s. USDC is `0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d`. ALPS is `0x5870357Dfa6A11d3Fe45D775C21eD9ae60Ac4BeF`. The project router is `0x7227D229BE754fA49F416d48e8EAa121184b1721`. Aave V3 pool is `0x6807dc923806fE8Fd134338EABCA509979a7e0cB`.
+> credits × (`profitPerShare` − `entryProfitPerShare`)
+
+This only works if the starting point is set **at the moment when the credits come in**.
+
+**The chain of versions.** Until a user has moved to V9 (`migrated`), V9 asks V8 for the user's credits. V8 asks V7, and V7 asks V6. The oldest one, V6, still accepted new deposits.
+
+| | V6 | V9 |
+|---|---|---|
+| Address | `0x74F0…2405` | `0x9B21…0124` |
+| New credits of the attacker | **9,172,422** | 0 |
+| Profit per credit since the start | | **0.0361 USDC** |
+| USDC in the contract | | 357,244 |
+
+---
 
 ## The vulnerable code
-Verified V9 source, not a reconstruction. `onlyVerified` is the only gate on deposit, migrate, and claim.
+
+### 1. V9 adds credits from the older versions
 
 ```solidity
-modifier onlyVerified() {
-    if (!_isVerified(msg.sender)) revert AITradeHubNotVerifyError();
-    _;
+function _getUserLockedAmount(address user) internal view returns (uint256) {
+    Contributor memory contributor = contributors[user];
+    uint256 user_locked_amount;
+    if (!contributor.migrated)
+        (,,,, user_locked_amount,,,,,) = getV8Stats(user);          // V8 → V7 → V6, value of this moment
+    return contributor.lockedAmount + user_locked_amount;
 }
+```
+([AITradeHubContract.sol:774-790](sources/AiTradeHubContract_9B210D/contracts_AITradeHub_AITradeHubContract.sol#L774-L790), shortened)
 
+### 2. The starting point doesn't fit these credits
+
+```solidity
+function _calculateUserEarningByShares(address wallet) internal view returns (int256) {
+    Contributor storage user = contributors[wallet];
+    uint256 userLockedAmount = _getUserLockedAmount(wallet);        // ⚠️ includes credits that V9 has never seen
+    int256 gross = (int256(userLockedAmount) * stats.profitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
+    int256 claimed = (int256(userLockedAmount) * user.entryProfitPerShare) / int256(INTEREST_DECIMAL_PRECISION);   // ⚠️ 0
+    return gross - claimed;
+}
+```
+([AITradeHubContract.sol:605-611](sources/AiTradeHubContract_9B210D/contracts_AITradeHub_AITradeHubContract.sol#L605-L611))
+
+For credits in V9 itself, the contract is careful: before it adds credits, it calls `_updateUserProfitCheckpoint` and moves the starting point. A deposit in V6 can't do this, because V6 doesn't know V9.
+
+### 3. The whitelist
+
+```solidity
 function _isVerified(address wallet) internal view override returns (bool) {
     return config.swapContract.isInWhiteList(wallet);
 }
 ```
 
-`SwapContract.isInWhiteList` is a plain mapping read ([contracts_SwapContract.sol](sources/SwapContract_9be357/contracts_SwapContract.sol)). Nothing binds the entry to a signature, a deposit age, or "not a publicly known key". At block 128,315,187 the Hardhat account is in the mapping and a fresh address is not [output.txt:1361](output.txt)–[output.txt:1366](output.txt).
+For the Hardhat account, the answer is `true` ([output.txt:1361-1362](output.txt)). For any other new address, it is `false` ([output.txt:1365-1366](output.txt)).
 
-### The index pays a balance that never earned it
-`_getUserLockedAmount` adds the previous hub's locked credits whenever this hub's own `migrated` flag is still false. `_calculateUserEarningByShares` then treats `entryProfitPerShare == 0` as "never paid":
-
-```solidity
-function _calculateUserEarningByShares(address wallet) internal view returns (int256) {
-    Contributor storage user = contributors[wallet];
-    uint256 userLockedAmount = _getUserLockedAmount(wallet);
-    int256 gross = (int256(userLockedAmount) * stats.profitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
-    int256 claimed = (int256(userLockedAmount) * user.entryProfitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
-    return gross - claimed;
-}
-
-function _getUserLockedAmount(address user) internal view returns (uint256) {
-    Contributor memory contributor = contributors[user];
-    uint256 user_locked_amount;
-    if (!contributor.migrated)
-        (,,,, user_locked_amount,,,,,) = getV8Stats(user);
-    return contributor.lockedAmount + user_locked_amount;
-}
-```
-
-`INTEREST_DECIMAL_PRECISION` is `1e10`. `getV8Stats` is `config.aiTradeHubContractV8.getStats(wallet)`. `_claimServiceResults` checkpoints that product into `earningAmount` and sends `claimAmount` minus the withdrawal fee in `paymentERC20`. It never checks that `entryProfitPerShare` was stored at the moment the included balance was created.
-
-V6 `purchaseServiceCredits` only requires `onlyVerified`. Its `migrate()` ends in `_convertPendingToLocked`, so a deposit made in the same call sequence becomes `lockedAmount` on V6 before V9's claim reads back through the version chain. V6 `migrate()` is also `onlyVerified` and otherwise unrestricted ([contracts_AITradeHubContract.sol](sources/AiTradeHubContract_74F091/contracts_AITradeHubContract.sol) `_migrate`).
+---
 
 ## Root cause — why it was possible
-1. **The whitelist credential is public.** `0xf39F…2266` is Hardhat account #0. Anyone can sign for it. EIP-7702 lets the attacker install their contract as that account's code and then call the hubs as the whitelisted address. A fresh address fails the same check [output.txt:1365](output.txt)–[output.txt:1366](output.txt).
-2. **Unmigrated prior-hub balances are added to the earnings base.** V9 counts `getV8Stats(user).user_locked_amount` until `contributor.migrated` is set. A same-transaction deposit that lands in that view is indistinguishable from a balance that was locked when `profitPerShare` was accrued.
-3. **`entryProfitPerShare` defaults to zero and is not set when the foreign balance is first observed.** Gross earnings are `locked * profitPerShare / 1e10`. The subtraction term is zero, so the claim is the full historical index, not the delta since deposit.
-4. **Claim, deposit, and migrate are the same privilege.** Passing `onlyVerified` once is enough to buy credits, lock them, and cash the index. No keeper, age, or manager step sits between them.
+
+**V9 pays for time in which the credits didn't exist.** It takes the number of credits from now, but the starting point from the past.
+
+| | Correct | What V9 did |
+|---|---:|---:|
+| Credits | 9,172,422 | 9,172,422 |
+| Profit per credit now | 0.0361 USDC | 0.0361 USDC |
+| Starting point | 0.0361 (now) | **0** (never set) |
+| Payment | **0 USDC** | **331,311 USDC** |
+
+This is 93% of all the USDC in V9.
+
+**And the whitelist?** The public key is a serious mistake, and without it this attacker couldn't have called the hub. But it isn't the reason for the wrong payment. *Each* account on the
+whitelist could do the same: deposit in V6 and claim in V9. If you only remove the Hardhat account, the other users can still take the money. If you correct the calculation,
+the Hardhat account gets nothing, although it is still on the list. The test of the patch shows exactly this.
+
+---
 
 ## Preconditions
-- The Hardhat account is still in `SwapContract`'s whitelist. True at block 128,315,187 [output.txt:1362](output.txt). False for an arbitrary address [output.txt:1366](output.txt).
-- V6 still accepts `purchaseServiceCredits`. Later hubs are the ones that hold the accumulated `profitPerShare`.
-- The caller can sign an EIP-7702 authorization for the Hardhat account. That key is the published Hardhat default, not a user secret. The raw key is in [test/AlpsCon_exp.sol](test/AlpsCon_exp.sol); it is not repeated here.
-- Working capital is a flash loan. Aave V3 `flashLoanSimple` of **1,027,990 USDC**, repaid with premium inside the callback. No privilege on Aave, the router, or the hubs beyond the whitelist.
-- The V7/V8 USDC that the real transaction also sent to the EOA is extra. The reconstruction does not depend on it.
+
+- An account on the whitelist. Here: the public Hardhat account. With EIP-7702, the attacker gave it the code of their exploit contract.
+- V6 still accepts deposits.
+- The account has not moved to V9, and V9 has no starting point for it.
+- V9 has distributed profits before and still has USDC.
+- Money for a large deposit. Aave lent 1,027,990 USDC for a fee of 514 USDC.
+
+---
 
 ## Attack walkthrough (with numbers from the trace)
-The committed [output.txt](output.txt) is the full offline run. `forge` reports `Ran 2 tests` [output.txt:354](output.txt), `[PASS] testExploit()` at gas 3,089,563 [output.txt:355](output.txt) and `[PASS] testWhitelistStillTrustsHardhatAccount()` at gas 14,684 [output.txt:1347](output.txt). `setUp` forks the replayed state at block **128,315,187** [output.txt:364](output.txt), and `testExploit()` logs `Attacker USDC gain: 129775607409916739393535` [output.txt:360](output.txt). The steps below are the body of `testExploit()` in [test/AlpsCon_exp.sol](test/AlpsCon_exp.sol); amounts are that file's constants and header unless a trace line is cited.
 
-| Step | What happens | Figure |
-|---|---|---|
-| 1 | Fork one block before the attack tx | block 128,315,187 [output.txt:364](output.txt) |
-| 2 | `isInWhiteList(0xf39F…2266)` | `true` [output.txt:1361](output.txt)–[output.txt:1362](output.txt) |
-| 3 | `isInWhiteList(0x…dEaD)` | `false` [output.txt:1365](output.txt)–[output.txt:1366](output.txt) |
-| 4 | Sign EIP-7702 delegation of the Hardhat account to `AlpsConExploit`, `prank` the attacker EOA, call `run` | traced in `testExploit()` [output.txt:355](output.txt) |
-| 5 | Aave V3 `flashLoanSimple` of USDC | **1,027,990 USDC**. Header repayment **1,028,503.995 USDC** (principal plus **513.995** premium) |
-| 6 | Router `swap` USDC to ALPS, `V6.purchaseServiceCredits` | Header: about **9,970,024 ALPS** bought, **8%** fee, **9,172,422.1045410368 ALPS** left staked (`STAKED_ALPS`) |
-| 7 | `V6.migrate()` then `V9.claimServiceResults()` | Header: about **312,915 USDC** paid to the delegated account on the reconstructed leg |
-| 8 | `V6.withdrawFunds(STAKED_ALPS)`, sell ALPS back | Header: about **845,364 USDC** |
-| 9 | Repay Aave, sweep surplus to the attacker EOA | Asserted net **129,775.607409916739393535 USDC**, logged [output.txt:360](output.txt) |
+| # | Step | Trace | Amount |
+|---|---|---|---:|
+| 1 | Loan from Aave | [:399](output.txt) | 1,027,990 USDC |
+| 2 | Buy ALPS | [:467](output.txt) | 9,970,024 ALPS |
+| 3 | Deposit in V6, fee 8% | [:494-505](output.txt) | 9,172,422 credits |
+| 4 | `V6.migrate()`: the credits become active | [:519-526](output.txt) | |
+| 5 | `V9.claimServiceResults()` | [:534](output.txt) | |
+| | V9 asks V8, V7 and V6 for the credits | [:539-543](output.txt) | 9,172,422 credits |
+| | V9 pays the user | [:1095](output.txt) | **312,915.56 USDC** |
+| | Fees that also leave V9 | [:905](output.txt), [:1103](output.txt) | 1,926.21 + 16,469.24 USDC |
+| 6 | Withdraw from V6, fee 5% | [:1192-1206](output.txt) | 8,713,801 ALPS |
+| 7 | Sell ALPS | [:1268](output.txt) | 845,364.05 USDC |
+| 8 | Repay the loan | [:1305](output.txt) | 1,028,504.00 USDC |
+| 9 | Profit | [:1328](output.txt) | **129,775.61 USDC** |
 
-Header arithmetic for the reconstructed leg, rounded to the figures the test itself uses: claim plus ALPS sale, minus the **1,028,503.995 USDC** repayment, is the asserted net. The same header says the real transaction netted **152,295.3625 USDC**, of which **1,966.07 + 20,553.69 = 22,519.75 USDC** left the V7 and V8 hubs directly to the EOA inside the real `claimServiceResults`. Subtracting the asserted reconstruction from the on-chain net leaves **22,519.755090083260606465 USDC**, the same cascade. The test's `assertApproxEqAbs` tolerance is **1 USDC**. Steps 4–9 all run inside `testExploit()` and are traced in [output.txt](output.txt), ending in the gain log [output.txt:360](output.txt).
+The way through the hub was expensive: purchase, two fees and sale cost 182,626 USDC. The wrong payment was much larger.
 
-Suite tail of the saved file [output.txt:1371](output.txt): `ok. 2 passed; 0 failed; 0 skipped`, confirmed by [output.txt:1373](output.txt): `2 tests passed, 0 failed, 0 skipped`.
+---
 
 ## Diagrams
+
 ```mermaid
 sequenceDiagram
-    participant A as Attacker EOA
-    participant H as Hardhat account 0xf39F
+    autonumber
+    actor A as Attacker<br/>(as the Hardhat account)
     participant V6 as Hub V6
     participant V9 as Hub V9
-    participant W as SwapContract whitelist
-    A->>H: EIP-7702 delegation plus run
-    H->>W: onlyVerified reads isInWhiteList
-    W-->>H: true at block 128315187
-    H->>V6: purchaseServiceCredits then migrate
-    V6-->>V6: new ALPS becomes lockedAmount
-    H->>V9: claimServiceResults
-    V9-->>V9: locked times profitPerShare, entry index 0
-    V9-->>H: historical USDC service results
+
+    A->>V6: deposit ALPS
+    A->>V6: migrate()
+    Note over V6: 9,172,422 credits,<br/>a moment old
+    A->>V9: claimServiceResults()
+    V9->>V6: how many credits? (over V8 and V7)
+    V6-->>V9: 9,172,422
+    Note over V9: Starting point = 0<br/>→ all profits since the start
+    V9-->>A: 312,916 USDC
+    A->>V6: withdraw
 ```
 
+```mermaid
+flowchart TD
+    N["V9 sees credits in an older hub"] --> Q{"Were they there at the<br/>last checkpoint?"}
+    Q -- "original code: not checked" --> F["Pay from the very beginning"]
+    F --> X(["331,311 USDC for new credits"])
+    Q -- "patched code: no" --> Z["Pay nothing for the past,<br/>remember them from now on"]
+    Z --> Y(["0 USDC. They earn from the<br/>next distribution on"])
+    style F fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style X fill:#ffcdd2,stroke:#c62828
+    style Z fill:#c8e6c9,stroke:#2e7d32
+    style Y fill:#c8e6c9,stroke:#2e7d32
+```
+
+---
+
 ## Remediation
-1. **Delete the Hardhat address from the whitelist and stop treating that mapping as an allowlist of EOAs that can be delegated.** `isInWhiteList(0xf39F…2266)` must be false. Any other address whose key is published (default Anvil accounts, documentation keys) has the same hole. EIP-7702 means possession of the key is possession of the code that runs as that account.
-2. **Do not include another hub's balance in `_getUserLockedAmount` until `entryProfitPerShare` is set to the current `profitPerShare`.** The checkpoint in `_addLockedAmount` already does this for locally added credits. The `getV8Stats` addend skips it. On first observation of a foreign balance, set the entry index, or ignore that balance in `_calculateUserEarningByShares` until `migrate()` copies it and checkpoints.
-3. **`migrate()` should checkpoint before it adds locked credits, and it should not leave `migrated == false` on a later hub that is already reading this balance.** V9 pays while its own `migrated` flag is still false. Either claim must require a migrate that sets the entry index first, or the view must not sum unmigrated foreign credits into gross earnings.
-4. **Pay only index growth accrued while the credits were locked on this contract.** Store `(amount, profitPerShare)` at credit creation. `gross - claimed` against a zero entry index is a full-history payout.
-5. **Separate the USDC custody from the claim math.** The real transaction also moved V7 and V8 USDC to the EOA from inside the V9 claim. A claim should transfer only this contract's computed net, from this contract's balance, and never pull sibling-hub balances to `msg.sender`.
+
+1. **Pay for older credits only from the moment when V9 has seen them.** This is the fix below. V7 and V8 have the same formula and need the same change.
+2. **Take public test accounts off the whitelist.** `isInWhiteList(0xf39F…2266)` must be `false`. The owner can do this with
+   [`removeAddressInWhiteList`](sources/SwapContract_9be357/contracts_SwapContract.sol#L148). The same is true for all other addresses with a known key.
+3. **Close old versions for deposits** when a new version is active. Then no new credits can appear behind its back.
+4. **Move users once, completely.** If credits are only counted after `migrate()` and get their starting point there, V9 doesn't need to ask older contracts.
+5. **Test the connection between the versions:** deposit in the oldest one, claim in the newest one. The result must be 0.
+
+---
 
 ## Fix
 
@@ -193,9 +260,9 @@ and the revert unwinds the V6 deposit and the flash loan: the attacker gains 0 U
 before.
 
 **Provenance.** Derived. No post-mortem, fix commit or patched redeploy was found; the only public
-analyses are the two X posts listed under References. The patch implements remediation items 2 and
-4 above in V9. It deliberately leaves out two things: the whitelist entry for the public Hardhat
-account (item 1) is an owner call (`removeAddressInWhiteList`), not a code change, and the V7 and
+analyses are the two X posts listed under References. The patch implements remediation item 1
+above in V9. It deliberately leaves out two things: the whitelist entry for the public Hardhat
+account (item 2) is an owner call (`removeAddressInWhiteList`), not a code change, and the V7 and
 V8 hubs carry the same `_calculateUserEarningByShares` formula. Those two hubs are where the
 22,519.75 USDC cascade of the real transaction came from; the PoC does not exercise them, and the
 functionality test shows V9 still reporting their inflated earnings view (2,315.95 USDC for a fresh

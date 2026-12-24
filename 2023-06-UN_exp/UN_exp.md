@@ -1,6 +1,6 @@
-# UN Token Exploit — Fee-on-`swap`-out + `skim()` Reserve Drain
+# UN Token Exploit — Every Sell Burns the Pool's Own Tokens → `skim()` Loop Drains the Pair
 
-> **Vulnerability classes:** vuln/oracle/price-manipulation · vuln/logic/incorrect-order-of-operations · vuln/logic/fee-calculation
+> **Vulnerability classes:** vuln/defi/pair-reserve-desync · vuln/logic/incorrect-order-of-operations
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo
@@ -23,7 +23,7 @@
 | **Attack tx** | [`0xff5515268d53df41d407036f547b206e288b226989da496fda367bfeb31c5b8b`](https://bscscan.com/tx/0xff5515268d53df41d407036f547b206e288b226989da496fda367bfeb31c5b8b) |
 | **Chain / block / date** | BSC / 28,864,173 / June 8, 2023 (`blockTimestampLast = 1686054150`) |
 | **Compiler** | Solidity v0.8.17, optimizer 200 runs |
-| **Bug class** | Fee-on-transfer charged against the AMM pair's *own* balance + `skim()`-extractable excess (broken AMM reserve accounting) |
+| **Bug class** | The token burns UN out of the pair and calls `sync()` each time someone sends UN to the pair |
 
 > SlowMist / MetaTrust pegged the headline loss higher (~$26K) because they counted the gross UN siphoned; the *net realized* profit reproduced here is **13,412.36 BUSD**.
 
@@ -31,21 +31,17 @@
 
 ## TL;DR
 
-`UN` is a fee-on-transfer token whose `_transfer` override applies its tax **to the wrong account on the
-buy side**. When someone buys UN out of the registered `swapPair`, the `from == swapPair` branch
-([UN.sol:810-816](sources/UN_1aFA48/UN.sol#L810-L816)) routes 7% of the bought amount to fee wallets
-**by debiting the pair's balance** rather than the buyer's. The pair has already done its constant-product
-math and `_update()`d its reserves *before* this extra 7% is moved, so after the swap the pair's *recorded*
-`reserve0` (UN) no longer matches its *actual* UN token balance.
+Each time someone sent UN to its trading pool, the token destroyed some of the pool's own UN: 40% of the amount sent. The sender could then take most of their tokens back with `skim()`. By repeating this, the attacker removed most of the UN from the pool, which made UN look scarce and expensive, and then sold UN for 13,412 BUSD more than they had paid.
 
-That mismatch is freely harvestable: PancakeSwap's `skim(to)` pays out `balanceOf(pair) - reserve` to anyone.
-The attacker repeatedly **transfers UN back into the pair and immediately `skim()`s**, and because every
-hop's fee math keeps the pair's balance above its synced reserve, each round returns *more* UN than was
-needed to trigger it. The loop bleeds the pool's UN reserve down from ~95K to ~21K UN while the BUSD reserve
-stays pinned at 59,365 BUSD, after which one ordinary UN→BUSD swap lifts 42,512 BUSD out of the pool.
-
-The whole thing is funded by a **0-cost DODO flash loan** of 29,100 BUSD, repaid in the same transaction.
-Net theft = **13,412.36 BUSD**.
+1. The attacker borrows 29,100 BUSD in a free flash loan and buys 85,077 UN from the UN/BUSD pair.
+2. They send 79,122 UN to the pair with a plain `transfer`. Before the tokens move, UN's
+   [`_swapBurn`](sources/UN_1aFA48/UN.sol#L887-L894) burns **31,649 UN from the pair** and calls `sync()`, so the pair records
+   the lower balance ([output.txt:82-90](output.txt)).
+3. The attacker's UN arrives after that `sync()`, so the pair sees it as extra. `skim()` gives extra tokens to
+   anyone who asks. The attacker gets back 66,593 UN; the rest went to transfer fees.
+4. They do this three times. The attacker's UN falls from 85,077 to 54,328, but the pair's recorded UN falls much
+   faster, from 95,432 to 21,473. The pair's BUSD stays at 59,366.
+5. They sell the remaining UN for 42,512 BUSD and repay the loan. Profit: **13,412.36 BUSD**.
 
 ---
 
@@ -71,112 +67,97 @@ The on-chain state at the fork block (from the trace):
 | Pair `token0` / `reserve0` | **UN**, 186,912.58 UN ([output.txt:40](output.txt)) |
 | Pair `token1` / `reserve1` | **BUSD**, 30,265.80 BUSD ([output.txt:40](output.txt)) |
 | `minTotalSupply` | 100,000 UN (`setMinTotalSupply(10_0000 * 1e18)`) |
-| Buy-side fee (`from == swapPair`) | **7%** (3% stake + 1% contract + 3% market) |
-| Sell-side fee (`to == swapPair`) | **9.5%** (3.3% stake + 1% contract + 3.2% market + 2% burn/refer) |
+| Burned from the pair on each transfer to it | **40% of the amount sent** |
+| Buy-side fee (`from == swapPair`) | 7% (3% stake + 1% contract + 3% market) |
+| Sell-side fee (`to == swapPair`) | 9.5% (3.3% stake + 1% contract + 3.2% market + 2% burn/refer) |
 
 ---
 
 ## The vulnerable code
 
-### 1. Buy side: the 7% fee is debited from the **pair**, not the buyer
-
-When UN flows *out* of the pair (a buy), `from` is the pair:
+### 1. `_swapBurn` destroys the pool's UN (the bug)
 
 ```solidity
-} else if (from == swapPair) {
-    uint256 every = amount.div(100);
-    super._transfer(from, address(stake), every * 3);   // pair → stake  (3%)
-    stake.sendReward(every * 3);                          // external callback
-    super._transfer(from, address(this), every);          // pair → token   (1%)
-    super._transfer(from, market, every * 3);             // pair → market  (3%)
-    super._transfer(from, to, amount - every * 7);        // pair → buyer   (93%)
+function _swapBurn(uint amount) private lockTheSwap {
+    if (balanceOf(address(this)) > 0)
+        super._transfer(address(this), swapPair, balanceOf(address(this)));
+    if (totalCirculation() > minTotalSupply() + (amount * 40) / 100) {
+        super._burn(swapPair, (amount * 40) / 100);   // ⚠️ burns the pair's tokens, not the sender's
+    }
+    ISwapPair(swapPair).sync();                       // the pair accepts the lower balance
 }
 ```
-[UN.sol:810-816](sources/UN_1aFA48/UN.sol#L810-L816)
+[UN.sol:887-894](sources/UN_1aFA48/UN.sol#L887-L894)
 
-`amount` here is the full `amount0Out` the pair decided to send during `swap()`. The pair has *already*
-computed its k-invariant on that full `amount` and called its internal `_update()` to set
-`reserve0 = balance0`. But this branch then moves an **extra 7%** of UN *out of the pair* to the fee
-wallets. The result: the pair's `reserve0` is recorded as if the buyer received the full `amount`, while
-the pair's *actual* UN balance is `amount` lower than the swap math assumed — the fee wallets siphoned
-pair-owned tokens after the reserve snapshot.
+A Uniswap V2 pair sets its price from the two balances it has recorded. Burning UN from the pair and calling
+`sync()` lowers the UN side without touching the BUSD side. UN becomes more expensive, although nobody bought any.
 
-### 2. Sell side: a `skim()`-friendly residue is left in the pair
-
-When UN flows *into* the pair (a sell / a plain transfer to the pair):
+### 2. It runs before the sender's tokens arrive
 
 ```solidity
-} else if (to == swapPair) {
-    uint256 every = amount.div(1000);
-    super._transfer(from, address(stake), every * 33);
-    stake.sendReward(every * 33);
-    super._transfer(from, address(this), every * 10);
-    super._transfer(from, market, every * 32);
-    // ... referral burn/forwarding ...
-    super._transfer(from, to, amount - every * 95);       // only ~90.5% reaches the pair
-}
+function _transfer(address from, address to, uint256 amount) internal override {
+    // ...
+    if (swapPair != address(0) && to == swapPair && !_inSwapAndLiquify) {
+        _swapBurn(amount);                            // ⚠️ first: burn and sync
+    }
+    // ...
+    } else if (to == swapPair) {
+        uint256 every = amount.div(1000);
+        // ... 9.5% in fees, paid by the sender ...
+        super._transfer(from, to, amount - every * 95);   // then: 90.5% reaches the pair
+    }
 ```
-[UN.sol:817-842](sources/UN_1aFA48/UN.sol#L817-L842)
+[UN.sol:797-799](sources/UN_1aFA48/UN.sol#L797-L799), [UN.sol:817-842](sources/UN_1aFA48/UN.sol#L817-L842)
 
-A plain `UN.transfer(pair, x)` (which is exactly what the PoC does) takes this branch and credits the
-pair only `~90.5% * x`. Combined with the buy-side leak above, after each round the pair's **token
-balance sits above its synced `reserve0`** — and that gap is exactly what `skim()` exists to give away.
+`_transfer` assumes that a transfer to the pair is a sale. It doesn't have to be. The sender may take the tokens
+back.
 
-### 3. The free-money primitive: `skim()`
-
-PancakeSwap's pair exposes:
+### 3. `skim()` returns the tokens
 
 ```solidity
-function skim(address to) external {  // forces balances to match reserves
+function skim(address to) external {   // sends out whatever is above the recorded reserves
     _safeTransfer(token0, to, balanceOf(pair, token0) - reserve0);
     _safeTransfer(token1, to, balanceOf(pair, token1) - reserve1);
 }
 ```
-[interface.sol:512](interface.sol#L512)
+(simplified from the PancakeSwap pair)
 
-Anyone can call `skim` to pocket `balance − reserve`. UN's fee accounting *guarantees* a positive UN gap
-after a buy, so `skim` becomes a withdrawal faucet for pool-owned UN.
+The `sync()` ran before the transfer, so all the UN that arrived is above the recorded reserve. `skim()` is a
+standard function and works as designed. It lets the attacker trigger the burn without giving up their tokens.
 
 ---
 
 ## Root cause — why it was possible
 
-The protocol-level invariant a Uniswap-V2/PancakeSwap pair relies on is:
+**Anyone could make UN burn the pool's tokens, at a price far below the damage.** `_swapBurn` burns 40% of the
+amount sent from the *pair's* balance, for any transfer to the pair.
 
-> Between `_update()` calls, the pair's *token balance* changes only by amounts the pair itself reasons
-> about (mint / burn / swap / direct deposits it later `sync`s in). `reserve == balance` is restored on
-> every interaction.
+Compare what one round costs each side, using round 1:
 
-UN's `_transfer` violates this in two compounding ways:
+| | UN |
+|---|---:|
+| Attacker sends to the pair | 79,121.67 |
+| Attacker gets back with `skim()` | 66,592.75 |
+| **Attacker's cost** (transfer fees) | **12,528.92** |
+| **Burned from the pair** | **31,648.67** |
 
-1. **Fee charged to the wrong side on a buy.** `from == swapPair` moves 7% of the *bought* amount out of
-   the **pair's** balance to fee wallets, *after* the pair already set `reserve0 = balance0` for the full
-   bought amount. The pair's recorded reserve is now larger than the math intended relative to its real
-   role, and — because the buyer receives 93% while the reserve was snapped on 100% — the relationship
-   between `reserve0`, `balance0`, and what was actually paid is corrupted. This is the classic
-   "deflationary token in a vanilla V2 pool" footgun, made worse by debiting the *pair* rather than the
-   *recipient*.
+The attacker loses about 16% of what they send, and the pool loses 40% of it. After three rounds the attacker still
+has 64% of their UN, while the pair has less than a quarter of its own.
 
-2. **`skim()` monetizes the corruption permissionlessly.** Every fee hop above leaves the pair's UN
-   *balance* and `reserve0` out of sync in the attacker's favour, and `skim()` lets anyone withdraw the
-   difference. There is no access control, no per-block guard, and the fee branches re-create harvestable
-   excess on every transfer.
+The fees on their own are not the problem. On a buy, the fee parts and the buyer's 93% add up to exactly the amount
+the pair pays out, and the pair reads its balance afterwards. Its records match its balance: 95,431.87 UN in both
+([output.txt:69-73](output.txt)).
 
-3. **Asymmetric, balance-relative fees enable a profitable cycle.** Because the buy leak (7% of the pair's
-   balance) and the sell residue (~9.5% withheld from what reaches the pair) both operate on
-   *balances the attacker can recycle*, transferring UN into the pair and `skim()`-ing it out returns more
-   UN than was committed — a strict-gain loop until the UN reserve is nearly exhausted.
-
-The intended deflation hooks (`burnSwapPool` / `_swapBurn`, [UN.sol:875-894](sources/UN_1aFA48/UN.sol#L875-L894))
-also call `_burn(swapPair, …)` + `sync()`, i.e. the token already *expects* to mutate the pair's balance —
-but the per-transfer fee math layered on top is what turns a buy into a `skim`-able surplus.
+UN also has a timed burn, `burnSwapPool` ([UN.sol:875-886](sources/UN_1aFA48/UN.sol#L875-L886)), which burns 1% of the pair at
+most once every 43,000 seconds. The attack does not use it.
 
 ---
 
 ## Preconditions
 
 - UN's `swapPair` is a live PancakeSwap-V2 pair with non-trivial reserves (186,912 UN / 30,265 BUSD here).
-- The pair is **not** fee-exempt for UN's `_transfer` (it is the `swapPair`, so every interaction is taxed).
+- UN's circulating supply is above its 100,000 UN minimum, so `_swapBurn` is active.
+- The attacker is a normal address. `_swapBurn` runs for any sender.
 - The pair exposes the standard permissionless `skim()` / `swap()` / `sync()`.
 - Working BUSD capital to open the cycle — obtained for **zero cost** via the DODO `DPPOracle.flashLoan`
   ([UN_exp.sol:38](test/UN_exp.sol#L38), [interface.sol:1849](interface.sol#L1849)) and repaid in the same tx.
@@ -194,24 +175,20 @@ runs inside `DPPFlashLoanCall` ([UN_exp.sol:45-66](test/UN_exp.sol#L45-L66)).
 | # | Step | Pair UN reserve | Pair BUSD reserve | Attacker UN | Source |
 |---|------|----------------:|------------------:|------------:|--------|
 | 0 | **Flash loan** 29,100 BUSD from `DPPOracle` | 186,912.58 | 30,265.80 | 0 | [output.txt:31-40](output.txt) |
-| 1 | **Buy** — transfer 29,100.01 BUSD to pair, `swap(91,480.71 UN, 0)`. Buy-fee branch sends only 93% to attacker; pair charged extra 7% | 95,431.87 | 59,365.81 | **85,077.06** | [output.txt:49-81](output.txt) |
-| 2a | **Sell-in #1** — `UN.transfer(pair, 79,121.67)` (93% of holdings). ~90.5% lands; `sync()` | 64,746.20 | 59,365.81 | 5,955.39 | [output.txt:82-93](output.txt) |
+| 1 | **Buy** — transfer 29,100.01 BUSD to pair, `swap(91,480.71 UN, 0)`. The attacker receives 93%, after a 7% fee | 95,431.87 | 59,365.81 | **85,077.06** | [output.txt:49-81](output.txt) |
+| 2a | **Sell-in #1** — `UN.transfer(pair, 79,121.67)` (93% of holdings). **31,648.67 UN burned from the pair**, `sync()`, then 71,605.11 UN arrives | 64,746.20 | 59,365.81 | 5,955.39 | [output.txt:82-93](output.txt) |
 | 2b | **`skim(self)` #1** — pair UN balance 136,351.31 vs reserve → returns **66,592.75 UN** | 64,746.20 | 59,365.81 | **72,548.15** | [output.txt:115-144](output.txt) |
-| 3a | **Sell-in #2** — `UN.transfer(pair, 65,293.33)` (90% of holdings); `sync()` | 40,136.13 | 59,365.81 | 7,254.81 | [output.txt:145-156](output.txt) |
+| 3a | **Sell-in #2** — `UN.transfer(pair, 65,293.33)` (90% of holdings). 26,117.33 UN burned from the pair, `sync()` | 40,136.13 | 59,365.81 | 7,254.81 | [output.txt:145-156](output.txt) |
 | 3b | **`skim(self)` #2** — pair UN balance 99,226.60 → returns **59,090.47 UN** | 40,136.13 | 59,365.81 | **62,208.95** | [output.txt:178-207](output.txt) |
-| 4a | **Sell-in #3** — `UN.transfer(pair, 49,767.16)` (80% of holdings); `sync()` | 21,473.11 | 59,365.81 | 12,441.79 | [output.txt:208-219](output.txt) |
+| 4a | **Sell-in #3** — `UN.transfer(pair, 49,767.16)` (80% of holdings). 19,906.86 UN burned from the pair, `sync()` | 21,473.11 | 59,365.81 | 12,441.79 | [output.txt:208-219](output.txt) |
 | 4b | **`skim(self)` #3** — pair UN balance 66,512.39 → returns **45,039.28 UN** | 21,473.11 | 59,365.81 | **54,328.32** | [output.txt:241-272](output.txt) |
-| 5 | **Final sell** — `UN.transfer(pair, 54,328.32)` then `swap(0, 42,512.36 BUSD)` — UN reserve now tiny vs BUSD reserve | ~49,857 | 16,853.45 | 0 | [output.txt:273-321](output.txt) |
+| 5 | **Final sell** — `UN.transfer(pair, 54,328.32)` then `swap(0, 42,512.36 BUSD)`. This transfer burns another 21,731.33 UN, which leaves only 689.85 UN in the pair before the attacker's UN arrives | ~49,857 | 16,853.45 | 0 | [output.txt:273-321](output.txt) |
 | 6 | **Repay** flash loan 29,100 BUSD to `DPPOracle` | — | — | — | [output.txt:322-327](output.txt) |
 
-**Why each `skim` over-pays.** After step 1, the pair's `reserve0` (UN) was synced to 95,431.87 by the
-`swap`, but the buy-fee branch had quietly removed 7% of the swapped UN from the pair into fee wallets.
-When the attacker then *adds* UN back via `transfer` (only ~90.5% of which the pair "officially" counts,
-but the *full* amount physically arrives because `super._transfer` moves real tokens minus the fees that
-go to *other* addresses), the pair's actual UN balance (e.g. 136,351.31 at [output.txt:116](output.txt))
-exceeds its still-stale `reserve0`. `skim()` hands the surplus (66,592.75 UN) to the attacker. Each round
-shrinks `reserve0` after the in-transfer's `sync()` while the BUSD reserve never moves, so the attacker
-accumulates UN cheaply and the UN/BUSD price collapses in their favour.
+**What `skim()` returns.** In round 1 the pair's reserve is 64,746.20 UN after the burn and `sync()`. The
+attacker's 71,605.11 UN then arrives, so the pair holds 136,351.31 UN ([output.txt:116](output.txt)). `skim()` sends
+out the difference, 71,605.11 UN, and 7% of that goes to the buy-side fee. The attacker receives 66,592.75 UN. That
+is **less** than they sent. The gain comes from the pool's smaller UN reserve, not from extra tokens.
 
 ### Profit / loss accounting (BUSD)
 
@@ -223,9 +200,8 @@ accumulates UN cheaply and the UN/BUSD price collapses in their favour.
 | Repaid — flash loan to `DPPOracle` | 29,100.00 | [output.txt:322](output.txt) |
 | **Net profit** | **+13,412.36** | [output.txt:340-343](output.txt) |
 
-Attacker BUSD before: `0.01` → after: `13,412.36` ([output.txt:7-8](output.txt)). The profit is the BUSD
-side of the pool's liquidity, extracted by manufacturing `skim`-able UN faster than the pool's reserve
-accounting could keep up.
+Attacker BUSD before: `0.01` → after: `13,412.36` ([output.txt:7-8](output.txt)). The profit is BUSD that
+belonged to the pool's liquidity providers.
 
 ---
 
@@ -250,16 +226,18 @@ sequenceDiagram
     P->>U: transfer UN out (from == swapPair branch)
     U->>U: charge pair 7% (stake/market/contract)
     U-->>A: 85,077.06 UN (93%)
-    Note over P: reserve0 synced on 100%,<br/>but pair balance leaked 7%
+    Note over P: recorded reserve = real balance<br/>95,431.87 UN
     end
 
     rect rgb(255,243,224)
     Note over A,U: Steps 2-4 — transfer-in + skim loop (×3)
     loop 3 rounds
-        A->>P: UN.transfer(pair, holdings) ("to == swapPair", ~90.5% lands)
-        A->>P: sync()
+        A->>U: transfer(pair, most of my UN)
+        U->>U: burn 40% of that amount from the pair
+        U->>P: sync() records the lower balance
+        U->>P: 90.5% of the sent UN arrives, above the reserve
         A->>P: skim(self)
-        P-->>A: balance - reserve UN (more than sent)
+        P-->>A: the same UN back, less a 7% fee
         Note over P: UN reserve falls 95K→64K→40K→21K<br/>BUSD reserve stays 59,365
     end
     end
@@ -279,10 +257,10 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     S0["Stage 0 - Initial<br/>UN 186,912.58 | BUSD 30,265.80"]
-    S1["Stage 1 - After buy<br/>UN 95,431.87 | BUSD 59,365.81<br/>(+29,100 BUSD in, pair leaked 7% UN)"]
-    S2["Stage 2 - After transfer-in + skim #1<br/>UN reserve 64,746.20 | BUSD 59,365.81<br/>skim returned 66,592.75 UN"]
-    S3["Stage 3 - After transfer-in + skim #2<br/>UN reserve 40,136.13 | BUSD 59,365.81<br/>skim returned 59,090.47 UN"]
-    S4["Stage 4 - After transfer-in + skim #3<br/>UN reserve 21,473.11 | BUSD 59,365.81<br/>skim returned 45,039.28 UN"]
+    S1["Stage 1 - After buy<br/>UN 95,431.87 | BUSD 59,365.81<br/>(+29,100 BUSD in)"]
+    S2["Stage 2 - After round 1<br/>UN reserve 64,746.20 | BUSD 59,365.81<br/>31,648.67 UN burned from the pair"]
+    S3["Stage 3 - After round 2<br/>UN reserve 40,136.13 | BUSD 59,365.81<br/>26,117.33 UN burned from the pair"]
+    S4["Stage 4 - After round 3<br/>UN reserve 21,473.11 | BUSD 59,365.81<br/>19,906.86 UN burned from the pair"]
     S5["Stage 5 - After final sell<br/>UN reserve ~49,857 | BUSD 16,853.45<br/>(attacker pulled 42,512 BUSD)"]
 
     S0 -->|"buy 29,100 BUSD -> UN"| S1
@@ -297,23 +275,21 @@ flowchart TD
     style S5 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### The flaw inside `UN._transfer` / `skim`
+### The flaw inside `UN._transfer`
 
 ```mermaid
 flowchart TD
-    Start(["Pair.swap() sends UN out"]) --> Branch{"from == swapPair ?"}
-    Branch -- yes --> Fee["every = amount / 100<br/>move 7% of amount OUT of the pair<br/>to stake + market + contract"]
-    Fee --> Recv["buyer receives 93% only"]
-    Recv --> Mismatch(["Pair already set reserve0 = balance0<br/>for the FULL amount<br/>=> balance now differs from reserve"])
-    Mismatch --> Topup["Attacker: UN.transfer(pair, x)<br/>(to == swapPair: ~90.5% lands)"]
-    Topup --> Skim{"skim(self)"}
-    Skim --> Pay["pair pays balance0 - reserve0<br/>= surplus UN to attacker"]
-    Pay --> Loop(["Repeat: UN reserve drains,<br/>BUSD reserve untouched"])
-    Loop --> Drain(["Sell cheap UN -> pull BUSD out"])
+    Start(["Attacker: UN.transfer(pair, x)"]) --> Burn["_swapBurn(x)<br/>burn 40% of x from the PAIR"]
+    Burn --> Sync["pair.sync()<br/>UN reserve drops, BUSD reserve unchanged"]
+    Sync --> Arrive["90.5% of x arrives in the pair,<br/>above the recorded reserve"]
+    Arrive --> Skim["skim(attacker)<br/>sends that UN back, less 7%"]
+    Skim --> Again{"three rounds done?"}
+    Again -- no --> Start
+    Again -- yes --> Drain(["Sell UN at the inflated price<br/>and take 42,512 BUSD"])
 
-    style Fee fill:#fff3e0,stroke:#ef6c00
-    style Mismatch fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Pay fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Burn fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Sync fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Skim fill:#fff3e0,stroke:#ef6c00
     style Drain fill:#c8e6c9,stroke:#2e7d32
 ```
 
@@ -321,23 +297,13 @@ flowchart TD
 
 ## Remediation
 
-1. **Never charge fee-on-transfer against the pool's own balance on a buy.** If a deflationary token must
-   tax buys, deduct the fee from the *recipient's* received amount, not by moving the **pair's** tokens
-   after the AMM has snapshotted its reserves. Debiting `from == swapPair` directly corrupts the
-   reserve/balance relationship the pair depends on.
-2. **Do not deploy a fee-on-transfer / rebasing token into a vanilla Uniswap-V2/PancakeSwap pool.** The
-   V2 pair assumes `balance == reserve` between interactions; any token logic that changes pair balances
-   outside `mint`/`burn`/`swap` is `skim()`/`sync()`-exploitable. Use a fee-aware pool, or make the pair
-   fee-exempt **and** route all deflation through the pair's own `burn()` so both reserves move together.
-3. **Make the pair fee- and tax-exempt symmetrically, or block transfers to/from it entirely except via a
-   controlled router.** The current design taxes pair interactions, which is precisely what creates the
-   harvestable surplus.
-4. **Eliminate the external `sendReward` callback during transfers** (or make it non-reentrant and
-   state-final). Although not the root cause here, calling out to `stake.sendReward()` mid-`_transfer`
-   ([UN.sol:813](sources/UN_1aFA48/UN.sol#L813)) is an unnecessary reentrancy surface inside critical
-   accounting.
-5. **Cap or rate-limit per-block reserve movement.** A single transaction that can repeatedly `skim` a
-   pool and move its reserve by tens of percent should be impossible; bound the per-operation reserve delta.
+1. **Never burn tokens from the pool in a transfer.** Remove the pair burn from `_swapBurn`. If the token should
+   shrink over time, burn from the sender or from the token's own fee balance.
+2. **Don't treat every transfer to the pair as a sale.** Anyone can send tokens to a pair and take them back with
+   `skim()`. A token can't tell the difference at the moment of the transfer.
+3. **Never call `sync()` after changing the pair's balance.** The two together let a token set its own market price.
+4. **Test the loop.** A test that sends tokens to the pair, calls `skim()` and compares the pool's price before and
+   after would have failed at once.
 
 ---
 
@@ -379,8 +345,8 @@ correctly ends 9,584.09 BUSD short.
 describes the transfer-to-pair + `skim()` loop and attributes it to a flaw in the UN token without
 naming the code; no fix commit or patched redeploy of UN was found, so the patch is ours. The trace
 pins the cause on `_swapBurn()` ([output.txt:82-93](output.txt): the transfer of 79,121.67 UN burns
-31,648.67 UN from the pair, then `Sync` to 64,746.20 UN). This corrects the root cause given above:
-the buy-side branch (`from == swapPair`) does not leak extra UN from the pair. Its fee legs and the
+31,648.67 UN from the pair, then `Sync` to 64,746.20 UN). The fees
+are not involved: the buy-side branch (`from == swapPair`) does not leak extra UN from the pair. Its fee legs and the
 buyer's 93% add up to exactly the swapped amount, and the pair reads its balances after the transfer,
 so `reserve0` equals the pair's balance after a buy. The time-gated `burnSwapPool()` (1% of the
 pair at most once every 43,000 s) is a separate, rate-limited burn the attack does not use; it is

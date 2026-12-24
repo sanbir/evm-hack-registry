@@ -37,8 +37,9 @@ sorts them, and returns the **median** scaled by `sUSDeScalingFactor / 1000`
 The fatal mistake: for each of the five Curve pools the feed pushes **both** the manipulation-resistant
 EMA price (`price_oracle(0)`) **and** the raw, instantaneous marginal price (`get_p(0)`) into the
 array ([L130-L172](sources/sUSDePriceProviderBUniCatch_d25295/contracts_price-getters_susde_sUSDePriceProviderBUniCatch.sol#L130-L172)).
-That makes **6 of 11 entries** (5 Curve spot + 1 Uni TWAP) attacker-influenceable inside a single
-transaction — enough to move the median.
+That puts **5 of 11 entries** under the attacker's control inside a single transaction, one short of a
+majority. The sixth was already wrong: the USDC pool's own EMA stood at $0.943 before the attack began. Five
+prices pushed down plus one that was already low made six, and the sixth-lowest value *is* the median.
 
 The attacker flash-loans **>$3.6B** of assets, dumps USDe across the five Curve pools to push the
 spot legs **down** (median sUSDe price `103040982 → 98821237`, **−4.1%**), opens a maximally-leveraged
@@ -133,15 +134,15 @@ large swap in any of those Curve pools moves `get_p(0)` immediately.
 
 ### Why the median is movable
 
-The array is **11 entries**: 5 EMA (resistant), 5 Curve spot (manipulable), 1 Uniswap-V3 TWAP
-(slow/manipulable over time). The reported median is the **6th-smallest** value, `prices[5]`.
+The array is **11 entries**: 5 EMA (resistant), 5 Curve spot (manipulable), 1 Uniswap-V3 TWAP (the Curve
+swaps do not touch it). The reported median is the **6th-smallest** value, `prices[5]`.
 
-Reading the live unsorted array at the fork block (`cast call getPrices(false)`), the candidate
-USDe-in-USD prices were tightly clustered:
+At the fork block the candidate USDe-in-USD prices were within 0.2% of each other, with one exception
+([output.txt:2159](output.txt)):
 
 ```
 idx0 FRAX-EMA   100040441      idx1 FRAX-spot   100039789
-idx2 USDC-EMA   100046135      idx3 USDC-spot    94320931   ← already a low outlier
+idx2 USDC-EMA    94320931 ←    idx3 USDC-spot   100046135   ← the EMA was already ~5.7% too low
 idx4 DAI-EMA     99990562      idx5 DAI-spot     99990048
 idx6 crvUSD-EMA 100178329      idx7 crvUSD-spot 100177689
 idx8 GHO-EMA    100034828      idx9 GHO-spot    100034827
@@ -149,9 +150,33 @@ idx10 Uni-TWAP  100061838
 ```
 
 Sorted, the median `prices[5] = 100039789`. Scale by 1.030 ⇒ `sUSDe ≈ 103040982` — exactly the
-trace's "sUSDe price before". Because **6 of the 11 entries are influenceable in one transaction**,
-pushing all five Curve spot legs (and the TWAP) downward drags enough of the lower half of the sorted
-array down that the median shifts; reversing the swaps drags it back up past the original.
+trace's "sUSDe price before".
+
+Now the attacker swaps in all five Curve pools. The spot prices move and the other six values stay exactly
+where they were ([output.txt:2930](output.txt), [output.txt:11682](output.txt)):
+
+| Price of USDe (1e8) | Before | After the dump | After the reverse swaps |
+|---|---:|---:|---:|
+| FRAX spot | 100,039,789 | **93,756,930** | **106,705,865** |
+| USDC spot | 100,046,135 | **92,757,148** | **108,621,267** |
+| DAI spot | 99,990,048 | **95,942,949** ← median | **104,313,810** |
+| crvUSD spot | 100,177,689 | **94,792,639** | **105,770,822** |
+| GHO spot | 100,034,827 | **87,958,334** | **115,732,898** |
+| USDC EMA (already wrong) | 94,320,931 | 94,320,931 | 94,320,931 |
+| DAI EMA | 99,990,562 | 99,990,562 | 99,990,562 |
+| GHO EMA | 100,034,828 | 100,034,828 | 100,034,828 |
+| FRAX EMA | 100,040,441 | 100,040,441 | 100,040,441 |
+| Uniswap TWAP | 100,061,838 | 100,061,838 | 100,061,838 |
+| crvUSD EMA | 100,178,329 | 100,178,329 | 100,178,329 ← median |
+| **Median × 1.030** | **103,040,982** | **98,821,237** | **103,183,678** |
+
+**Down.** Six values are now low: the five spots and the USDC EMA. The median is the highest of those six,
+the DAI spot price. A median survives five bad values out of eleven, not six. Had the USDC EMA been correct,
+the median would have landed on an honest EMA (99,990,562) and the price would have moved by only 0.05%.
+
+**Up.** Five values are now high, so the median is the highest of the remaining six, the crvUSD EMA. That is
+an honest number, only 0.14% above the starting price. The attacker did not need to overshoot: going back to
+the real price is enough to sink a position opened at the false low one.
 
 ---
 
@@ -162,10 +187,10 @@ from EMA/`price_oracle` data." Two design errors defeated it:
 
 1. **Spot prices were given equal weight to EMA prices in the median set.** For each Curve pool the
    feed inserts *both* `price_oracle(0)` (good) *and* `get_p(0)` (the instantaneous marginal price,
-   which any swap moves). That alone makes 5 of 11 array slots single-transaction-manipulable. A
-   median is only robust if the *majority* of inputs are robust — here a coordinated push on the five
-   spot legs is enough to relocate the median, especially given the cluster is razor-thin (the honest
-   spread was < 0.06%, so a ~4% nudge fully repositions the median).
+   which any swap moves). That puts 5 of 11 array slots under the control of one transaction. A median
+   tolerates bad inputs only while they are a minority, and five of eleven leaves no margin at all: a
+   single further wrong value, from any cause, hands the median over. The USDC pool's stale EMA was that
+   value.
 
 2. **All five pools share the same manipulable asset (USDe).** The five Curve pools are USDe/FRAX,
    USDe/USDC, USDe/DAI, USDe/crvUSD, USDe/GHO — every spot leg is a function of USDe's marginal price
@@ -173,10 +198,9 @@ from EMA/`price_oracle` data." Two design errors defeated it:
    **same direction** at once. The "diversity" of five pools is illusory: they have a common,
    single-transaction-controllable factor.
 
-A correct feed would have used **only** the EMA / TWAP legs (manipulation-resistant), or required the
-spot and EMA legs to agree within a tight band (reverting on divergence), or excluded `get_p` entirely.
-Note the contract name itself — `…BUniCatch` — suggests the Uniswap TWAP was meant as the safety
-"catch," but it is only **1 of 11** votes and cannot override five colluding spot legs.
+A correct feed would have used **only** the EMA / TWAP legs, or required the spot and EMA legs to agree
+within a tight band. Such a band would also have caught the USDC pool, where the two disagreed by 5.7%
+before anyone attacked. The Uniswap TWAP is honest here, but it is only **1 of 11** votes.
 
 The manipulation is then **monetized via self-liquidation**, which the lending market happily allows:
 the attacker is simultaneously the under-water borrower and the liquidator, so the 110% liquidation
@@ -188,6 +212,7 @@ bonus and the bad-debt overshoot are paid out of *other* depositors' reserves st
 
 - The sUSDe price source in `AaveOracle` is unset, routing to the `FallbackOracle` →
   `sUSDePriceProviderBUniCatch`, whose median includes 5 manipulable Curve `get_p` spot legs.
+- At least one of the other six inputs is already low. The USDC pool's EMA was, at $0.943.
 - Deep enough Curve USDe liquidity to *both* swing and unwind the spot prices within one tx — satisfied
   by stacking flash loans worth **~$3.65B** across Aave V2, Aave V3, Spark, Morpho Blue, a Uniswap-V3
   flash, Balancer, and MakerDAO (see the flash-loan cascade in the PoC).
@@ -206,7 +231,7 @@ sUSDe prices are reported by UwuLend's oracle in **1e8** units (USD).
 |---|------|-------------------------------|
 | 1 | **Approve all** spenders. | — |
 | 2 | **Stack flash loans** (Aave V2 → Aave V3 → Spark → Morpho Blue ×3 → Uni-V3 FRAX/USDC flash → Balancer → MakerDAO). After unwinding into working balances, the attacker holds the assets below. | WETH 328,542.22 · WBTC 19,779.79 · sUSDE 301,738,880.02 · USDE 236,934,023.17 · DAI 600,786,052.16 · FRAX 60,000,000 · USDC 15,000,000 · GHO 4,627,557.48 — **flash-loan USD value ≈ $3,654,670,848.63** |
-| 3.1 | **Drive sUSDe price DOWN.** Mint 8M crvUSD via the Curve crvUSD controller (10,000 WETH collateral), then dump USDe across all five Curve pools, collapsing the `get_p` spot legs. | sUSDe price `103040982 → 98821237` (**−4.0952%**) |
+| 3.1 | **Drive sUSDe price DOWN.** Mint 8M crvUSD via the Curve crvUSD controller (10,000 WETH collateral), then dump USDe across all five Curve pools, collapsing the `get_p` spot legs. With the already-low USDC EMA that makes six low values of eleven. | sUSDe price `103040982 → 98821237` (**−4.0952%**) |
 | 3.2 | Deposit WBTC + (DAI − 30M) + sUSDe into UwuLend; turn **off** sUSDe as collateral (so the helper's *debt* in sUSDe is what matters, not the attacker's sUSDe collateral). | — |
 | 3.3 | Fund `ToBeLiquidatedHelper` with WETH and **open a max-LTV sUSDe debt** position. The helper repeatedly borrows the pool's entire sUSDe, deposits it back via the attacker, re-borrows, until WETH collateral is fully utilized at 85% LTV. | helper debt value **$1,990,206,277.51** · LTV **0.8500** == maxLtv · HF **1.0588** |
 | 3.4 | **Withdraw helper collateral down to the liquidation threshold (90%)** so the position sits exactly at HF = 1. | LTV **0.9000** · HF **1.0000** |
@@ -249,21 +274,21 @@ sequenceDiagram
     A->>FL: borrow ~$3.65B (WETH, WBTC, sUSDe, USDe, DAI, FRAX, USDC, GHO)
     FL-->>A: assets delivered
 
-    rect rgb(255,235,238)
+    rect rgba(255, 55, 85, 0.16)
     Note over A,OR: Step 3.1 - push price DOWN
     A->>CRV: dump USDe across all 5 pools (move get_p spot legs down)
     A->>OR: getAssetPrice(sUSDe)
     OR-->>A: 103040982 -> 98821237  (-4.10%)
     end
 
-    rect rgb(255,243,224)
+    rect rgba(255, 178, 55, 0.16)
     Note over A,H: Step 3.3-3.4 - build a max-LTV sUSDe debt at the LOW price
     A->>H: openPosition() (borrow all sUSDe, recycle to max LTV)
     H->>LP: deposit WETH, borrow sUSDe repeatedly
     A->>H: withdrawCollateralToLiquidationThreshold() (HF -> 1.0)
     end
 
-    rect rgb(232,245,233)
+    rect rgba(55, 168, 64, 0.16)
     Note over A,OR: Step 3.5 - push price back UP
     A->>CRV: reverse the swaps (move get_p spot legs up)
     A->>OR: getAssetPrice(sUSDe)
@@ -271,7 +296,7 @@ sequenceDiagram
     Note over H: sUSDe debt now > collateral  => HF 0.9577 (liquidatable)
     end
 
-    rect rgb(227,242,253)
+    rect rgba(55, 162, 241, 0.16)
     Note over A,LP: Step 4 - self-liquidate + drain
     loop until helper uWETH == 0
         A->>LP: liquidationCall(WETH, sUSDe, helper) repay sUSDe, seize WETH x110%
@@ -292,9 +317,9 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> Honest
     Honest: "Honest state<br/>median prices[5]=100039789<br/>sUSDe = 103040982 (x1.030)"
-    Down: "After dumping USDe in 5 Curve pools<br/>get_p spot legs pushed down<br/>sUSDe = 98821237  (-4.10%)"
+    Down: "After dumping USDe in 5 Curve pools<br/>5 spot prices low + USDC EMA already low = 6 of 11<br/>median = DAI spot, sUSDe = 98821237  (-4.10%)"
     Built: "Helper position built at LOW price<br/>max-LTV sUSDe debt, HF forced to 1.0"
-    Up: "After reversing swaps<br/>get_p spot legs pushed up<br/>sUSDe = 103183678  (+4.41%)"
+    Up: "After reversing swaps<br/>5 spot prices high<br/>median = crvUSD EMA, sUSDe = 103183678  (+4.41%)"
     UnderWater: "Helper HF = 0.9577<br/>debt 2.078B > collateral... liquidatable"
     Drained: "Self-liquidation x110% bonus<br/>+ borrow rest of reserves<br/>Net +811.50 WETH"
 
@@ -311,21 +336,25 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
     Start(["getPrice()"]) --> Build["_getPrices(true): build 11 candidate prices"]
-    Build --> EMA["5x EMA legs (price_oracle(0))<br/>idx 0,2,4,6,8 - ROBUST"]
+    Build --> EMA["4x EMA legs (price_oracle(0))<br/>idx 0,4,6,8 - honest, unmoved by swaps"]
+    Build --> STALE["1x USDC-pool EMA<br/>idx 2 - already 5.7% too low"]
     Build --> SPOT["5x SPOT legs (get_p(0))<br/>idx 1,3,5,7,9 - MANIPULABLE in 1 tx"]
-    Build --> TWAP["1x Uni-V3 USDT TWAP<br/>idx 10 - slow"]
+    Build --> TWAP["1x Uni-V3 USDT TWAP<br/>idx 10 - honest, unmoved by swaps"]
     EMA --> Sort["bubbleSort 11 values"]
+    STALE --> Sort
     SPOT --> Sort
     TWAP --> Sort
     Sort --> Med{"median = prices[5]<br/>(6th smallest of 11)"}
     Med --> Scale["x sUSDeScalingFactor/1000 (1.030)"]
     Scale --> Out(["returned sUSDe price"])
 
-    SPOT -. "dump USDe across all 5 pools<br/>moves 5 of 11 votes together" .-> Med
+    SPOT -. "dump USDe across all 5 pools:<br/>5 low votes" .-> Med
+    STALE -. "1 more low vote<br/>= 6 of 11, a majority" .-> Med
 
-    style SPOT fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Med fill:#fff3e0,stroke:#ef6c00
-    style Out fill:#ffcdd2,stroke:#c62828
+    style STALE fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px,color:#1a1a1a
+    style SPOT fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style Med fill:#fff3e0,stroke:#ef6c00,color:#1a1a1a
+    style Out fill:#ffcdd2,stroke:#c62828,color:#1a1a1a
 ```
 
 ---
@@ -352,13 +381,14 @@ flowchart TD
 
 1. **Remove instantaneous spot prices from the oracle.** Never feed `get_p(0)` (or any single-tx
    marginal price) into a price that gates lending/liquidation. Use only `price_oracle(0)` (Curve EMA)
-   and/or sufficiently long TWAPs. A median is only robust when the *majority* of its inputs are
-   manipulation-resistant — here 6 of 11 were not.
+   and/or sufficiently long TWAPs. A median needs a comfortable honest majority. Here 5 of 11 inputs could
+   be moved at will, so one unrelated error was enough to lose it.
 2. **Don't treat correlated venues as independent.** All five Curve pools share USDe as the variable
    leg, so they are one manipulable factor, not five. If multiple venues are used, weight by liquidity
    and require cross-venue agreement (revert on divergence beyond a tight band, e.g. > 0.5%).
 3. **Sanity-check spot vs. EMA.** If a spot leg deviates from its own pool's EMA by more than a small
-   threshold, discard it (or revert). This catches a pool being pushed around inside a single block.
+   threshold, discard it (or revert). This catches a pool being pushed around inside a single block, and an
+   EMA that has drifted away from its own market, as the USDC pool's had.
 4. **Use Chainlink (or a redundant robust feed) for sUSDe** and set the `AaveOracle` per-asset source
    so it does not silently fall through to a homemade fallback getter.
 5. **Constrain self-/flash-liquidation economics.** While the deeper bug is the oracle, defenses such as

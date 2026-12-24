@@ -17,14 +17,14 @@ import {IERC20} from "forge-std/interfaces/IERC20.sol";
 // @Analysis
 // Twitter Guy : https://x.com/exvulsec/status/2098391015954809048
 //
-// Root cause: GDC sell tax credits the pair with only 30% of the nominal sell
-// (70% is taken as tax) but `_burnSellAgainstPair` then burns the FULL nominal
-// amount from the pair and `sync()`s. A later swap therefore overpays WBNB.
-// Chained with:
-//   1. constructor EXTCODESIZE bypass of the EOA-only deposit check
-//   2. any depositor receiving GDC from the pair is classified as LP-removal
-//      (so the `BuyingProhibited` revert is skipped)
-//   3. BNB reward callback reentrancy while `swapping=true` (tax-free unwind)
+// Root cause: nobody may buy GDC from the pair (`BuyingProhibited`). But each GDC 
+// transfer from the pair to an account with a deposit counts as a removal of 
+// liquidity (`|| hasDepositRecord`), so depositors can buy. The 1:1 burn from the pair 
+// after a sale is only safe while nobody can buy.
+// What helped the attacker:
+//   1. the constructor bypasses the EOA-only deposit check
+//   2. the BNB reward callback runs in the middle of the sale, before the burn, and
+//      with `swapping=true` (no tax for the last sale)
 
 address constant ATTACKER = 0xe327b58233DE729D58d35e36E4B6D45c8e00cDbb;
 address constant GDC = 0xE3342358E7CcBAEbDD1139aD0274c53c5b3EF822;

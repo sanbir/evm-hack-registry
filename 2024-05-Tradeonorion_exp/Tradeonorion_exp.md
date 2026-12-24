@@ -1,6 +1,6 @@
-# Trade On Orion (Orion Protocol BSC) Exploit — `redeemAtomic` Missing Position Check + Liability-Free `requestReleaseStake`
+# Orion Protocol Exploit — One Debt Was Written Down Three Times, and Then One Deposit Counted Three Times
 
-> **Vulnerability classes:** vuln/logic/missing-check · vuln/logic/incorrect-state-transition
+> **Vulnerability classes:** vuln/accounting/double-count · vuln/logic/missing-state-update · vuln/logic/incorrect-state-transition
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo does not whole-compile,
@@ -19,291 +19,152 @@
 |---|---|
 | **Loss** | **~$645K** — drained from the Orion Exchange vault as **498,921.92 ORN + 79.90 BNB + 62,444.73 XRP + 17,844.69 BUSDT** |
 | **Vulnerable contract** | Orion `ExchangeWithAtomic` (proxy) — [`0xe9d1D2a27458378Dd6C6F0b2c390807AEd2217Ca`](https://bscscan.com/address/0xe9d1D2a27458378Dd6C6F0b2c390807AEd2217Ca#code) |
-| **Vulnerable logic** | `LibAtomic.doRedeemAtomic` — [`0x9560364B11512b52B5550444b8f9f552b4D8959B`](https://bscscan.com/address/0x9560364B11512b52B5550444b8f9f552b4D8959B#code) + `OrionVault.requestReleaseStake` (impl [`0xC662cea3D8d6660CA97Fb9Ff98122DA69A199CD8`](https://bscscan.com/address/0xC662cea3D8d6660CA97Fb9Ff98122DA69A199CD8#code)) |
+| **Vulnerable logic** | `OrionVault.requestReleaseStake()` — implementation [`0xC662cea3D8d6660CA97Fb9Ff98122DA69A199CD8`](https://bscscan.com/address/0xC662cea3D8d6660CA97Fb9Ff98122DA69A199CD8#code) |
 | **Victim** | Orion Exchange vault (pooled user deposits); flash liquidity from PancakeV3 `BUSDT` pair `0x36696169C63e42cd08ce11f5deeBbCeBae652050` |
 | **Attacker EOA** | [`0x51177db1ff3b450007958447946a2eee388288d2`](https://bscscan.com/address/0x51177db1ff3b450007958447946a2eee388288d2) |
 | **Attacker contract** | [`0xf8bfac82bdd7ac82d3aeec98b9e1e73579509db6`](https://bscscan.com/address/0xf8bfac82bdd7ac82d3aeec98b9e1e73579509db6) |
 | **Attack tx** | [`0x660837a1640dd9cc0561ab7ff6c85325edebfa17d8b11a3bb94457ba6dcae18c`](https://app.blocksec.com/explorer/tx/bsc/0x660837a1640dd9cc0561ab7ff6c85325edebfa17d8b11a3bb94457ba6dcae18c) |
 | **Chain / block / date** | BSC / 39,104,878 / May 28, 2024 |
 | **Compiler** | Solidity 0.8.15 (Orion contracts) |
-| **Bug class** | Missing solvency/position check on a balance-moving primitive (un-collateralized "minting" of internal balances) |
+| **Bug class** | Missing update: a debt is repaid, but its entry stays in the list of debts. Later the same balance is counted once for each old entry |
 
 ---
 
 ## TL;DR
 
-Orion's Exchange keeps an internal ledger of user balances as **signed** integers
-(`mapping(address => mapping(address => int192)) assetBalances`). A negative balance is
-*allowed* — it is treated as a margin **liability** that must be covered by collateral, and
-solvency is enforced through `checkPosition()`.
+On the Orion exchange, your balance of a token can be below zero. Then you have a **debt**, and the exchange writes the
+token into a list of your debts. When you pay it back, the entry must be deleted. **One function forgot this:**
+`requestReleaseStake()`. The attacker used it to get three entries for the same small ORN debt. Later they had a large
+**positive** ORN balance. The exchange still went through the list and added this balance once for each old entry. So 1.96 million
+ORN counted almost three times, and the exchange allowed far too large withdrawals.
 
-`redeemAtomic()` is a cross-chain HTLC-style settlement primitive: it moves `amount` of an
-asset from a signature-authorized `sender` to a `receiver`. The internal library function
-that does the actual ledger movement, [`LibAtomic.doRedeemAtomic`](sources/LibAtomic_956036/contracts_libs_LibAtomic.sol#L82-L98),
-**debits `sender` and credits `receiver` with no bound on the amount and no solvency check of
-its own.** The only guard is `checkPosition(order.sender)` back in the wrapper
-([ExchangeWithAtomic.sol:42-47](sources/ExchangeWithGenericSwap_C662ce/contracts_ExchangeWithAtomic.sol#L42-L47)).
-
-Two facts turn that guard into a no-op:
-
-1. **`checkPosition` returns `true` whenever the user has *no liabilities*** — `if
-   (liabilities[user].length == 0) return true;`
-   ([Exchange.sol:394-397](sources/ExchangeWithGenericSwap_C662ce/contracts_Exchange.sol#L394-L397)).
-2. **`requestReleaseStake()` un-stakes ORN back to the user's balance *without any liability
-   check*** — directly contradicting its own doc-comment "*both unlock and withdraw is
-   impossible if user has liabilities*"
-   ([OrionVault.sol:36-49](sources/ExchangeWithGenericSwap_C662ce/contracts_OrionVault.sol#L36-L49)).
-
-The attacker chains these into a self-signed `redeemAtomic` loop that drives the ledger
-negative while never carrying a *tracked* liability at the moment `checkPosition` runs, then
-withdraws real tokens against the manufactured positive balances. A `4,000,000 BUSDT`
-PancakeV3 flash loan supplies enough working capital to satisfy the per-asset
-`assetBalances >= 0` check inside `withdrawTo` and is repaid in the same transaction.
-
-Net theft: **498,921.92 ORN, 79.90 BNB, 62,444.73 XRP, 17,844.69 BUSDT (~$645K)**.
+1. With an account called alice, the attacker makes a debt of 0.1 ORN, repays it with `requestReleaseStake()`, and makes it again.
+   After a few steps the list has **three entries** for one debt ([output.txt:238-449](output.txt)).
+2. They borrow 4,000,000 BUSDT with a flash loan and deposit them with a second account.
+3. The second account sends 1,963,756 ORN to alice ([output.txt:491-525](output.txt)). It doesn't have them, so it gets a debt. This is
+   allowed, because the BUSDT are its collateral.
+4. Alice's list still has two old ORN entries. The exchange counts her ORN **three times**.
+5. She sends away 4,019,844.69 BUSDT, 498,921.93 ORN, 79.90 BNB and 62,444.73 XRP. The attacker withdraws all this
+   ([output.txt:556-708](output.txt)), repays the loan and keeps about **$645,000**.
 
 ---
 
 ## Background — what Orion Exchange does
 
-Orion is a hybrid (matcher-coordinated, on-chain-settled) exchange. The on-chain
-`Exchange`/`ExchangeWithAtomic` contract is a **shared vault**: users `depositAssetTo` real
-tokens, the contract credits an internal `int192` balance, and trades/withdrawals net against
-that ledger. Key building blocks present in the verified sources:
+Users deposit tokens, and the exchange writes their balances into its own books. It allows **margin**: you may owe one token if your
+other tokens are worth enough.
 
-- **Signed-integer ledger with margin.** `assetBalances[user][asset]` is `int192`. Negative =
-  the user owes that asset (a **Liability**, tracked in `liabilities[user]`). Collateral health
-  is computed by [`MarginalFunctionality.calcPosition`](sources/MarginalFunctionality_C619Cd/contracts_libs_MarginalFunctionality.sol#L154-L197)
-  using ORN-denominated oracle prices.
-- **Staking as collateral.** `lockStake(amount)` moves ORN from the user's ledger balance into
-  a separate `stakingData[user].amount`; `requestReleaseStake()` moves it back
-  ([OrionVault.sol](sources/ExchangeWithGenericSwap_C662ce/contracts_OrionVault.sol)).
-- **Atomic (HTLC) swaps.** `lockAtomic` / `redeemAtomic` / `claimAtomic` / `refundAtomic`
-  implement hash-time-locked cross-chain settlement, all routed through the external
-  `LibAtomic` library ([ExchangeWithAtomic.sol](sources/ExchangeWithGenericSwap_C662ce/contracts_ExchangeWithAtomic.sol)).
-- **`redeemAtomic` is permissionless** — anyone can submit a `RedeemOrder` as long as it carries
-  a valid `sender` signature, and the *caller* freely picks `sender`, `receiver`, `asset`,
-  `amount`.
+After each risky step, `checkPosition(user)` calculates:
 
-On-chain oracle prices at the fork block (ORN-denominated, `1e8`-scaled, read from
-`PriceOracle.assetPrices` in the trace):
+```
+position = value of all deposits (with a discount)
+         + value of every entry in the list of debts     <- these values are normally negative
+```
 
-| Asset | Price (ORN) |
-|---|---:|
-| ORN | 1.00000000 |
-| BUSDT | 0.69938238 |
-| XRP | 0.36822682 |
-| BNB | 422.50591320 |
+The position must not be negative.
+
+`redeemAtomic()` moves an amount from one account to another. The sender must sign it. This function belongs to swaps between
+blockchains. The attacker owns both accounts, so they can sign everything.
+
+You can also **stake** ORN. `lockStake()` takes ORN from your balance, and `requestReleaseStake()` gives them back.
 
 ---
 
 ## The vulnerable code
 
-### 1. `doRedeemAtomic` moves balances with no solvency guard
-
-[`sources/LibAtomic_956036/contracts_libs_LibAtomic.sol:82-98`](sources/LibAtomic_956036/contracts_libs_LibAtomic.sol#L82-L98):
+### 1. The debt is repaid, but the list isn't updated
 
 ```solidity
-function doRedeemAtomic(
-    LibAtomic.RedeemOrder calldata order,
-    bytes calldata secret,
-    mapping(bytes32 => bool) storage secrets,
-    mapping(address => mapping(address => int192)) storage assetBalances,
-    mapping(address => MarginalFunctionality.Liability[]) storage liabilities
-) public {
-    require(!secrets[order.secretHash], "E17R");
-    require(getEthSignedAtomicOrderHash(order).recover(order.signature) == order.sender, "E2");
-    require(order.expiration / 1000 >= block.timestamp, "E4A");
-    require(order.secretHash == keccak256(secret), "E17");
-    secrets[order.secretHash] = true;
-
-    LibExchange._updateBalance(order.sender,   order.asset, -1 * int(uint(order.amount)), assetBalances, liabilities);
-    LibExchange._updateBalance(order.receiver, order.asset,       int(uint(order.amount)), assetBalances, liabilities);
-}
-```
-
-Contrast this with the **lock** path, [`doLockAtomic`](sources/LibAtomic_956036/contracts_libs_LibAtomic.sol#L45-L80),
-which *does* enforce a non-negative post-condition right after debiting:
-
-```solidity
-if (remaining > 0) {
-    LibExchange._updateBalance(account, swap.asset, -1 * remaining, assetBalances, liabilities);
-    require(assetBalances[account][swap.asset] >= 0, "E1A");   // ← redeem has no equivalent
-}
-```
-
-`doRedeemAtomic` debits an attacker-chosen `order.amount` (a `uint64` — up to ~1.8e19 base
-units) out of `order.sender` and credits `order.receiver`, **with no upper bound and no
-`>= 0` post-check.** All inter-account "value" is created out of thin air on the ledger.
-
-### 2. `_updateBalance` converts a deficit into a (sometimes untracked) liability
-
-[`sources/LibAtomic_956036/contracts_libs_LibExchange.sol:43-82`](sources/LibAtomic_956036/contracts_libs_LibExchange.sol#L43-L82):
-
-```solidity
-} else if (beforeBalance >= 0 && afterBalance < 0) {
-    if (asset != address(0)) {
-        afterBalance += int(_tryDeposit(asset, uint(-1 * afterBalance), user)); // try to pull real tokens
-    }
-    if (afterBalance < 0) {
-        setLiability(user, asset, int192(afterBalance), liabilities);           // record a debt
-    }
-}
-```
-
-A balance going negative only becomes a *tracked* liability when it crosses **from ≥0 to <0**.
-If the balance is *already* negative (e.g. it was just credited then immediately re-debited in
-the loop), `_updateBalance` takes the `amount > 0 && beforeBalance < 0` branch and calls
-`updateLiability`, which can **remove the liability entry** once the debt is nominally
-"covered" ([MarginalFunctionality.sol:220-243](sources/MarginalFunctionality_C619Cd/contracts_libs_MarginalFunctionality.sol#L220-L243)).
-This is what lets the attacker oscillate the liability array length so that, at the instant
-`checkPosition` runs, the controlled accounts carry **zero tracked liabilities**.
-
-### 3. `checkPosition` is a no-op when `liabilities.length == 0`
-
-[`sources/ExchangeWithGenericSwap_C662ce/contracts_Exchange.sol:394-397`](sources/ExchangeWithGenericSwap_C662ce/contracts_Exchange.sol#L394-L397):
-
-```solidity
-function checkPosition(address user) public view returns (bool) {
-    if (liabilities[user].length == 0) return true;     // ← unconditional pass
-    return calcPosition(user).state == MarginalFunctionality.PositionState.POSITIVE;
-}
-```
-
-`calcLiabilities` only ever sums `liabilities[user]` entries
-([MarginalFunctionality.sol:121-148](sources/MarginalFunctionality_C619Cd/contracts_libs_MarginalFunctionality.sol#L121-L148)).
-A genuinely negative `assetBalances[user][asset]` that is **not present in the liabilities
-array** is invisible to the solvency check.
-
-### 4. `requestReleaseStake` ignores liabilities (spec ≠ code)
-
-[`sources/ExchangeWithGenericSwap_C662ce/contracts_OrionVault.sol:36-49`](sources/ExchangeWithGenericSwap_C662ce/contracts_OrionVault.sol#L36-L49):
-
-```solidity
-/**
- * @dev Note, both unlock and withdraw is impossible if user has liabilities   // ← documented invariant
- */
 function requestReleaseStake() public {
     address user = _msgSender();
     Stake storage stake = stakingData[user];
-    assetBalances[user][address(_orionToken)] += int192(uint192(stake.amount)); // credits ORN back...
+    assetBalances[user][address(_orionToken)] += int192(uint192(stake.amount));   // -0.1 ORN becomes 0
     emit LibExchange.BalanceChange(user, address(_orionToken), int192(uint192(stake.amount)));
-    stake.amount = 0;
-    stake.phase = StakePhase.NOTSTAKED;                                          // ...with NO liability check
+    stake.amount = 0;                                  // ⚠️ the entry in liabilities[user] stays
+    stake.phase = StakePhase.NOTSTAKED;
 }
 ```
+([OrionVault.sol:42-49](sources/ExchangeWithGenericSwap_C662ce/contracts_OrionVault.sol#L42-L49))
 
-The documented invariant is **not implemented**. `requestReleaseStake` blindly credits the
-staked ORN back to the ledger, which the attacker uses to neutralise a negative ORN balance and
-keep the liability array empty — preserving the `checkPosition` bypass.
+A normal deposit calls `updateLiability()` at this place.
 
-### 5. `withdrawTo` is the cash-out, and it *is* strict
-
-[`sources/ExchangeWithGenericSwap_C662ce/contracts_Exchange.sol:203-220`](sources/ExchangeWithGenericSwap_C662ce/contracts_Exchange.sol#L203-L220):
+### 2. The check adds the balance once for each entry
 
 ```solidity
-assetBalances[msg.sender][assetAddress] -= int192(uint192(safeAmountDecimal));
-if (assetBalances[msg.sender][assetAddress] < 0) revert NotEnoughBalance();   // receiver must be solvent
-if (!checkPosition(msg.sender)) revert IncorrectPosition();
-IERC20(assetAddress).safeTransfer(to, amount);                                // real tokens leave the vault
+for (uint256 i = 0; i < liabilitiesLength; i++) {
+    Liability storage liability = liabilities[user][i];
+    int192 balance = assetBalances[user][liability.asset];
+    ...
+    int192 liabilityValue = int192((int256(balance) * int256(uint256(price))) / 1e8);
+    weightedPosition += liabilityValue;    //already negative since balance is negative   ⚠️ not true any more
 ```
-
-This is why the fraud is concentrated on the *sender* leg of `redeemAtomic` (no check there) and
-the loot is parked on the *receiver* leg (a clean positive balance that withdraws normally).
+([MarginalFunctionality.sol:131-142](sources/MarginalFunctionality_C619Cd/contracts_libs_MarginalFunctionality.sol#L131-L142))
 
 ---
 
 ## Root cause — why it was possible
 
-The protocol's safety model is: *"a negative internal balance is fine as long as the user's
-collateralized position stays POSITIVE, enforced by `checkPosition` everywhere a balance can
-go down."* Three independent defects break that model:
+**The books are kept in two places, the balance and the list of debts, and one function changes only the first.**
 
-1. **`doRedeemAtomic` has no internal solvency post-condition** (the `lock` path has one; the
-   `redeem` path does not), and the wrapper's single `checkPosition(order.sender)` runs *after*
-   both balance moves, not per-move.
-2. **`checkPosition` trusts the `liabilities[]` array as the source of truth for "is this user
-   negative anywhere?"** — but a negative `assetBalances` entry can exist with an empty
-   `liabilities[]` array, because `updateLiability`/`removeLiability` and the
-   `beforeBalance < 0` branch of `_updateBalance` can desynchronise the two. `checkPosition`'s
-   `liabilities.length == 0 ⇒ return true` shortcut therefore green-lights an insolvent account.
-3. **`requestReleaseStake` does not enforce the documented "no unlock with liabilities"
-   invariant.** It is a free, liability-check-free credit of ORN to the ledger that the attacker
-   uses to keep step (2)'s precondition true.
+| Alice's step | ORN balance | Entries in the list |
+|---|---:|---:|
+| Start | 0 | 0 |
+| Send 0.1 ORN away | −0.1 | 1 |
+| **`requestReleaseStake()`** | 0 | **1, should be 0** |
+| Send 0.1 ORN away again | −0.1 | 2 |
+| Deposit, stake, send, **release**, send | −0.1 | **3** |
+| Receive 1,963,756 ORN | +1,963,756 | **2** (one entry is deleted) |
 
-Composed, they let an attacker **manufacture arbitrary internal balances via self-signed
-`RedeemOrder`s** (the signature only proves the *caller controls the sender key* — and the
-attacker controls every key in the dance), then withdraw real pooled tokens against them. There
-is no economic cost: the manufactured ORN debt is never collateralized and never liquidated
-because it is never recorded as a liability when it matters.
+Two entries for a debt that doesn't exist. Each of them adds `+1,963,756 ORN` to her position. The first real order for her
+4,019,844.69 BUSDT is worth about 2.81 million ORN. With correct books it fails, because she has less than 1.96 million.
+
+### What is not the cause
+
+- **`checkPosition()` skipped by an empty list.** An older version of this page said that alice's list was empty and that no check ran.
+  It is the opposite: the list was **too long**. The check ran and got a wrong result.
+- **`redeemAtomic()` without an upper limit.** You may send more than you have. This is the idea of margin, and
+  `checkPosition()` is there to limit it.
+- **Forged signatures.** The attacker signed with their own accounts.
 
 ---
 
 ## Preconditions
 
-- The Orion `ExchangeWithAtomic` vault holds withdrawable balances of ORN / BNB / XRP / BUSDT
-  (it did — pooled user deposits).
-- `redeemAtomic` is callable with a caller-supplied, self-signed `RedeemOrder` — true (no allow-
-  list on `sender`; signature is over caller-chosen fields).
-- Working capital to satisfy the per-asset `assetBalances[receiver] >= 0` check inside
-  `withdrawTo` for the BUSDT leg. Supplied by a **4,000,000 BUSDT PancakeV3 flash loan**
-  (fee 2,000 BUSDT), repaid in the same tx ⇒ effectively zero capital.
-- A tiny amount of seed ORN/BUSDT/WBNB for the helper `alice` account
-  (the PoC `deal`s 0.1 ORN, 1 BUSDT, 0.005 WBNB).
+- An account can have a debt in ORN and a stake in ORN at the same time.
+- `requestReleaseStake()` works while there is a debt. A comment in the code says that this should be impossible.
+- The exchange holds enough tokens of other users.
+- Collateral for the second account. The flash loan gives it.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-The PoC uses two attacker-controlled accounts: **`alice`** (`0x3288…dac6`) and **`attacker`**
-(`0xBff5…fd8b`, key `123456`), plus the **`ContractTest`** flash-callback contract
-(`0x7FA9…1496`). All five `redeemAtomic` signatures are forged by the attacker because the
-attacker owns every signing key. Internal ORN units are 8-decimal; BUSDT/XRP/BNB are 18-decimal
-on withdrawal.
+The attacker uses two accounts, **alice** (`0x3288…dac6`) and **attacker** (`0xBff5…fd8b`), and one contract that receives the money.
 
-| # | Step (trace ref) | Ledger effect |
-|---|------------------|---------------|
-| 0 | Seed `alice`: deposit 1 BUSDT + 0.1 ORN, `lockStake(0.1 ORN)` ([:169-235](output.txt)) | alice ledger: 1 BUSDT, 0 ORN; 0.1 ORN staked |
-| 1 | `redeemAtomic(test)` alice→attacker, 0.1 ORN ([:238-269](output.txt)) | alice ORN → **−0.1 (liability #1 created)**, attacker ORN +0.1 |
-| 2 | `requestReleaseStake()` ([:270-277](output.txt)) | staked 0.1 ORN credited back ⇒ alice ORN = 0, **liability cleared** |
-| 3 | `redeemAtomic(test_1)` alice→attacker, 0.1 ORN ([:278-311](output.txt)) | alice ORN → −0.1 again; liability array churns |
-| 4 | Deposit 0.2 ORN, `lockStake(0.1 ORN)` ([:312-...](output.txt)) | rebuild staked collateral while balance is negative |
-| 5 | `redeemAtomic(test_2)` + `requestReleaseStake()` + `redeemAtomic(test_3)` ([:...-449](output.txt)) | repeats the oscillation; at exit the controlled accounts carry **0 tracked liabilities** despite a negative ORN ledger |
-| 6 | **Flash loan 4,000,000 BUSDT** from PancakeV3 pair, enter `pancakeV3FlashCallback` ([:452-463](output.txt)) | working capital in hand |
-| 7 | `depositAssetTo(BUSDT, 4,000,000, attacker)` ([:469-490](output.txt)) | attacker BUSDT ledger = 4,000,000 (satisfies later `>=0` checks) |
-| 8 | `redeemAtomic(attack)` attacker→alice, **1,963,756.01599999 ORN** (1.96e14 units) ([:491-525](output.txt)) | manufactures a huge **positive** ORN balance on alice; attacker ORN goes negative — **but `checkPosition(attacker)` passes** (liabilities empty) |
-| 9 | `redeemAtomic(attack-2)` alice→ContractTest, **4,019,844.68607796 BUSDT** (4.01e14 units) ([:526-555](output.txt)) | parks BUSDT on the cash-out contract |
-| 10 | `withdrawTo(BUSDT, 4,019,844.68 BUSDT)` ([:556-571](output.txt)) | **4,019,844.68 BUSDT real tokens leave the vault** |
-| 11 | `redeemAtomic(attack-3)` alice→ContractTest, **498,921.92920826 ORN** ([:572-594](output.txt)); `withdrawTo(ORN)` ([:595-614](output.txt)) | **498,921.92 ORN drained** |
-| 12 | `redeemAtomic(attack-4)` alice→ContractTest, **79.89615974 BNB** ([:620-647](output.txt)); `withdrawTo(BNB)` ([:648-657](output.txt)) | **79.90 BNB drained** |
-| 13 | `redeemAtomic(attack-5)` alice→ContractTest, **62,444.730331 XRP** ([:659-692](output.txt)); `withdrawTo(XRP)` ([:693-708](output.txt)) | **62,444.73 XRP drained** |
-| 14 | `BUSDT.transfer(pair, 4,002,000)` — repay flash loan + fee ([:709-714](output.txt)) | flash loan settled |
-
-The signature check on each order is satisfied (`ecrecover` returns the attacker-chosen
-`sender` every time — e.g. [:494-495](output.txt) returns `0xBff5…fd8b`), because the attacker
-generated all signatures with keys it controls. The `secrets[secretHash]` replay guard is
-side-stepped by simply using a fresh `secret` string per order (`"test"`, `"attack"`, … each a
-distinct hash).
+| # | Step | Result | Trace |
+|---|---|---|---|
+| 1 | Alice deposits 1 BUSDT and 0.1 ORN and stakes the 0.1 ORN | balance 0 ORN | [output.txt:169-235](output.txt) |
+| 2 | Alice → attacker, 0.1 ORN | alice −0.1 ORN; entry 1 | [output.txt:238-269](output.txt) |
+| 3 | **`requestReleaseStake()`** | alice 0 ORN; entry 1 stays | [output.txt:270-277](output.txt) |
+| 4 | Alice → attacker, 0.1 ORN | alice −0.1 ORN; entry 2 | [output.txt:278-311](output.txt) |
+| 5 | The same again with new ORN | three entries | [output.txt:312-449](output.txt) |
+| 6 | Flash loan of 4,000,000 BUSDT, deposited for the attacker's account | collateral | [output.txt:452-490](output.txt) |
+| 7 | Attacker → alice, **1,963,756.016 ORN** | alice has ORN, the attacker's account has a debt | [output.txt:491-525](output.txt) |
+| 8 | Alice → contract, **4,019,844.69 BUSDT**, and withdraw | allowed, because her ORN count three times | [output.txt:526-571](output.txt) |
+| 9 | Alice → contract, **498,921.93 ORN**, and withdraw | | [output.txt:572-614](output.txt) |
+| 10 | Alice → contract, **79.90 BNB**, and withdraw | | [output.txt:620-657](output.txt) |
+| 11 | Alice → contract, **62,444.73 XRP**, and withdraw | | [output.txt:659-708](output.txt) |
+| 12 | Repay 4,002,000 BUSDT | | [output.txt:709-714](output.txt) |
 
 ### Profit / loss accounting
 
-| Asset | Withdrawn from vault | ORN-value (oracle) | Note |
-|---|---:|---:|---|
-| ORN | 498,921.92920826 | 498,921.93 | dominant component |
-| BNB | 79.89615974 | 33,756.4 | 79.896 × 422.506 |
-| XRP | 62,444.730331 | 22,994.0 | 62,444.73 × 0.36823 |
-| BUSDT (kept) | 17,844.68607796 | 12,480.0 | 4,019,844.69 withdrawn − 4,002,000 repaid |
-| **Total** | — | **≈ 568,152 ORN** | ≈ **$645K** at the time |
-
-| Flash-loan leg | BUSDT |
+| Token | Profit of the attacker ([output.txt:6-14](output.txt)) |
 |---|---:|
-| Borrowed (PancakeV3) | 4,000,000 |
-| Withdrawn from Orion (BUSDT leg) | 4,019,844.69 |
-| Repaid (principal + 2,000 fee, attacker sent 4,002,000) | 4,002,000 |
-| **BUSDT retained by attacker** | **17,844.69** |
-
-Begin/End balances confirmed in the trace ([output.txt:6-14](output.txt)): attacker ORN
-0 → 498,921.92920826, BNB +79.896, XRP 0 → 62,444.73, BUSDT 0 → 17,844.69.
+| ORN | 498,921.93 |
+| BNB | 79.90 |
+| XRP | 62,444.73 |
+| BUSDT | 4,019,844.69 − 4,002,000 = 17,844.69 |
+| **Total** | **about $645,000** |
 
 ---
 
@@ -314,112 +175,55 @@ Begin/End balances confirmed in the trace ([output.txt:6-14](output.txt)): attac
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker (alice + attacker keys)"
-    participant CT as "Cash-out contract"
-    participant FX as "PancakeV3 BUSDT pair"
-    participant EX as "Orion ExchangeWithAtomic"
-    participant LA as "LibAtomic.doRedeemAtomic"
-    participant MF as "checkPosition / Liabilities"
+    participant L as Alice
+    participant E as Orion exchange
+    participant T as Attacker's account
 
-    rect rgb(232,245,233)
-    Note over A,MF: Phase 1 - desync the liability array (no theft yet)
-    A->>EX: depositAssetTo(ORN) + lockStake(ORN)
-    A->>EX: redeemAtomic(self-signed) alice->attacker
-    EX->>LA: debit alice / credit attacker (no >=0 check)
-    A->>EX: requestReleaseStake()
-    Note over EX: ORN credited back, liability cleared<br/>(spec said 'impossible with liabilities')
-    Note over MF: controlled accounts end with<br/>liabilities.length == 0
-    end
-
+    L->>E: send 0.1 ORN (debt)
+    Note over E: list of debts: ORN
+    L->>E: requestReleaseStake(), debt repaid
     rect rgb(255,235,238)
-    Note over A,MF: Phase 2 - flash-funded drain
-    A->>FX: flash(4,000,000 BUSDT)
-    FX-->>CT: pancakeV3FlashCallback
-    CT->>EX: depositAssetTo(BUSDT, 4,000,000)
-    CT->>EX: redeemAtomic(attack) attacker->alice, 1,963,756 ORN
-    EX->>LA: credit alice (huge +), debit attacker (huge -)
-    EX->>MF: checkPosition(attacker)
-    MF-->>EX: TRUE (liabilities empty) - bypass
-    loop for BUSDT, ORN, BNB, XRP
-        CT->>EX: redeemAtomic(...) alice->CT
-        CT->>EX: withdrawTo(asset) -> real tokens out
-        EX-->>CT: transfer asset
+    Note over E: the entry isn't deleted
     end
-    CT->>FX: transfer 4,002,000 BUSDT (repay + fee)
+    L->>E: send 0.1 ORN again, and one more round
+    Note over E: list of debts: ORN, ORN, ORN
+    T->>E: deposit 4,000,000 BUSDT (flash loan)
+    T->>L: 1,963,756 ORN
+    Note over E: list of debts: ORN, ORN
+    rect rgb(255,235,238)
+    L->>E: send 4,019,845 BUSDT and more
+    Note over E: her ORN count three times,<br/>the check says OK
     end
-    Note over A: Net ~$645K: 498,921 ORN + 79.9 BNB + 62,444 XRP + 17,844 BUSDT
+    L->>E: withdraw everything
 ```
 
-### Why the position check fails to stop the drain
+### How the check counts
 
 ```mermaid
 flowchart TD
-    Start(["redeemAtomic(order) - PUBLIC"]) --> Sig{"ecrecover(order)==order.sender?"}
-    Sig -- "no" --> Rev1["revert E2"]
-    Sig -- "yes (attacker owns the key)" --> Move["doRedeemAtomic:<br/>debit sender by order.amount<br/>credit receiver by order.amount<br/>(NO &gt;=0 post-check)"]
-    Move --> CP["checkPosition(order.sender)"]
-    CP --> Q{"liabilities[sender].length == 0 ?"}
-    Q -- "yes" --> Pass(["return TRUE -- UNCONDITIONAL PASS"])
-    Q -- "no" --> Calc["calcPosition() over liabilities[] only"]
-    Calc --> State{"state == POSITIVE ?"}
-    State -- "yes" --> Pass
-    State -- "no" --> Rev2["revert IncorrectPosition"]
-    Pass --> Drain(["sender ledger is deeply negative<br/>but invisible -> receiver holds<br/>manufactured balance -> withdrawTo()"])
+    B["Alice: +1,963,756 ORN"] --> C["As a deposit: once"]
+    B --> E1["Old debt entry 1:<br/>counted again"]
+    B --> E2["Old debt entry 2:<br/>counted again"]
+    C --> S["Position looks<br/>almost three times as good"]
+    E1 --> S
+    E2 --> S
 
-    Note["requestReleaseStake() keeps<br/>liabilities[] empty by crediting<br/>staked ORN back with no check"] -.-> Q
-
-    style Move fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Pass fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
-    style Note fill:#fff3e0,stroke:#ef6c00
-```
-
-### Ledger vs. liability-array desynchronisation
-
-```mermaid
-stateDiagram-v2
-    [*] --> Healthy
-    Healthy: "ORN balance = 0, liabilities = []<br/>checkPosition = TRUE"
-    NegTracked: "ORN balance &lt; 0, liabilities = [ORN]<br/>checkPosition uses collateral"
-    NegUntracked: "ORN balance &lt; 0, liabilities = []<br/>checkPosition = TRUE (BLIND)"
-
-    Healthy --> NegTracked: "redeemAtomic debits<br/>(0 -&gt; negative): setLiability"
-    NegTracked --> Healthy: "requestReleaseStake credits ORN back<br/>(removeLiability) - NO liability check"
-    Healthy --> NegUntracked: "redeemAtomic debits again while<br/>array already emptied / churned"
-    NegUntracked --> Drain: "redeemAtomic(huge) + withdrawTo<br/>against manufactured receiver balance"
-    Drain --> [*]
-
-    note right of NegUntracked
-        Insolvent but invisible:
-        a negative assetBalances entry
-        with an empty liabilities[] array.
-    end note
+    style C fill:#c8e6c9,stroke:#2e7d32
+    style E1 fill:#ffcdd2,stroke:#c62828
+    style E2 fill:#ffcdd2,stroke:#c62828
+    style S fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Remediation
 
-1. **Add a solvency post-condition inside `doRedeemAtomic`**, mirroring `doLockAtomic`: after
-   debiting `order.sender`, `require(checkPosition(order.sender))` *and/or*
-   `require(assetBalances[order.sender][order.asset] >= 0)` — do not rely solely on the wrapper's
-   single trailing check.
-2. **Make `checkPosition` authoritative over balances, not just the liabilities array.** Either
-   keep `liabilities[]` perfectly in sync with every negative `assetBalances` entry, or have
-   `checkPosition` scan actual balances for any negative position before short-circuiting on
-   `liabilities.length == 0`. The `length == 0 ⇒ return true` shortcut is unsafe given the
-   desync paths in `_updateBalance`/`updateLiability`.
-3. **Implement the documented `requestReleaseStake` invariant.** Add
-   `require(liabilities[user].length == 0, ...)` (and a position check) before crediting staked
-   ORN back to the ledger — the code must match the comment "unlock is impossible with
-   liabilities."
-4. **Bound `redeemAtomic` to genuinely locked value.** A redeem should only release value that
-   was previously `lockAtomic`-locked for that `secretHash`/`sender`, not let an arbitrary
-   caller move an unbounded `amount` from any signature-authorized account. Tie the redeemed
-   amount to a recorded lock.
-5. **Treat all three checks as a single invariant** — "no operation may leave any account with a
-   negative balance that is not fully collateralized" — and unit-test it across the
-   atomic-swap and staking surfaces, including multi-call sequences.
+1. **Update the list of debts when a stake is released**, exactly like for a deposit. See the Fix section.
+2. **Change balances in one function only.** This function updates the balance and the list together. Then nobody can forget one of
+   them.
+3. **Never write the same token into the list twice.** Check this before adding an entry.
+4. **Don't trust a comment like "already negative".** Check it: a positive balance must never be counted as a debt.
+5. **Test rules like "number of entries = number of negative balances"** after every random sequence of calls.
 
 ---
 
@@ -472,8 +276,8 @@ its bytecode no longer contains the `lockStake`, `requestReleaseStake` or `lockA
 Orion appears to have removed staking rather than repaired it. Removing the function would also
 break the PoC's setup, so this patch keeps it and adds the liability bookkeeping the protocol already
 uses for deposits. It does not implement the doc-comment rule "unlock is impossible if user has
-liabilities", which is a stricter policy and not needed to remove the cause. Note on the sections
-above: `checkPosition` is not bypassed through an empty `liabilities[]` array — on-chain storage
+liabilities", which is a stricter policy and not needed to remove the cause. `checkPosition` is
+not bypassed through an empty `liabilities[]` array — on-chain storage
 shows alice's array length going 1 → 2 → 3, and the PoC's control test reads 3 entries after the
 setup. Negative balances on the redeem path are allowed by the margin design and are what
 `checkPosition` is for; the drain comes from the duplicate entries inflating that check.

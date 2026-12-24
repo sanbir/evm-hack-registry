@@ -1,13 +1,13 @@
-# Radiant Capital Exploit — Empty-Market `liquidityIndex` Inflation + `rayDiv` Rounding Drain
+# Radiant Capital Exploit — A Withdrawal Worth 1.5 Shares Burned Only 1 in an Empty Market
 
-> **Vulnerability classes:** vuln/arithmetic/rounding · vuln/arithmetic/precision-loss
+> **Vulnerability classes:** vuln/arithmetic/rounding-direction · vuln/arithmetic/rounding · vuln/logic/price-calculation
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace:
 > [output.txt](output.txt). The vulnerable contracts on disk are the
 > [Radiant LendingPool proxy](sources/InitializableImmutableAdminUpgradeabilityProxy_F4B148/) and the
 > [rUSDCn aToken proxy](sources/InitializableImmutableAdminUpgradeabilityProxy_3a2d44/); the manipulated
-> index/share math lives in the Aave-V3-fork implementations they delegate to (see *The vulnerable code*).
+> index/share math lives in the Aave fork's implementations they delegate to (see *The vulnerable code*).
 
 ---
 
@@ -15,243 +15,161 @@
 
 | | |
 |---|---|
-| **Loss** | ~$4.5M total across markets; this PoC realizes **90.055 WETH** (≈ the WETH borrowed against a fake collateral position, minus dust) |
-| **Vulnerable contract** | `RadiantLendingPool` (Aave-V3 fork) — [`0xF4B1486DD74D07706052A33d31d7c0AAFD0659E1`](https://arbiscan.io/address/0xF4B1486DD74D07706052A33d31d7c0AAFD0659E1) (impl `0x3d4c56cdb97355807157f5c7d4f54957f0e9af44`) |
-| **Vulnerable aToken** | `rUSDCn` — [`0x3a2d44e354f2d88EF6DA7A5A4646fd70182A7F55`](https://arbiscan.io/address/0x3a2d44e354f2d88EF6DA7A5A4646fd70182A7F55) (impl `0x88ef6befef28dc493990be2a108ad7dc8a5124df`) |
-| **Victim** | Radiant Capital USDC.e ("rUSDCn") money market — the newly-listed, near-empty reserve |
+| **Loss** | ~$4.5M in all transactions of the incident. This transaction: a loan of **90.69 WETH** that will never be repaid; **90.055 WETH** of it is profit |
+| **Vulnerable contract** | `rUSDCn`, the share token of the market — [`0x3a2d44e354f2d88EF6DA7A5A4646fd70182A7F55`](https://arbiscan.io/address/0x3a2d44e354f2d88EF6DA7A5A4646fd70182A7F55), with the `AToken` code at `0xc0249d743a17ed44b4f9ee611b51d26ab2e26444` |
+| **Lending pool** | [`0xF4B1486DD74D07706052A33d31d7c0AAFD0659E1`](https://arbiscan.io/address/0xF4B1486DD74D07706052A33d31d7c0AAFD0659E1), with the `LendingPool` code at `0xd1b589c00c940c4c3f7b25e53c8d921c44ef9140` |
+| **Victim** | The WETH market, which gave the loan. The attacker used the new and still empty USDC market to cheat it |
 | **Attacker EOA** | [`0x826d5f4d8084980366f975e10db6c4cf1f9dde6d`](https://arbiscan.io/address/0x826d5f4d8084980366f975e10db6c4cf1f9dde6d) |
 | **Attacker contract** | [`0x39519c027b503f40867548fb0c890b11728faa8f`](https://arbiscan.io/address/0x39519c027b503f40867548fb0c890b11728faa8f) |
 | **Attack tx** | [`0x1ce7e9a9e3b6dd3293c9067221ac3260858ce119ecb7ca860eac28b2474c7c9b`](https://explorer.phalcon.xyz/tx/arbitrum/0x1ce7e9a9e3b6dd3293c9067221ac3260858ce119ecb7ca860eac28b2474c7c9b) |
 | **Chain / block / date** | Arbitrum / fork at **166,405,686** / **2024-01-02** |
 | **Compiler** | Pool/aToken: Solidity **v0.8.12** (optimizer, 1000 runs); USDC: v0.6.12 |
-| **Bug class** | Empty-market share-price (liquidityIndex) manipulation → `rayDiv`/`rayMul` rounding drain (a precision/"known Aave-fork" attack) |
+| **Bug class** | `AToken.burn()` rounds the number of burned shares to the **nearest** number instead of up. In an empty market, one share can be worth 271,800 USDC |
 
 ---
 
 ## TL;DR
 
-Radiant is an Aave-V3 fork. Each reserve tracks a `liquidityIndex` (a RAY-scaled, 1e27 share price): a
-depositor's true balance is `scaledBalance · liquidityIndex / RAY`, and shares are minted with
-`scaledAmount = amount.rayDiv(index)`. When a brand-new market has been **emptied down to 1 wei of
-underlying** (and therefore ~1 scaled share), the flash-loan **premium** that the pool pockets is
-divided across that single share, so `liquidityIndex` explodes from `1e27` to **`2.718e38`** — roughly
-**2.7×10¹¹** its normal value.
+Radiant is a copy of the lending protocol **Aave V2**. If you deposit USDC, you get shares. If you withdraw USDC, shares are burned. The number of
+burned shares is **rounded to the nearest whole number**: 1.49 becomes 1.
 
-At that absurd index, the rounding direction of `rayDiv` (round-half-up on the **mint** side) versus
-`rayMul` (truncate on the **burn/withdraw** side) is no longer a sub-wei nuisance — it is worth **half a
-liquidityIndex of underlying per operation**. The attacker exploits this by repeatedly depositing 1 index
-worth and withdrawing **1.5 index** worth (`271,800,000,001` in, `407,700,000,000` out per cycle),
-draining the reserve's real USDC. With the manipulated index also inflating the *value* of its tiny
-scaled deposit, the attacker registers a gigantic phantom collateral balance and **borrows 90.69 WETH**
-out of the rWETH reserve against it, then walks away.
+Normally one share is worth a tiny fraction of a cent. In a new, empty market the attacker made one share worth **271,800 USDC**:
 
-The whole sequence is wrapped in an Aave V3 flash loan of 3,000,000 USDC, so it needs **no upfront
-capital** beyond gas.
+1. They deposit 2,000,000 USDC and withdraw all but **one share** ([output.txt:461](output.txt)).
+2. They take 151 flash loans from this market. Each one pays a fee of 1,800 USDC to all shareholders, and there is only one share. Now it is worth
+   151 × 1,800 = 271,800 USDC ([output.txt:11008](output.txt)).
+3. They borrow **90.69 WETH** against this share ([output.txt:11244](output.txt)). So far, the loan is fairly covered: the USDC is really in the market.
+4. A helper contract deposits 2 shares' worth and withdraws 1.5 shares' worth. Only **1** share is burned ([output.txt:11521](output.txt)). It
+   repeats this 19 times, until the USDC market is empty.
+5. So the attacker has all their USDC back. Their first share still counts as 271,800 USDC of collateral, but nothing is behind it. They keep the WETH.
+
+After the flash loan fee, **90.055 WETH** is left.
 
 ---
 
-## Background — how an Aave-V3-fork reserve accounts value
+## Background — how an Aave V2 fork counts deposits
 
-Radiant's `LendingPool` and its `rUSDCn` aToken are a near-verbatim Aave V3 fork. The relevant model:
+(Radiant is based on Aave **V2**. Version 3 works in the same way at this point.)
 
-- **Scaled balances.** The aToken does not store your nominal balance; it stores a *scaled* balance.
-  Your real balance is reconstructed on the fly as `scaledBalance.rayMul(liquidityIndex)`. Conversely,
-  when you deposit `amount`, the pool mints `amount.rayDiv(liquidityIndex)` shares.
-- **`liquidityIndex`** starts at `RAY = 1e27` and only ever **grows**, accruing interest and — crucially
-  for this exploit — **flash-loan premiums**. The premium a flash loan pays is added to the reserve and
-  the index is bumped by `premium.rayDiv(totalScaledSupply)` worth of value-per-share.
-- **`rayDiv` / `rayMul`** are fixed-point ops with **opposite rounding**. `rayDiv` (used on the
-  *mint*/credit side) rounds half **up**; `rayMul` (used on the *burn*/debit side) **truncates** down.
-  Under a normal index (~1e27) the gap between them is at most ~0.5 wei — economically irrelevant. Under
-  a manipulated index of `2.7e38` the same half-unit gap is worth `~index/2 ≈ 1.36e38 / 1e27 ≈ 1.36e11`
-  units of underlying per call.
+Each market has a number, the `liquidityIndex`. It says how much one share is worth:
 
-The on-chain facts at the fork block that make this reachable:
+- `shares = amount ÷ index`
+- `amount = shares × index`
 
-| Parameter | Value |
-|---|---|
-| `rUSDCn` (USDC.e) reserve | Freshly (re)listed, near-empty |
-| Reserve `liquidityIndex` (start) | `1e27` (pristine) |
-| USDC the reserve holds before the attack's deposit | ≈ **0** (empty market) |
-| Flash-loan premium rate | **0.09%** ⇒ 1,800 USDC per 2,000,000 USDC loan (`1.8e9`) |
-| Available rWETH liquidity to borrow | `25,847.16 WETH` reported to the rate strategy ([output.txt L11221](output.txt)) |
+The index starts at 1 and grows slowly, because borrowers pay interest. Fees from flash loans are added to it as well: each fee is divided by the number of
+shares.
 
-The "empty market + flash-loan-premium index inflation" combination is the entire game: with only ~1
-scaled share in the reserve, every premium is divided by ~1, so the index ratchets up by a whole
-`1.8e36` per flash loan.
+The contracts store the index with 27 decimal places (`1e27` means 1). USDC has 6 decimal places, so at index 1 a share is worth 0.000001 USDC. A rounding error of half
+a share isn't a problem then.
+
+| USDC market | Before the attack | After 151 flash loans |
+|---|---:|---:|
+| Shares | 0 | **1** |
+| Index | 1 | 271,800,000,001 |
+| Value of one share | 0.000001 USDC | **271,800 USDC** |
+| Rounding error of half a share | 0.0000005 USDC | **135,900 USDC** |
 
 ---
 
 ## The vulnerable code
 
-The contracts checked into `sources/` are only the **proxies** — the Radiant pool at `0xF4B148…` is an
-`InitializableImmutableAdminUpgradeabilityProxy` whose fallback `delegatecall`s every call into the
-implementation:
-
-```solidity
-// sources/InitializableImmutableAdminUpgradeabilityProxy_794a61/..._upgradeability_Proxy.sol:17-44
-fallback() external payable {
-    _fallback();
-}
-...
-function _delegate(address implementation) internal {
-    assembly {
-        ...
-        let result := delegatecall(gas(), implementation, 0, calldatasize(), 0, 0)
-        ...
-    }
-}
-```
-
-([Proxy.sol:17-44](sources/InitializableImmutableAdminUpgradeabilityProxy_794a61/aave_core-v3_contracts_dependencies_openzeppelin_upgradeability_Proxy.sol#L17-L44))
-
-The exploitable logic therefore lives in the Aave-V3-fork implementation the pool delegates to
-(`0x3d4c56cdb97355807157f5c7d4f54957f0e9af44` for the pool, `0x88ef6befef28dc493990be2a108ad7dc8a5124df`
-for the aToken). The decisive pieces — confirmed by the trace's `mint`/`burn(…, index)` calls and
-`ReserveDataUpdated(liquidityIndex)` events — are the standard Aave V3 routines:
+The verified source of the share token isn't in the `sources/` folder, which has only the proxies. The patch folder contains it, and the original lines are visible in
+[patch/fix.diff](patch/fix.diff).
 
 ### 1. The aToken mints/burns scaled shares with index-dependent rounding
 
 ```solidity
-// ScaledBalanceTokenBase.sol (Aave V3 fork)
-function _mintScaled(address caller, address onBehalfOf, uint256 amount, uint256 index) internal {
-    uint256 amountScaled = amount.rayDiv(index);   // ← rayDiv rounds HALF-UP (credit side)
+function burn(address user, address receiverOfUnderlying, uint256 amount, uint256 index) external override onlyLendingPool {
+    uint256 amountScaled = amount.rayDiv(index);                         // ⚠️ 1.4999… shares become 1
+    require(amountScaled != 0, Errors.CT_INVALID_BURN_AMOUNT);
+    _burn(user, amountScaled);
+
+    IERC20(_underlyingAsset).safeTransfer(receiverOfUnderlying, amount);  // the full amount is paid
     ...
-}
-function _burnScaled(address user, address target, uint256 amount, uint256 index) internal {
-    uint256 amountScaled = amount.rayDiv(index);   // burn path also rayDiv, but value
-    ...                                            //   reconstruction uses rayMul (truncate)
-}
 ```
 
-The trace shows exactly these calls with `index = 2.718e38`:
-- `rUSDCn::mint(Helper, 543600000002, 271800000000999999999999998631966035920)` ([output.txt L11342](output.txt))
-- `rUSDCn::burn(Helper, Helper, 407700000000, 271800000000999999999999998631966035920)` ([output.txt L11521](output.txt))
-
-### 2. `rayDiv` vs `rayMul` — opposite rounding (Aave `WadRayMath`)
+### 2. `rayDiv` rounds to the nearest number
 
 ```solidity
-// WadRayMath.sol (Aave V3 fork)
-function rayMul(uint256 a, uint256 b) internal pure returns (uint256) {
-    // (a*b + HALF_RAY) / RAY  → effectively truncates the *withdrawable* value down
-    return (a * b + HALF_RAY) / RAY;
-}
 function rayDiv(uint256 a, uint256 b) internal pure returns (uint256) {
-    // (a*RAY + b/2) / b  → rounds the *minted shares* up (half-up)
-    return (a * RAY + b / 2) / b;
+    uint256 halfB = b / 2;
+    ...
+    return (a * RAY + halfB) / b;     // adds one half before it cuts off the decimals
 }
 ```
+([WadRayMath.sol:103-110](patch/src/contracts/lending/libraries/math/WadRayMath.sol#L103-L110))
 
-At a normal index these two differ by ≤0.5 wei. At `index = 2.7e38`, the half-RAY/`b/2` rounding term is
-worth ~`index/2 / RAY ≈ 1.36e11` units of underlying — so a single deposit/withdraw round-trip nets the
-attacker free underlying.
+`mint()` uses the same function. So a deposit of just over half a share would also give a whole share. The attacker didn't use this side.
 
 ### 3. The pool credits flash-loan premiums into the index
 
-```solidity
-// FlashLoanLogic / ReserveLogic.cumulateToLiquidityIndex (Aave V3 fork)
-// premium is added to the reserve and the index is bumped:
-//   liquidityIndex += premium.rayDiv(scaledTotalSupply)   (conceptually)
-```
-
-The trace makes this unmistakable: with the reserve emptied to 1 scaled share, each
-`RadiantLendingPool::flashLoan(USDC, 2,000,000e6)` pays a `1,800e6` premium and the index jumps by
-`1.8e36`:
-
-```
-ReserveDataUpdated(... liquidityIndex: 1.8e36)   // after FL #1   (output.txt L508)
-ReserveDataUpdated(... liquidityIndex: 3.6e36)   // after FL #2   (output.txt L578)
-ReserveDataUpdated(... liquidityIndex: 5.4e36)   // after FL #3   (output.txt L648)
-...                                              // +1.8e36 each
-ReserveDataUpdated(... liquidityIndex: 2.718e38) // after FL #151  (output.txt L155)
-```
+Each flash loan of 2,000,000 USDC costs 1,800 USDC (0.09%). With one share in the market, the whole fee goes to this share. The trace shows the
+index after each loan: `1.8e36`, `3.6e36`, `5.4e36`, … up to `2.718e38` ([output.txt:508](output.txt), [:578](output.txt), [:11008](output.txt)).
 
 ---
 
 ## Root cause
 
-A reserve's share price (`liquidityIndex`) is allowed to be driven to an arbitrary, attacker-chosen
-magnitude **on an empty market**, after which the standard fixed-point rounding asymmetry between the
-mint path (`rayDiv`, half-up) and the withdraw path (`rayMul`, truncate) becomes a large, repeatable
-profit per operation. Concretely, three design facts compose:
+**When somebody withdraws, the burned shares must be worth at least as much as the money that leaves.** Rounding to the nearest number breaks this rule
+in half of all cases. The user can choose the amount, so they choose the best case: just under 1.5 shares.
 
-1. **The market can be emptied to 1 wei / ~1 scaled share.** The attacker deposits 2,000,000 USDC into
-   the fresh reserve, then withdraws `2,000,000e6 − 1` (`1999999999999`), leaving the reserve holding a
-   single scaled share. ([output.txt L283](output.txt), withdraw of `1.999e12`.)
-2. **Flash-loan premiums inflate `liquidityIndex` without bound when the share base is ~1.** Because the
-   index is bumped by `premium / scaledTotalSupply`, dividing the `1,800 USDC` premium by ~1 share adds a
-   whole `1.8e36` to the index. 151 self-funded flash loans take the index from `1e27` to `2.718e38`.
-3. **`rayDiv` (mint, round-up) and `rayMul` (withdraw, truncate) diverge by ~`index/2` at that scale.**
-   With the index at `2.718e38`, the rounding gap is worth ~`1.36e11` underlying. The attacker harvests
-   it by depositing one index worth and withdrawing **1.5×** that amount each cycle.
+The high index makes this error large. It is a precondition, but not a theft by itself:
 
-The same inflated index also re-prices the attacker's residual scaled balance into an enormous phantom
-collateral value, which is what lets the final `borrow(WETH, 90.69e18)` succeed against a position that
-holds essentially no real assets.
+- To raise the index, the attacker **paid** the fees: 271,800 USDC. The money was in the market, and the share was really worth that much.
+- Without step 4 they would have a normal loan with good collateral. They would have to leave 2,271,800 USDC behind for 90.69 WETH (about $209,000).
 
-This is the canonical "Aave-fork empty-market index manipulation / rounding" class — the exact reason
-Aave V3 itself seeds a non-zero initial reserve and treats freshly-listed markets as high-risk.
+The rounding error gives them this USDC back without burning the share that covers the loan.
+
+An empty market is dangerous for a second reason: only there can a single person own all shares and reduce them to one.
 
 ---
 
 ## Preconditions
 
-- A **freshly listed / empty reserve** whose `liquidityIndex` is still `1e27` and whose scaled supply can
-  be driven to ~1 share by the attacker (deposit-then-withdraw-to-1). The rUSDCn (USDC.e) market met this.
-- A **non-zero flash-loan premium** that is credited into the reserve index, plus the ability to
-  flash-loan the reserve's own asset repeatedly (Radiant's own pool exposes `flashLoan`; the PoC calls it
-  151 times — [output.txt L244+](output.txt)).
-- Enough flash-loanable USDC to round-trip deposits/withdrawals — supplied here by an **Aave V3 flash loan
-  of 3,000,000 USDC** ([output.txt L35](output.txt)); fully repaid in-transaction, so **no upfront
-  capital**.
-- A reserve with **borrowable liquidity to extract** (here the rWETH reserve, `25,847 WETH` available).
+- **A new market without deposits.** Radiant had just added this USDC market.
+- **It already counts as collateral** for loans in other markets.
+- **Its flash loan fees go into the index.**
+- **Money for a moment:** 3,000,000 USDC from an Aave flash loan.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures are taken directly from `ReserveDataUpdated`, `mint`/`burn`, `Borrow` and `Swap` events in
-[output.txt](output.txt).
-
-| # | Step | What happens | `liquidityIndex` (USDC reserve) | Evidence |
-|---|------|--------------|-------------------------------:|----------|
-| 0 | **Outer Aave flash loan** | Borrow **3,000,000 USDC** (premium-free path via the AddDebtSwapAdapter flash-borrower) to fund the whole attack | `1e27` | [L35](output.txt) |
-| 1 | **Seed deposit** | `deposit(USDC, 2,000,000e6)` into the empty rUSDCn reserve | `1e27` | [L62, L92](output.txt) |
-| 2 | **Empty to 1 wei** | `withdraw(USDC, 1,999,999,999,999)` — leaves the reserve with **1 scaled share** | `1e27` | [L283, L461](output.txt) |
-| 3 | **Pump the index ×151** | Loop: `RadiantLendingPool.flashLoan(USDC, 2,000,000e6)` — each `1,800e6` premium ÷ ~1 share bumps the index by `1.8e36` | `1.8e36 → 3.6e36 → … → 2.718e38` | [L508…L155](output.txt) |
-| 4 | **Siphon via rounding** | 19× `deposit(271,800,000,001)` then `withdraw(407,700,000,000)` from the `HelperExploit`: put **1 index** in, pull **1.5 index** out, harvesting the `rayDiv`/`rayMul` gap until the reserve's real USDC is drained | `2.718e38` (flat) | [L11293, L11478](output.txt) |
-| 5 | **Phantom-collateral borrow** | The inflated index re-prices the attacker's tiny scaled balance as huge collateral → `borrow(WETH, 90,690,695,360,221,284,999)` = **90.69 WETH** out of the rWETH reserve | — | [L11023, L11244](output.txt) |
-| 6 | **Cash out & repay** | Swap 2 WETH↔USDC on the Uni-V3 WETH/USDC pool to settle USDC, repay the 3,000,000 USDC Aave loan + premium | — | [L18300, L18332](output.txt) |
-| 7 | **Profit** | Exploiter WETH balance ends at **90.0554 WETH** (`90055430124388189263`) | — | [tail of output.txt](output.txt) |
+| # | Step | Trace | Amount |
+|---|---|---|---:|
+| 1 | Flash loan from Aave | [:46](output.txt) | 3,000,000 USDC |
+| 2 | Deposit in the empty market | [:238](output.txt) | 2,000,000 USDC |
+| 3 | First flash loan from Radiant. During this loan: send 2,000,000 USDC to the market as a gift, then withdraw all but one share | [:250-461](output.txt) | 1 share is left |
+| 4 | 150 more flash loans | [:529-11018](output.txt) | 1,800 USDC fee each |
+| 5 | Borrow WETH against the one share | [:11206-11244](output.txt) | **90.69 WETH** |
+| 6 | Helper: 19 rounds of deposit and withdrawal | [:11275-18266](output.txt) | +2,271,800 USDC |
+| 7 | Change a little WETH for the Aave fee | [:18303-18359](output.txt) | 0.635 WETH → 1,500 USDC |
+| 8 | Repay Aave | [:18397](output.txt) | 3,001,500 USDC |
 
 ### The rounding gap, made concrete
 
-After step 3 the index is fixed at `I = 271800000000999999999999998631966035920 ≈ 2.718e38`. In the
-siphon loop the attacker repeatedly:
+One share is worth 271,800 USDC. The rounds of step 6 look like this:
 
-- **Deposits** `271,800,000,001` underlying (≈ `I/RAY` rounded up = 1 share). `scaledMinted = 271.8e9.rayDiv(I) ≈ 1` (rounds **up**).
-- **Withdraws** `407,700,000,000` = **1.5 ×** the deposit. Because withdrawable value is reconstructed
-  with `rayMul` (truncate) and the shares were over-credited on the way in, the reserve hands back more
-  underlying than the attacker truly owns.
+| Round | Deposit | Shares received | Withdrawal | In shares | Burned | Shares left |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 543,600 | 2 | 407,700 | 1.4999… | **1** | 1 |
+| 2 to 18 | 271,800 each | 1 | 407,700 each | 1.4999… | **1** | 1 |
+| 19 | 271,800 | 1 | 369,200 (all that is left) | 1.36 | **1** | 1 |
 
-Net per cycle: ≈ `+135,900,000,000` underlying USDC drained, repeated until the reserve's USDC balance
-falls to ~0. The trace shows the reserve's USDC balance ticking down across cycles, e.g.
-`USDC.balanceOf(rUSDCn)` returning `2,271,800,000,001` early ([L11291](output.txt)) and `0` at the end of
-the siphon ([L18283](output.txt)).
+From round 2 on, each round costs 271,800 USDC and returns 407,700 USDC. Together the helper pays in 5,436,000 USDC and takes out 7,707,800 USDC. The difference is
+2,271,800 USDC. This is **exactly what the attacker had put into the market**: 2,000,000 USDC as a gift and 271,800 USDC in fees.
+
+So no other USDC depositor lost money here, because there were none. The loss is in the WETH market.
 
 ### Profit / loss accounting
 
-| Item | Amount |
-|---|---:|
-| Exploiter WETH before | **0.000000** WETH |
-| Borrowed WETH (against phantom collateral) | 90.690695 WETH |
-| WETH spent settling the outer USDC flash loan (swap leg) | ~0.635 WETH (net of the 2 WETH in / 1.365 WETH back swaps) |
-| **Exploiter WETH after** | **90.055430** WETH |
-| **Net profit (this PoC leg)** | **+90.0554 WETH** |
-
-The borrowed WETH is debt that Radiant's lenders are left holding against a position with no real
-collateral — i.e., a direct loss to the protocol's WETH suppliers, on top of the drained USDC reserve.
-The full incident across all manipulated markets totaled ~$4.5M.
+| Item | WETH | USDC |
+|---|---:|---:|
+| Gift and fees for the empty market | | −2,271,800 |
+| Taken back through the rounding error | | +2,271,800 |
+| Loan, never repaid | +90.6907 | |
+| Fee of the Aave flash loan | −0.6353 | |
+| **Profit** | **+90.0554** | **0** |
 
 ---
 
@@ -262,109 +180,62 @@ The full incident across all manipulated markets totaled ~$4.5M.
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker contract"
-    participant AV as "Aave V3 Pool"
-    participant RP as "Radiant LendingPool"
-    participant RU as "rUSDCn (aToken)"
-    participant RW as "rWETH reserve"
-    participant UNI as "Uni-V3 WETH/USDC"
+    actor A as Attacker
+    participant H as Helper contract
+    participant U as USDC market (empty)
+    participant W as WETH market
 
-    A->>AV: flashLoan 3,000,000 USDC
-    Note over AV,A: executeOperation() — no upfront capital
-
-    rect rgb(255,243,224)
-    Note over A,RU: Step 1-2 — empty the fresh market
-    A->>RP: deposit(USDC, 2,000,000e6)
-    A->>RP: withdraw(USDC, 1,999,999,999,999)
-    Note over RU: reserve left with 1 scaled share<br/>liquidityIndex = 1e27
+    A->>U: deposit 2,000,000 USDC
+    A->>U: leave 1 share, the USDC stays as a gift
+    loop 151 flash loans
+        A->>U: pay a fee of 1,800 USDC
     end
-
-    rect rgb(255,235,238)
-    Note over A,RP: Step 3 — pump liquidityIndex ×151
-    loop 151 times
-        A->>RP: flashLoan(USDC, 2,000,000e6)
-        Note over RP: premium 1,800 USDC / ~1 share<br/>index += 1.8e36
+    Note over U: 1 share = 271,800 USDC
+    A->>W: borrow against this share
+    W-->>A: 90.69 WETH
+    loop 19 rounds
+        H->>U: deposit, own 2 shares
+        H->>U: withdraw 407,700 USDC (1.4999 shares)
+        Note over U: burns only 1 share
     end
-    Note over RU: liquidityIndex = 2.718e38
-    end
-
-    rect rgb(227,242,253)
-    Note over A,RU: Step 4 — harvest rayDiv/rayMul gap
-    loop 19 cycles (HelperExploit)
-        A->>RP: deposit(USDC, 271,800,000,001)
-        A->>RP: withdraw(USDC, 407,700,000,000)
-        Note over RU: pull 1.5x what was put in
-    end
-    Note over RU: reserve USDC drained to ~0
-    end
-
-    rect rgb(232,245,233)
-    Note over A,RW: Step 5-6 — borrow & cash out
-    A->>RP: borrow(WETH, 90.69e18)
-    RP->>RW: transferUnderlyingTo(attacker, 90.69 WETH)
-    A->>UNI: swap to settle USDC
-    A->>AV: repay 3,000,000 USDC + premium
-    end
-
-    Note over A: Net +90.0554 WETH
+    Note over U: 0 USDC left, but the share<br/>of the attacker still counts
+    A->>A: keep 90.055 WETH
 ```
 
 ### Reserve `liquidityIndex` evolution
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pristine
-    Pristine: "Pristine reserve<br/>liquidityIndex = 1e27<br/>USDC held ~ 0"
-    Emptied: "Emptied to 1 share<br/>deposit 2,000,000 then<br/>withdraw 1,999,999,999,999"
-    Pumped: "Index pumped<br/>+1.8e36 per flash loan x151<br/>liquidityIndex = 2.718e38"
-    Drained: "USDC drained<br/>deposit 1 index / withdraw 1.5 index<br/>x19 cycles -> balance ~ 0"
-    Borrowed: "Phantom collateral<br/>borrow 90.69 WETH<br/>against ~0 real assets"
-
-    Pristine --> Emptied: "seed + withdraw-to-1"
-    Emptied --> Pumped: "151 self-funded flash loans"
-    Pumped --> Drained: "rayDiv/rayMul rounding harvest"
-    Drained --> Borrowed: "inflated index = huge collateral"
-    Borrowed --> [*]: "+90.0554 WETH"
+flowchart LR
+    I0["Many shares<br/>1 share = 0.000001 USDC"] --> I1["1 share is left"]
+    I1 --> I2["Fee 1<br/>1 share = 1,800 USDC"]
+    I2 --> I3["Fee 2<br/>1 share = 3,600 USDC"]
+    I3 --> I4["Fee 151<br/>1 share = 271,800 USDC"]
+    style I4 fill:#fff3e0,stroke:#ef6c00
 ```
 
 ### Why the rounding becomes profitable
 
 ```mermaid
 flowchart TD
-    Start(["Empty reserve, liquidityIndex = 1e27"]) --> Empty["Deposit 2,000,000 USDC, withdraw 1,999,999,999,999<br/>=> 1 scaled share remains"]
-    Empty --> Pump{"151x flashLoan(USDC, 2,000,000e6)"}
-    Pump -->|"premium 1,800 USDC / ~1 share"| Idx["liquidityIndex = 2.718e38"]
-    Idx --> Gap["rayDiv (mint, round half-up)<br/>vs rayMul (withdraw, truncate)<br/>gap ~ index/2 ~ 1.36e11 underlying"]
-    Gap --> Loop["deposit 271,800,000,001<br/>withdraw 407,700,000,000 (1.5x)"]
-    Loop --> Drain(["Reserve USDC drained to ~0"])
-    Idx --> Coll["Attacker's 1 scaled share<br/>re-priced as huge collateral"]
-    Coll --> Borrow(["borrow 90.69 WETH against phantom value"])
-
-    style Idx fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Gap fill:#fff3e0,stroke:#ef6c00
-    style Drain fill:#c8e6c9,stroke:#2e7d32
-    style Borrow fill:#c8e6c9,stroke:#2e7d32
+    W["Withdraw 407,700 USDC<br/>= 1.4999 shares"] --> R{{"Round which way?"}}
+    R -- "nearest (the bug)" --> B1["Burn 1 share,<br/>worth 271,800 USDC"]
+    B1 --> G(["135,900 USDC too much is paid out"])
+    R -- "up (the fix)" --> B2["Burn 2 shares,<br/>worth 543,600 USDC"]
+    B2 --> S(["The user can't win anything"])
+    style B1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style G fill:#ffcdd2,stroke:#c62828
+    style B2 fill:#c8e6c9,stroke:#2e7d32
+    style S fill:#c8e6c9,stroke:#2e7d32
 ```
 
 ---
 
 ## Remediation
 
-1. **Seed every new reserve before it is usable.** Aave V3's own mitigation: on listing a market, deposit
-   a small amount of underlying from the treasury so `scaledTotalSupply` can never be driven to ~1 share.
-   A non-trivial share base makes `premium / scaledTotalSupply` a sub-wei index bump instead of `1.8e36`.
-2. **Do not credit flash-loan premiums into `liquidityIndex` on a near-empty reserve.** Either skip the
-   index bump when `scaledTotalSupply` is below a floor, or route premiums to the treasury rather than to
-   the per-share index.
-3. **Bound `liquidityIndex` growth per transaction / per block.** A reserve index that 271-billion-times
-   itself inside a single transaction is unambiguously an attack; cap the per-call/per-block index delta
-   and revert otherwise.
-4. **Make the share-math rounding conservative *for the protocol*.** Mint shares with round-**down**
-   (`rayDiv` floored) and reconstruct withdrawable value with round-down (`rayMul` truncate) so any
-   residual rounding always favors the pool, never the user — eliminating the per-operation harvest.
-5. **Disallow `deposit`/`withdraw`/`flashLoan` interleaving that empties a reserve to a single share.**
-   Enforce a minimum reserve liquidity / minimum scaled supply invariant, and consider a same-block
-   deposit-then-borrow guard for freshly seeded positions.
+1. **Round against the user.** Round up when shares are burned and down when they are created. This is the fix below.
+2. **Never open an empty market.** Deposit a small amount first and never withdraw it. Then nobody can reduce the market to one share.
+3. **Activate a market last.** First add the deposits, then allow loans and collateral.
+4. **Limit how much the index can grow** in one transaction. A factor of 271 billion is never normal.
 
 ---
 
@@ -408,8 +279,7 @@ are unchanged.
 +	}
 ```
 
-**Why it stops the exploit.** The share conversion that mattered is in `burn`, not in a `rayMul`
-reconstruction: with the index at `271800000000999999999999998631966035920`, the helper's withdrawal of
+**Why it stops the exploit.** The share conversion that mattered is in `burn`: with the index at `271800000000999999999999998631966035920`, the helper's withdrawal of
 `407,700,000,000` USDC is 1.49999… shares, which the original half-up `rayDiv` rounds to **1** share
 burned. With `rayDivCeil` it burns **2**. In the replayed attack the helper deposits `543,600,000,002`
 (2 shares), withdraws `407,700,000,000` (now burning both shares), deposits `271,800,000,001` (1 share)
@@ -433,11 +303,7 @@ the rounding rules Aave adopted in v3.5 (`TokenMath`: mint `rayDivFloor`, burn `
 One deviation: Radiant's `balanceOf` still rounds half up, so a full withdrawal can ask for up to half a
 wei more than the shares are worth, and the rounded-up burn could exceed the balance. `burn` therefore
 caps the shares at the user's scaled balance (the pool already requires `amount <= balanceOf`, so the
-cap is worth under 1 wei). Two corrections to the sections above: at the fork block the pool proxy
-delegated to LendingPool `0xd1b589c00c940c4c3f7b25e53c8d921c44ef9140` and rUSDCn to AToken
-`0xc0249d743a17ed44b4f9ee611b51d26ab2e26444` (the `0x3d4c56cd…` pool and `0x88ef6bef…` aToken implementations in
-*Key info* were only set later, in October and May 2024); and the original `mint` and `burn` both call
-`rayDiv`, which rounds half up (the burn side does not truncate).
+cap is worth under 1 wei).
 
 **Verified with Foundry.** The patched AToken is in
 [patch/src/contracts/lending/tokenization/AToken.sol](patch/src/contracts/lending/tokenization/AToken.sol)

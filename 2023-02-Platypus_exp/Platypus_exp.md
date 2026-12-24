@@ -1,10 +1,13 @@
-# Platypus Finance Exploit — Flawed LP-Collateral Pricing in `PlatypusTreasure` (`_getLPUnitPrice`)
+# Platypus Finance Exploit — `emergencyWithdraw()` Checks Solvency Before the Collateral Leaves
 
-> **Vulnerability classes:** vuln/oracle/price-manipulation · vuln/logic/price-calculation
+> **Vulnerability classes:** vuln/logic/incorrect-order-of-operations · vuln/logic/wrong-order
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
-> Verified vulnerable source: [PlatypusTreasure](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol),
+> Vulnerable source: `MasterPlatypusV4` at
+> [`0xc007f27b…6ec7`](https://snowtrace.io/address/0xc007f27b757a782c833c568f5851ae1dfe0e6ec7#code), shown against
+> its fix in [patch/fix.diff](patch/fix.diff). The lending side is
+> [PlatypusTreasure](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol), and the stableswap is
 > [Pool](sources/Pool_359e51).
 
 ---
@@ -13,53 +16,33 @@
 
 | | |
 |---|---|
-| **Loss** | ~$8.5M — the attacker borrowed **41,794,533 USP** of unbacked debt against 44M USDC of LP collateral, then withdrew the collateral and swapped the USP into the stableswap pool's other reserves (USDC/USDC.e/USDT/USDT.e/BUSD/DAI.e). Final attacker balances: **USP 33,044,533**, plus **2,403,762 USDC**, **1,946,900 USDC.e**, **1,552,550 USDT**, **1,217,581 USDT.e**, **687,369 BUSD**, **691,984 DAI.e** ([output.txt tail](output.txt)). |
-| **Vulnerable contract** | `PlatypusTreasure` impl — [`0xbcd6796177aB8071F6a9ba2C3e2E0301Ee91BEf5`](https://snowtrace.io/address/0xbcd6796177aB8071F6a9ba2C3e2E0301Ee91BEf5#code) (proxy `0x061da45081ACE6ce1622b9787b68aa7033621438`) |
+| **Loss** | ~$8.5M — the attacker borrowed **41,794,533 USP** against 44M USDC of LP collateral, took the collateral back while the debt stayed open, and swapped part of the USP into the stableswap pool's other reserves (USDC/USDC.e/USDT/USDT.e/BUSD/DAI.e). Final attacker balances: **USP 33,044,533**, plus **2,403,762 USDC**, **1,946,900 USDC.e**, **1,552,550 USDT**, **1,217,581 USDT.e**, **687,369 BUSD**, **691,984 DAI.e** ([output.txt tail](output.txt)). |
+| **Vulnerable contract** | `MasterPlatypusV4` impl — [`0xc007f27b757a782c833c568f5851ae1dfe0e6ec7`](https://snowtrace.io/address/0xc007f27b757a782c833c568f5851ae1dfe0e6ec7#code) (proxy `0xfF6934aAC9C94E1C39358D4fDCF70aeca77D0AB0`), function `emergencyWithdraw()` |
+| **Lending contract** | `PlatypusTreasure` impl — [`0xbcd6796177aB8071F6a9ba2C3e2E0301Ee91BEf5`](https://snowtrace.io/address/0xbcd6796177aB8071F6a9ba2C3e2E0301Ee91BEf5#code) (proxy `0x061da45081ACE6ce1622b9787b68aa7033621438`). It worked as designed |
 | **Victim pool / vault** | Platypus main stableswap `Pool` `0x66357dCaCe80431aee0A7507e2E361B7e2402370` (drained of multi-asset liquidity) + `PlatypusTreasure` (left with unbacked USP debt) |
 | **Attacker EOA / contract** | Attack contract `ContractTest` `0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496` (live EOA `0x3534…` per PeckShield) |
 | **Attack tx** | [`0x1266a937c2ccd970e5d7929021eed3ec593a95c68a99b4920c2efa226679b430`](https://snowtrace.io/tx/0x1266a937c2ccd970e5d7929021eed3ec593a95c68a99b4920c2efa226679b430) |
 | **Chain / block / date** | Avalanche / fork block **26,343,613** / Feb 16, 2023 |
 | **Compiler** | PlatypusTreasure **Solidity v0.8.15**, optimizer **enabled (1)**, **200 runs** (per [_meta.json](sources/PlatypusTreasure_bcd679/_meta.json)); PoC compiles with Solc 0.8.34, `evm_version = cancun` |
-| **Bug class** | Over-valued LP collateral — `_getLPUnitPrice` prices an LP token off the pool's `liability` rather than its `cash`, letting a borrower mint USP against inflated collateral, withdraw the underlying, and leave the debt unbacked |
+| **Bug class** | Check in the wrong order — `emergencyWithdraw()` asks whether the borrower is solvent while the collateral is still there, then hands the collateral back |
 
 ---
 
 ## TL;DR
 
-`Platypus` is an Avalanche stableswap whose `Pool` mints LP-asset tokens (`LPUSDC`, etc.), and a sister
-contract `PlatypusTreasure` accepts those LP tokens (staked in `MasterPlatypus`) as collateral to borrow
-the protocol stablecoin **USP**. The treasure prices each LP token with `_getLPUnitPrice`
-([contracts_lending_PlatypusTreasure.sol:1151-1162](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1151-L1162)),
-which computes `unitPrice = underlyingPrice * liability / totalSupply`.
+Platypus let a borrower take back all of their collateral while the loan was still open. `emergencyWithdraw()` did check that the borrower was solvent, but it checked **before** the collateral left, so the answer was always about a position that was about to stop existing.
 
-1. **`liability` overstates an LP token's redemption value.** The pool's `liability` is the *promised*
-   (deposit + accumulated) liability owed to LPs, **not** the `cash` actually available to redeem an LP
-   token. Under normal conditions `liability ≈ cash`, but the formula uses the wrong accumulator — and the
-   NatSpec even admits *"Withdrawal loss is not considered here"* ([:1158-1159](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1158-L1159)).
-   The collateral valuation is therefore decoupled from what `Pool.withdraw` will actually pay out.
+Platypus is a stableswap on Avalanche. Depositors receive LP tokens and can stake them in `MasterPlatypus`. A second contract, `PlatypusTreasure`, lends the stablecoin **USP** against those staked LP tokens. The LP tokens never move to Treasure. Treasure asks `MasterPlatypus` how much the user has staked, each time it needs to know.
 
-2. **`borrow()` checks only the borrow-limit, not whether the collateral can actually be retrieved.**
-   `borrow` ([:525-540](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L525-L540))
-   allows borrowing up to `collateralFactor × collateralUSD`. There is no lock that forces the borrower
-   to keep the LP staked after borrowing.
+The attacker:
 
-3. **The attacker borrowed against the inflated LP price, then pulled the collateral out.** It
-   `Pool.deposit`ed 44M flash-loaned USDC into `LPUSDC`
-   ([output.txt:1649](output.txt)), staked the LP in `MasterPlatypus` (pid 4), read its `borrowLimitUSP`
-   = **41,794,533 USP** ([output.txt:1994-1995](output.txt)), borrowed that full amount
-   ([output.txt:1996](output.txt)), then `Master.emergencyWithdraw` + `Pool.withdraw` to reclaim the
-   original **44,000,100 USDC** ([output.txt:2121](output.txt)). Treasure was left holding an LP debt
-   position backed by nothing.
+1. **Flash-borrowed 44,000,000 USDC** from Aave ([output.txt:1619](output.txt)), deposited it into the Platypus pool ([output.txt:1649](output.txt)) and staked the 44,000,100 LP tokens ([output.txt:1912](output.txt)).
+2. **Borrowed the maximum, 41,794,533 USP** ([output.txt:1996](output.txt)). This was a normal loan: collateral fairly valued at $43.99M, with a 95% limit.
+3. **Called `emergencyWithdraw(4)`** ([output.txt:2064](output.txt)). The function asked Treasure `isSolvent?` ([output.txt:2066](output.txt)). All the LP tokens were still staked, so the answer was yes. Only then did it send them back ([output.txt:2092](output.txt)) and set the stake to zero.
+4. **Redeemed the LP tokens for ~44,000,000 USDC** ([output.txt:2121](output.txt)), enough to repay Aave. The 41.79M USP debt now had no collateral at all.
+5. **Swapped 8.75M of the USP** for USDC, USDC.e, USDT, USDT.e, BUSD and DAI.e in the Platypus pool, taking ~$8.5M of other people's deposits and breaking USP's peg. The other 33.04M USP stayed with the attacker.
 
-4. **The borrowed USP was dumped into the pool.** `swapUSPToOtherToken` swapped **8.75M of the 41.79M
-   USP** through the pool into USDC, USDC.e, USDT, USDT.e, BUSD and DAI.e, draining ~$8.5M of honest
-   multi-asset liquidity and depegging USP. The remaining 33.04M USP was kept.
-
-Net result: the attacker repays the 44M USDC Aave flash loan (with a 22,000 USDC premium) out of the
-recovered collateral, keeps the borrowed **41,794,533 USP** (now worth ~33M after the self-inflicted
-depeg, [output.txt tail](output.txt)) **plus** ~8.5M of drained stablecoins. Profit ≈ **~$8.5M**.
-
----
+Net result: **~$8.5M** in stablecoins, for a flash-loan fee of 22,000 USDC.
 
 ## Background — what Platypus does
 
@@ -74,6 +57,11 @@ against that LP position. The collateral is *not* held by Treasure; Treasure rea
 `MasterPlatypus.getUserInfo(pid, user).amount`
 ([:1094-1101](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1094-L1101)).
 
+This splits one responsibility over two contracts. **Treasure knows the debt; MasterPlatypus controls the
+collateral.** Treasure cannot stop a withdrawal, so every function in MasterPlatypus that releases LP tokens
+has to ask Treasure whether the borrower can afford it. Two functions do: `withdraw()` and
+`emergencyWithdraw()`.
+
 On-chain parameters at the fork block (read from the trace):
 
 | Parameter | Value | Source |
@@ -84,100 +72,92 @@ On-chain parameters at the fork block (read from the trace):
 | `positionView.collateralAmount` (LP) | 44,000,100,592,104 (44,000,100 LP-USDC) | [output.txt:1994-1995](output.txt) |
 | USDC oracle price (`getAssetPrice`) | 99,986,923 (8 dp → $0.99986923) | [output.txt:1937](output.txt) |
 | `LPUSDC.totalSupply` | 48,056,475,516,420 (48.06M LP) | [output.txt:1940](output.txt) |
-| `LPUSDC.liability` | 0x2bb4fe9a931d (12,420,857,602,861 wei / 0.012 LP-liab units) | [output.txt:1944](output.txt) |
+| `LPUSDC.liability` | `0x2bb4fe9a931d` = 48,056,365,650,717 (48.06M USDC), so one LP token is worth 0.999998 USDC | [output.txt:1944](output.txt) |
 | Aave v3 flash loan (USDC) | 44,000,000 USDC, premium 22,000 USDC (0.05%) | [output.txt:1619](output.txt) |
 | MasterPlatypus pid used | 4 (USDC LP) | [output.txt:1912](output.txt) |
 
 The numbers `borrowLimitUSP (41.79M) ≈ collateralUSD (43.99M) × collateralFactor` confirm the
-collateralFactor for LPUSDC ≈ 95%. Treasure allowed borrowing ~95% of an LP position's *valued* worth —
-but that worth was computed from `liability`, not from redeemable `cash`.
+collateralFactor for LPUSDC ≈ 95%. The valuation was fair: the attacker redeemed the same LP tokens for
+~44.0M USDC a moment later.
 
 ---
 
 ## The vulnerable code
 
-### 1. The LP-token price uses `liability`, not `cash` (the root cause)
+### 1. `emergencyWithdraw()` checks first and removes the collateral second (the root cause)
 
 ```solidity
-function _getLPUnitPrice(IAsset _lp) internal view returns (uint256) {
-    uint256 underlyingTokenPrice = oracle.getAssetPrice(IAsset(_lp).underlyingToken());
-    uint256 totalSupply = IAsset(_lp).totalSupply();
+/// @notice Withdraw without caring about rewards. EMERGENCY ONLY.
+function emergencyWithdraw(uint256 _pid) public nonReentrant {
+    PoolInfo storage pool = poolInfo[_pid];
+    UserInfo storage user = userInfo[_pid][msg.sender];
 
-    if (totalSupply == 0) {
-        return underlyingTokenPrice;
-    } else {
-        // Note: Withdrawal loss is not considered here. And it should not been taken into consideration for
-        // liquidation criteria.
-        return (underlyingTokenPrice * IAsset(_lp).liability()) / totalSupply;
+    if (address(platypusTreasure) != address(0x00)) {
+        (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
+        require(isSolvent, 'remaining amount exceeds collateral factor');   // ← nothing has been removed yet
+    }
+
+    // reset rewarder before we update lpSupply and sumOfFactors
+    ...
+    // SafeERC20 is not needed as Asset will revert if transfer fails
+    pool.lpToken.transfer(address(msg.sender), user.amount);                // ← now the collateral leaves
+
+    // update non-dialuting factor
+    pool.sumOfFactors -= user.factor;
+
+    user.amount = 0;                                                        // ← now Treasure would see 0
+    user.factor = 0;
+    user.rewardDebt = 0;
+
+    emit EmergencyWithdraw(msg.sender, _pid, user.amount);
+}
+```
+(`MasterPlatypusV4.sol:578-604` at [`0xc007f27b…6ec7`](https://snowtrace.io/address/0xc007f27b757a782c833c568f5851ae1dfe0e6ec7#code))
+
+The error message says what the check was meant to test: "**remaining** amount exceeds collateral factor".
+At this point the remaining amount is still the full amount.
+
+### 2. `withdraw()` does the same check in the right order
+
+```solidity
+function withdraw(uint256 _pid, uint256 _amount) external override nonReentrant whenNotPaused
+    returns (uint256 reward, uint256[] memory additionalRewards)
+{
+    (reward, additionalRewards) = _withdrawFor(_pid, msg.sender, msg.sender, _amount);   // ← remove first
+
+    if (address(platypusTreasure) != address(0x00)) {
+        (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
+        require(isSolvent, 'remaining amount exceeds collateral factor');                // ← then check
     }
 }
 ```
-([contracts_lending_PlatypusTreasure.sol:1151-1162](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1151-L1162))
+([MasterPlatypusV4.sol:548-561](patch/src/contracts/MasterPlatypusV4.sol#L548-L561))
 
-The comment is the smoking gun: the author *knows* the price ignores withdrawal losses (i.e. the gap
-between what an LP token is *booked* as and what `Pool.withdraw` will actually pay), and chose to price
-collateral off `liability` anyway. An LP token is redeemable for `cash`, not `liability`. When the two
-diverge — which an attacker who simultaneously controls the LP, the borrow, and the swap can engineer —
-Treasure books the collateral at more than its realisable value.
+The two functions sit 17 lines apart with an identical check. Only its position differs. The same attack
+through `withdraw()` would have reverted.
 
-### 2. `borrow()` enforces only the borrow-limit, with no collateral lock
+### 3. `isSolvent` answers correctly for the moment it is asked
 
 ```solidity
-function borrow(ERC20 _token, uint256 _borrowAmount) public {
-    if (marketSetting.borrowPaused == true) revert PlatypusTreasure_BorrowPaused();
-    if (_borrowAmount == 0) revert PlatypusTreasure_InvalidAmount();
-    CollateralSetting storage setting = collateralSettings[_token];
-    _checkCollateralExist(_token);
+function _isSolvent(address _user, ERC20 _token, bool _open)
+    internal view returns (bool solvent, uint256 debtAmount)
+{
+    uint256 debtShare = userPositions[_token][_user].debtShare;
+    if (debtShare == 0) return (true, 0);
 
-    _accrue();
-
-    // calculate borrow limit in USD
-    uint256 borrowLimit = _borrowLimitUSP(msg.sender, _token);
-    // calculate debt amount in USP
-    uint256 debtAmount = _debtAmountUSP(msg.sender, _token);
-
-    // check if the position exceeds borrow limit
-    if (debtAmount + _borrowAmount > borrowLimit) revert PlatypusTreasure_ExceedCollateralFactor();
-    ...
-    // mint USP to user
-    usp.mint(msg.sender, _borrowAmount - borrowFee);
+    debtAmount = (debtShare * (totalDebtAmount + _interestSinceLastAccrue())) / totalDebtShare;
+    solvent = debtAmount <= (_open ? _borrowLimitUSP(_user, _token) : _liquidateLimitUSP(_user, _token));
 }
 ```
-([contracts_lending_PlatypusTreasure.sol:525-575](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L525-L575))
+([contracts_lending_PlatypusTreasure.sol:1073-1086](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1073-L1086))
 
-Nothing here — or anywhere else in `borrow` — prevents the borrower from unstaking the LP from
-`MasterPlatypus` and withdrawing it from the `Pool` in the very same transaction *after* the USP has been
-minted. The borrow-limit check passed at the instant of `borrow`; once the LP is gone the position is
-underwater, but Treasure only re-checks solvency on the *next* user interaction with that position.
-
-### 3. `_borrowLimitUSP` / `_liquidateLimitUSP` are pure functions of the (inflated) LP price
-
-```solidity
-function _borrowLimitUSP(address _user, ERC20 _token) internal view returns (uint256) {
-    uint256 amount = _getCollateralAmount(_token, _user);
-    uint256 totalUSD = _tokenPriceUSD(_token, amount);
-    return (totalUSD * collateralSettings[_token].collateralFactor) / 10000;
-}
-
-function _liquidateLimitUSP(address _user, ERC20 _token) internal view returns (uint256) {
-    uint256 amount = _getCollateralAmount(_token, _user);
-    uint256 totalUSD = _tokenPriceUSD(_token, amount);
-    return (totalUSD * collateralSettings[_token].liquidationThreshold) / 10000;
-}
-```
-([contracts_lending_PlatypusTreasure.sol:1188-1204](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1188-L1204))
-
-Both feed `_tokenPriceUSD` → `_getLPUnitPrice`, so both the borrow ceiling and the liquidation threshold
-inherit the `liability`-vs-`cash` mispricing. There is no path through which a correctly-priced
-redemption value is used.
-
-### 4. `_getCollateralAmount` reads live from `MasterPlatypus` — so unstaking instantly zeroes it
+`_borrowLimitUSP` depends on `_getCollateralAmount`, which reads the stake live:
 
 ```solidity
 function _getCollateralAmount(ERC20 _token, address _user) internal view returns (uint256) {
     CollateralSetting storage setting = collateralSettings[_token];
     if (setting.isLp) {
-        return setting.masterPlatypus.getUserInfo(setting.pid, _user).amount;
+        return setting.masterPlatypus.getUserInfo(setting.pid, _user).amount;   // ← still 44,000,100 LP
     } else {
         return userPositions[_token][_user].collateralAmount;
     }
@@ -185,38 +165,44 @@ function _getCollateralAmount(ERC20 _token, address _user) internal view returns
 ```
 ([contracts_lending_PlatypusTreasure.sol:1094-1101](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1094-L1101))
 
-Because collateral is read live, the attacker's `Master.emergencyWithdraw(4)` after the borrow would
-report zero collateral — *if* anything re-checked. The exploit never triggers a re-check; it just walks
-away with the minted USP and the withdrawn USDC.
+In the trace, `getUserInfo` returns `0x2804925da9e8` = 44,000,100,592,104, the full stake, inside the
+`isSolvent` call ([output.txt:2068-2070](output.txt)). The debt equals the borrow limit, so the position is
+exactly at the limit and `isSolvent` returns true. A moment later the stake is zero.
 
 ---
 
 ## Root cause — why it was possible
 
-Two design flaws compose into the loss:
+**A check placed before the change it is supposed to judge.** A solvency check has to run on the state that
+will exist *after* the action. `emergencyWithdraw()` ran it on the state before, where it could never fail
+for a borrower within their limit. The check looked like protection and gave none.
 
-1. **Collateral valuation ≠ redemption value.** `_getLPUnitPrice` prices an LP token at
-   `underlyingPrice × liability / totalSupply`. The economically correct price of an LP token is its
-   *withdrawable* value, `underlyingPrice × cash / totalSupply` (cash being what `Pool.withdraw` actually
-   hands back). `liability` is the pool's *book* obligation to LPs and can exceed `cash` once withdrawal
-   losses or attacker-driven asset imbalance are introduced. Treasure therefore lends USP against a
-   collateral figure that nothing on-chain guarantees is realisable.
+What made the mistake easy to make and hard to see:
 
-2. **No collateral lock after borrowing.** `borrow` enforces `debt + newDebt ≤ borrowLimit` at call time
-   but imposes no constraint that the borrower keep the LP staked. Since the collateral amount is read
-   live from `MasterPlatypus.getUserInfo().amount`, the borrower can unstake and withdraw the LP —
-   converting the collateral back to underlying USDC — in the same tx, leaving the freshly-minted USP
-   debt fully unbacked. Solvency is only re-checked on a subsequent user-initiated action, which the
-   attacker simply never performs.
+1. **The debt and the collateral live in different contracts.** Reading Treasure alone, collateral appears to
+   be enforced. Reading `emergencyWithdraw()` alone, a solvency check is there. The bug shows only when you
+   ask what Treasure will read at the exact moment of the call.
+2. **"Checks first" is usually good advice.** Checks-Effects-Interactions tells you to validate inputs before
+   changing state. A check on the *result* is different: it belongs after the change.
+3. **Emergency functions get less attention.** They are written to be short and to skip the normal steps.
+   This one follows the common MasterChef pattern, where staked tokens back no debt, with a solvency check
+   added at the top.
 
-The composability is the whole attack: borrow against the (inflated, but currently-staked) LP, then
-remove the LP before any liquidator can act. Platypus's own post-mortem confirmed the bug was the
-`liability`-based LP pricing combined with the ability to withdraw collateral post-borrow.
+**What was not the cause.** Treasure prices an LP token as `price × liability / totalSupply`. That formula
+ignores withdrawal losses, but it made no difference: the ratio was 0.999998
+([output.txt:1940-1944](output.txt)). Using the pool's `cash` instead
+([output.txt:1822](output.txt)) would have given 0.9995, and a borrow
+limit only about 0.05% lower.
+
+The [Omniscia post-mortem](https://medium.com/@omniscia.io/platypus-finance-incident-post-mortem-7b71a0a47a5e)
+and [Immunefi's analysis](https://immunefi.com/blog/industry-trends/platypus-finance-hack-analysis/) name the
+same cause, and it is what Platypus changed in its redeployed contract.
 
 ---
 
 ## Preconditions
 
+- `emergencyWithdraw()` is callable by a user who has an open USP loan, and its solvency check runs first.
 - A `MasterPlatypus` pid whose LP token is whitelisted as Treasure collateral (USDC LP, pid 4 ✓).
 - `marketSetting.borrowPaused == false` (verified — the borrow succeeded at [output.txt:1996](output.txt)).
 - Working capital to mint a large LP position. The attacker used **44,000,000 USDC** flash-borrowed from
@@ -237,8 +223,9 @@ All amounts are raw wei from the trace; human approximations follow the `[N.NeX]
 | 2 | **`MasterPlatypus.deposit(4, LP)`** — stake LP as Treasure collateral | 44,000,100,592,104 | 44,000,100 LP | MasterPlatypus holds LP; Treasure sees 44.0M collateral | [output.txt:1912](output.txt) |
 | 3 | **`Treasure.positionView`** → `borrowLimitUSP` | 41,794,533,641,783,253,909,672,000 | 41,794,533 USP | Collateral valued at 43.99M USP; CF ≈ 95% | [output.txt:1994-1995](output.txt) |
 | 4 | **`Treasure.borrow(LPUSDC, 41.79M USP)`** — mint USP against the LP | 41,794,533,641,783,253,909,672,000 | 41,794,533 USP | Treasure owes attacker 41.79M USP; debt recorded | [output.txt:1996](output.txt) |
-| 5 | **`MasterPlatypus.emergencyWithdraw(4)`** — unstake the LP | 44,000,100,592,104 LP back | 44,000,100 LP | Treasure now reads **0** collateral; debt 41.79M USP left unbacked ⚠️ | PoC L121 |
-| 6 | **`Pool.withdraw(USDC, 44,000,100 LP)`** — redeem LP back to USDC | 44,000,100,592,104 LP → USDC | ≈44,000,100 USDC | Attacker recovers its full collateral | [output.txt:2121](output.txt) |
+| 5a | **`MasterPlatypus.emergencyWithdraw(4)`** — asks `Treasure.isSolvent` | stake still 44,000,100,592,104 | 44,000,100 LP | Returns **true**: debt equals the borrow limit | [output.txt:2064-2066](output.txt) |
+| 5b | …then sends the LP back and zeroes `user.amount` | 44,000,100,592,104 LP back | 44,000,100 LP | Treasure would now read **0** collateral; debt 41.79M USP left unbacked ⚠️ | [output.txt:2092](output.txt) |
+| 6 | **`Pool.withdraw(USDC, 44,000,100 LP)`** — redeem LP back to USDC | 44,000,100,592,104 LP → USDC | ≈44,000,000 USDC | Attacker recovers its full collateral | [output.txt:2121](output.txt) |
 | 7 | **`swapUSPToOtherToken`** — dump 8.75M of the borrowed USP through the pool: | | | USP depegs; honest reserves drained | PoC L128-136 |
 | 7a | `swap(USP→USDC, 2.5M USP)` | out 2,425,762,268,061 | 2,425,762 USDC | | [output.txt:2344](output.txt) |
 | 7b | `swap(USP→USDC.e, 2.0M USP)` | out 1,946,900,836,223 | 1,946,900 USDC.e | | [output.txt:2467](output.txt) |
@@ -293,13 +280,13 @@ sequenceDiagram
     participant T as PlatypusTreasure
     participant USP as USP token
 
-    rect rgb(227,242,253)
+    rect rgba(55, 162, 241, 0.16)
     Note over A,FL: Step 0 — flash-loan working capital
     A->>FL: flashLoanSimple(USDC, 44,000,000)
     FL-->>A: 44,000,000 USDC
     end
 
-    rect rgb(232,245,233)
+    rect rgba(55, 168, 64, 0.16)
     Note over A,MP: Steps 1-2 — build LP collateral
     A->>P: deposit(USDC, 44M) → mint LPUSDC
     P-->>A: 44,000,100 LPUSDC
@@ -307,21 +294,27 @@ sequenceDiagram
     Note over T: positionView → collateral 43.99M, borrowLimit 41.79M USP
     end
 
-    rect rgb(255,235,238)
-    Note over A,USP: Steps 3-4 — borrow against the (inflated) LP price
+    rect rgba(255, 55, 85, 0.16)
+    Note over A,USP: Steps 3-4 — a normal loan, up to the 95% limit
     A->>T: borrow(LPUSDC, 41,794,533 USP)
-    T->>T: _borrowLimitUSP ≤ collateralFactor × _getLPUnitPrice(liability) ✔
+    T->>MP: how much LP is staked?
+    MP-->>T: 44,000,100 LP, so the limit is 41.79M USP
     T->>USP: mint 41,794,533 USP to attacker
     end
 
-    rect rgb(255,243,224)
+    rect rgba(255, 178, 55, 0.16)
     Note over A,P: Steps 5-6 — strip the collateral out
-    A->>MP: emergencyWithdraw(4)  (Treasure now reads 0 collateral)
-    A->>P: withdraw(USDC, 44,000,100 LP) → 44,000,100 USDC
+    A->>MP: emergencyWithdraw(4)
+    MP->>T: isSolvent(attacker)?
+    T->>MP: how much LP is staked?
+    MP-->>T: 44,000,100 LP (nothing removed yet)
+    T-->>MP: true ⚠️
+    MP-->>A: 44,000,100 LP, stake set to 0
+    A->>P: withdraw(USDC, 44,000,100 LP) → ~44,000,000 USDC
     Note over T: 41.79M USP debt left fully UNBACKED ⚠️
     end
 
-    rect rgb(243,229,245)
+    rect rgba(163, 55, 178, 0.16)
     Note over A,USP: Step 7 — dump USP, drain the pool
     loop 6 swaps (USP → USDC / USDC.e / USDT / USDT.e / BUSD / DAI.e)
     A->>P: swap(USP, …)
@@ -346,47 +339,30 @@ flowchart TD
 
     S0 -->|"44M USDC flash-loan, deposit"| S1
     S1 -->|"stake LP in MasterPlatypus"| S2
-    S2 -->|"borrow max USP vs _getLPUnitPrice(liability)"| S3
-    S3 -->|"unstake LP, redeem LP to USDC"| S4
+    S2 -->|"borrow the maximum USP"| S3
+    S3 -->|"emergencyWithdraw passes its early check, redeem LP to USDC"| S4
     S4 -->|"swap 8.75M USP into pool"| S5
 
-    style S4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S5 fill:#c8e6c9,stroke:#2e7d32
+    style S4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style S5 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
 ```
 
-### The flaw inside `_getLPUnitPrice`
+### The order of the check: vulnerable and fixed
 
 ```mermaid
 flowchart TD
-    Call(["_getLPUnitPrice(LP)"]) --> TS{"totalSupply == 0?"}
-    TS -- yes --> R0["return underlyingTokenPrice"]
-    TS -- no --> Up["underlyingTokenPrice = oracle.getAssetPrice(...)"]
-    Up --> Wrong["unitPrice = underlyingTokenPrice × liability / totalSupply"]
-    Wrong --> Note(["⚠️ liability = book obligation to LPs,<br/>NOT cash redeemable via Pool.withdraw"])
-    Note --> PriceUSD["_tokenPriceUSD → collateralUSD"]
-    PriceUSD --> Limit["_borrowLimitUSP = collateralUSD × collateralFactor<br/>_liquidateLimitUSP = collateralUSD × liquidationThreshold"]
-    Limit --> Borrow(["borrow() allows USP mint up to borrowLimit<br/>collateral can then be withdrawn → debt unbacked"])
+    A["emergencyWithdraw is called<br/>stake 44.0M LP, debt 41.79M USP"]
+    A -->|"vulnerable"| V1["1. isSolvent?<br/>stake still 44.0M LP: true"]
+    V1 --> V2["2. send the LP back, stake = 0"]
+    V2 --> V3["debt 41.79M USP<br/>collateral 0"]
+    A -->|"fixed"| F1["1. send the LP back, stake = 0"]
+    F1 --> F2["2. isSolvent?<br/>stake is 0: false"]
+    F2 --> F3["revert, everything undone"]
 
-    style Wrong fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Note fill:#fff3e0,stroke:#ef6c00
-    style Borrow fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-```
-
-### LP redemption value vs. booked collateral value
-
-```mermaid
-flowchart LR
-    subgraph Correct["Correct price (cash-based)"]
-        C["unitPrice_cash = underlyingPrice × cash / totalSupply<br/>= realisable redemption value<br/>borrowLimit reflects withdrawable collateral"]
-    end
-    subgraph Buggy["Buggy price (liability-based, on-chain)"]
-        B["unitPrice_liab = underlyingPrice × liability / totalSupply<br/>≥ unitPrice_cash once liability > cash<br/>borrowLimit INFLATED"]
-    end
-    Correct -->|"liability > cash after attacker action<br/>(or simply by design: ignores withdrawal loss)"| Buggy
-    Buggy --> Exploit(["Attacker borrows max USP against inflated price,<br/>then withdraws LP at the lower cash value,<br/>pocketing the gap as unbacked USP debt"])
-
-    style Buggy fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Exploit fill:#c8e6c9,stroke:#2e7d32
+    style V1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style V3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style F2 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
+    style F3 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
 ```
 
 ---
@@ -400,8 +376,9 @@ flowchart LR
   here is what makes `Treasure._getCollateralAmount` (`isLp` branch) see the position as collateral.
 - **`borrowAmount = Position.borrowLimitUSP` (41,794,533 USP):** the PoC borrows the *entire* borrow limit
   ([test/Platypus_exp.sol:118-120](test/Platypus_exp.sol#L118-L120)), maximising the unbacked mint. The
-  exact figure is whatever `_borrowLimitUSP` returns on-chain — `collateralUSD × collateralFactor`, with
-  `collateralUSD` derived from the (inflated) `_getLPUnitPrice`.
+  exact figure is whatever `_borrowLimitUSP` returns on-chain — `collateralUSD × collateralFactor`.
+  Borrowing right up to the limit is safe for the attacker because the early `isSolvent` check allows
+  `debt == limit`.
 - **`9_000_000 * 1e18` (USP approve for swaps):** headroom allowance; only **8.75M USP** is actually
   swapped (2.5M + 2.0M + 1.6M + 1.25M + 0.7M + 0.7M = 8.75M), and the remaining **33,044,533 USP**
   (= 41,794,533 − 8,750,000) stays in the attacker's wallet as the final logged balance.
@@ -415,28 +392,18 @@ flowchart LR
 
 ## Remediation
 
-1. **Price LP collateral off `cash`, not `liability`.** Replace
-   `underlyingTokenPrice * liability / totalSupply` with
-   `underlyingTokenPrice * cash / totalSupply` in `_getLPUnitPrice`
-   ([:1160](sources/PlatypusTreasure_bcd679/contracts_lending_PlatypusTreasure.sol#L1160)). `cash` is
-   what `Pool.withdraw` actually pays and is therefore the only honest collateral value. Better still,
-   query `Pool.withdraw`-quoted amount directly (simulate the redemption) rather than reconstructing it
-   from internal accumulators.
-2. **Lock collateral while debt is open.** Disallow `MasterPlatypus.emergencyWithdraw` / unstaking (or
-   `Pool.withdraw` of the LP) for a user whose Treasure debt share is non-zero, or escrow the LP inside
-   Treasure itself so it cannot be removed before the debt is repaid. The live-read pattern
-   (`getUserInfo().amount`) makes the collateral evaporable by construction.
-3. **Apply a conservative haircut / extra discount to LP collateral.** Even with `cash`-based pricing,
-   LP tokens are derivative claims; apply an additional discount beyond the stablecoin's
-   `collateralFactor` to absorb withdrawal losses and AMM slippage (the NatSpec admits such losses exist
-   yet are ignored).
-4. **Re-check solvency before any state-changing external call in `borrow` / `withdraw`.** A
-   `nonReentrant` + post-condition solvency check (`_isSolvent(..., false)` against the liquidation
-   threshold) after minting USP and after any collateral movement would at least force the position to
-   remain healthy at tx end.
-5. **Cap single-position borrow as a fraction of pool `cash`.** A borrow that exceeds the LP's
-   redeemable `cash` should revert outright, bounding the worst-case unbacked mint regardless of pricing
-   error.
+1. **Check solvency after the collateral has left.** Move the `isSolvent` check in `emergencyWithdraw()` below
+   the transfer and `user.amount = 0`. This is the fix Platypus shipped, shown below.
+2. **Put the check in one place.** `withdraw()` and `emergencyWithdraw()` each had their own copy, and only one
+   was right. A shared modifier that runs the check after the function body (`_; _requireSolvent(msg.sender);`)
+   cannot be placed wrongly.
+3. **Or hold the collateral in the lending contract.** If Treasure had custody of the LP tokens, no function in
+   MasterPlatypus could release them.
+4. **Write the invariant as a test.** "After any call, every account with debt is solvent" is one line in an
+   invariant test. It fails on this code with the sequence stake, borrow, `emergencyWithdraw`.
+5. **Review every exit when an asset becomes collateral.** Turning staked LP into collateral changed what
+   `emergencyWithdraw()` means. List each function that can reduce a stake, and run the attack against each.
+6. **Cap new debt.** A limit on USP minted per position or per block would have bounded the loss.
 
 ---
 
@@ -493,12 +460,7 @@ traces it to the solvency check in `emergencyWithdraw()` running before the stak
 [Immunefi's analysis](https://immunefi.com/blog/industry-trends/platypus-finance-hack-analysis/)
 to a solvent borrower being able to pull all of its LP collateral. The redeploy also added `whenNotPaused` to
 `emergencyWithdraw()` and dropped the non-zero check in `setPlatypusTreasure()`; neither is part
-of this bug and both are left out. The write-up's root cause above (LP collateral priced off `liability`
-instead of `cash`) is not what this trace shows: at the fork block `liability / totalSupply` of
-LP-USDC is 0.999998 ([output.txt:1940-1944](output.txt)), so the 44,000,100 LP were valued at a
-fair ~$43.99M and the 41.79M USP borrow limit is a normal ~95% collateral factor. The loss comes
-from `emergencyWithdraw()` letting the borrower take that collateral back while the debt stays
-open, which is what Platypus changed in the redeploy.
+of this bug and both are left out.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/MasterPlatypusV4.sol](patch/src/contracts/MasterPlatypusV4.sol))
 compiles with the on-chain implementation's exact settings (solc 0.8.15, via-IR, optimizer 200

@@ -1,11 +1,11 @@
-# Agave Finance Exploit — Reentrancy in `liquidationCall` (Aave-v2 fork)
+# Agave Finance Exploit — A Liquidation Switched Off the Collateral That the Attacker Had Just Deposited
 
-> **Vulnerability classes:** vuln/reentrancy/cross-contract
+> **Vulnerability classes:** vuln/reentrancy/cross-function · vuln/logic/incorrect-order-of-operations · vuln/logic/liquidation-logic
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
-> (No verified sources were available on Gnosis Etherscan for the proxy contracts at fork time — analysis
-> is from the PoC, the on-chain trace, and the public post-mortem linked below.)
+> The source of the liquidation code is verified on Sourcify, not on Gnosisscan; a copy is in
+> [patch/verified](patch/verified/).
 
 ---
 
@@ -14,60 +14,98 @@
 | | |
 |---|---|
 | **Loss** | ~$1.5M (WETH, agVE, and other reserves drained from the Gnosis Chain lending pool) |
-| **Vulnerable contract** | Agave Lending Pool v1 — `0x207E9def17B4bd1045F5Af2C651c081F9FDb0842` (Gnosis) |
+| **Vulnerable contract** | `LendingPoolCollateralManager` — `0x85b79018c781b499f2878bee14e4e8b5db31ac61`; the Agave lending pool `0x207E9def17B4bd1045F5Af2C651c081F9FDb0842` runs its `liquidationCall()` (Gnosis) |
 | **Attacker EOA** | `0x0a16a85be44627c10cee75db06b169c7bc76de2c` (attack contract `0xF98169…f160d6`) |
 | **Attack tx** | `0xa262141abcf7c127b88b4042aee8bf601f4f3372c9471dbd75cb54e76524f18e` |
-| **Chain / block / date** | Gnosis (xDai) / 20,927,823 / Mar 15, 2022 |
-| **Bug class** | Reentrancy — Aave-v2 `liquidationCall` burns the borrower's `aToken` *after* transferring collateral, so a malicious aToken callback can re-enter and borrow again before accounting is settled. |
+| **Chain / block / date** | Gnosis (xDai) / 21,120,283 / Mar 15, 2022 |
+| **Bug class** | Reentrancy — `liquidationCall` pays out the collateral first and switches off its collateral flag afterwards, based on an old balance. The attacker makes a new deposit in between, and the late write switches that one off too |
 
 ---
 
 ## TL;DR
 
-Agave was a near-verbatim fork of **Aave v2**. The Aave v2 `GenericLogic` / `liquidationCall` path was
-later found to have a reentrancy window where the **collateral is transferred to the liquidator before
-the borrowed-position `aToken` is burned**. Agave had not applied the Aave patch, and its `WETH` and
-`agTokens` exposed ERC-777-style / hooks (`tokensReceived`) that the attacker could trigger mid-call.
+Agave was a fork of **Aave v2** on Gnosis Chain. For each user, the pool stores one flag per token: "this deposit is collateral".
+When a liquidation takes a user's **whole** deposit of a token, `liquidationCall()` switches the flag off. That is correct, but it
+happens **too late**: first the pool sends the collateral out, and only then it writes the flag. It also decides with the balance
+that it read at the start.
 
-The attack:
+WETH on Gnosis is a bridged token that calls the receiver on every transfer (`onTokenTransfer`). So the attacker's
+contract could act between these two steps:
 
-1. **Prepare** a position whose health factor is *just above* 1 (deposit small LINK/WETH, borrow small
-   LINK/WETH debt). Then `vm.warp(+1h)` so interest accrues and the health factor dips **below 1** —
-   making the position liquidatable.
-2. **Self-liquidate via reentrancy:** call `liquidationCall` on the attacker's own position. The pool
-   transfers collateral to the liquidator (the attacker); inside the aToken `transfer` callback
-   (`tokensReceived`), the attacker **borrows again** (and/or redeems) before the original borrow's
-   debt aToken is burnt.
-3. Because the debt accounting lags behind the collateral outflow, the attacker extracts more than the
-   position is worth — draining WETH and maximising borrows across every pool with funds.
+1. The attacker prepares a tiny position: 1 wei of WETH as collateral, 1 wei of WETH as debt, and a small LINK position. One hour of interest
+   makes it liquidatable.
+2. They liquidate **themselves**. The pool takes the 1 wei of WETH, which is their whole WETH deposit, and sends it to them.
+3. The WETH transfer calls the attacker's contract. In this call they deposit **2,728.93 WETH** from a flash loan and
+   borrow almost everything in six reserves against it. The pool checks these loans, and at that moment they are covered.
+4. The liquidation goes on. It still thinks that the user has only the 1 wei which it has just taken. So it **switches WETH off as
+   collateral**, although 2,728.93 WETH are now there ([output.txt:2201](output.txt)).
+5. The attacker withdraws the 2,728.93 WETH. The pool doesn't check the loans, because this deposit isn't collateral any more
+   ([output.txt:2299](output.txt)).
 
-The trace shows the final health-factor readback (`healthf = 1665963675123`, i.e. ~1.66 — the attacker
-ends *healthier* than they started despite having pulled value out, confirming the accounting was gamed).
+They kept 243,667.63 USDC, 348,135.69 WXDAI, 8,408.68 GNO, 24,587.24 LINK, 16.79 WBTC and 577.02 WETH of loans. The debt stayed
+behind with a health factor of **0.0000017** ([output.txt:26](output.txt)).
 
 ---
 
 ## Root cause
 
-A **CEI (checks-effects-interactions) violation in `liquidationCall`**: the collateral effect (transfer
-out) happens before the debt effect (burn the borrowed aToken). In an Aave-v2 fork, if either the
-collateral token or the debt token has a transfer hook, that hook can re-enter the pool's borrow/redeem
-functions while the position's debt is still understated. The original Aave v2 added reentrancy guards
-and the "burn-before-transfer" ordering; the Agave fork did not, and additionally held tokens
-(WETH/agToken) that exposed the necessary callback surface.
+This is the end of the liquidation in the order in which Agave ran it:
 
-Concretely, the missing defences:
-- No `nonReentrant` modifier on `liquidationCall` / `borrow` / `redeem`.
-- Effects ordering: collateral transfer precedes debt burn.
-- Trusting a transfer hook on a listed reserve (WETH/ERC-777-style `tokensReceived`).
+```solidity
+vars.userCollateralBalance = vars.collateralAtoken.balanceOf(user);     // 1. read at the start: 1 wei
+...
+IVariableDebtToken(debtReserve.variableDebtTokenAddress).burn(...);     // 2. the debt is already burned here
+...
+vars.collateralAtoken.burn(user, msg.sender, vars.maxCollateralToLiquidate, ...);  // 3. ⚠️ sends WETH, calls the receiver
+
+// If the collateral being liquidated is equal to the user balance,
+// we set the currency as not being used as collateral anymore
+if (vars.maxCollateralToLiquidate == vars.userCollateralBalance) {      // 4. ⚠️ 1 == 1, but the balance is now 2,728.93 WETH
+  userConfig.setUsingAsCollateral(collateralReserve.id, false);
+  emit ReserveUsedAsCollateralDisabled(collateralAsset, user);
+}
+```
+([LendingPoolCollateralManager.sol:120, 165-184, 211-217, 220-225](patch/verified/contracts/protocol/lendingpool/LendingPoolCollateralManager.sol#L120))
+
+Step 4 needs two things to be true: the balance from step 1 is still the current one, and nobody has touched the flag since. The
+transfer in step 3 gives control to the receiver, so neither is guaranteed.
+
+Why is a switched-off flag worth so much? Because `withdraw()` trusts it:
+
+```solidity
+if (!userConfig.isBorrowingAny() || !userConfig.isUsingAsCollateral(reservesData[asset].id)) {
+  return true;      // this deposit covers no loan, so it can leave without a health-factor check
+}
+```
+([GenericLogic.sol:65-67](patch/verified/contracts/protocol/libraries/logic/GenericLogic.sol#L65-L67))
+
+**What is not the cause.** The debt is burned *before* the collateral leaves ([output.txt:833](output.txt), then
+[:897](output.txt)), so the pool doesn't see a debt that is too low. The loans inside the call are also not free:
+the pool checks them against the new deposit, and they pass honestly. The mistake is only that this
+deposit stops counting afterwards.
+
+Two more things made the attack possible: the lending pool had no reentrancy lock, and it listed tokens that call their receiver.
 
 ---
 
 ## Preconditions
 
-- A position that can be made liquidatable (trivial: deposit, borrow ~max, then accrue interest by
-  `vm.warp` so HF < 1).
-- Reserves with a transfer callback (the fork's WETH/agToken provided `tokensReceived`).
-- No reentrancy guard on the lending pool entry points.
+- **A position that can be liquidated.** This is easy: deposit a little, borrow almost the limit and wait for the interest. The PoC waits 1 hour.
+- **The liquidation takes the whole WETH deposit.** This is why it is only 1 wei.
+- **A token with a transfer callback.** The bridged WETH calls `onTokenTransfer` on the receiver ([output.txt:909](output.txt)).
+- **A large amount of WETH for a moment.** The attacker used a flash loan of 2,728.93 WETH. The PoC mints this amount and then sends the loan and its
+  0.3% fee away.
+
+### The loans inside the callback
+
+| Token | Borrowed | Trace |
+|---|---:|---|
+| USDC | 243,667.634985 | [output.txt:1137](output.txt) |
+| GNO | 8,408.675281 | [output.txt:1326](output.txt) |
+| LINK | 24,587.242100 | [output.txt:1539](output.txt) |
+| WBTC | 16.78601870 | [output.txt:1749](output.txt) |
+| WXDAI | 348,135.691712 | [output.txt:1966](output.txt) |
+| WETH | 577.021496 | [output.txt:2180](output.txt) |
 
 ---
 
@@ -76,44 +114,51 @@ Concretely, the missing defences:
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Attacker
-    participant P as LendingPool
-    participant T as Collateral aToken (hook)
+    actor A as Attacker contract
+    participant P as Agave pool
+    participant W as Bridged WETH
 
-    A->>P: prepare: deposit, borrow → HF just above 1
-    A->>A: vm.warp(+1h) → interest accrues → HF < 1 (liquidatable)
-    A->>P: liquidationCall(attacker's own position)
-    P->>T: transfer collateral to attacker (effect OUT)
-    T->>A: tokensReceived() callback  ⚠️ debt not yet burnt
-    A->>P: borrow / redeem again (re-enter) — debt still understated
-    P-->>A: more funds out
-    P->>P: burn debt aToken (effect IN — too late)
-    Note over A: ends with HF 1.66, funds drained
+    Note over A,P: Position: 1 wei WETH as collateral,<br/>health factor just below 1
+    A->>P: liquidationCall(own position)
+    P->>P: read the WETH deposit: 1 wei
+    P->>P: burn the debt (1 wei)
+    P->>W: send the collateral (1 wei)
+    W->>A: onTokenTransfer()
+    rect rgb(255,235,238)
+    A->>P: deposit 2,728.93 WETH (flag: ON)
+    A->>P: borrow six reserves
+    Note over P: loans are covered, health factor 1.078
+    end
+    P->>P: 1 wei taken == 1 wei read before,<br/>so WETH flag: OFF
+    A->>P: withdraw 2,728.93 WETH
+    Note over P: flag is OFF, so no health check
+    P-->>A: 2,728.93 WETH
+    Note over A,P: The loans stay, almost nothing covers them
 ```
 
 ```mermaid
 flowchart TD
-    L["liquidationCall<br/>(no nonReentrant)"] --> CO["collateral transferred to liquidator FIRST"]
-    CO --> HK["aToken transfer hook fires<br/>tokensReceived()"]
-    HK --> RE["attacker re-enters: borrow/redeem<br/>debt aToken not yet burnt → position looks healthy"]
-    RE --> DB["pool finally burns debt aToken"]
-    DB --> END(["accounting gamed; HF ends >1 with value extracted"])
+    R["Read the deposit: 1 wei"] --> B["Burn the debt"]
+    B --> S["Send 1 wei of WETH to the liquidator"]
+    S --> H["The token calls the attacker:<br/>new deposit of 2,728.93 WETH, new loans"]
+    H --> F{"Taken amount == balance<br/>that was read at the start?"}
+    F -- "yes: 1 == 1 (old value)" --> X["WETH no longer counts as collateral"]
+    X --> W(["2,728.93 WETH can leave<br/>without a health check"])
 
-    style HK fill:#fff3e0,stroke:#ef6c00
-    style RE fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style END fill:#c8e6c9,stroke:#2e7d32
+    style H fill:#fff3e0,stroke:#ef6c00
+    style X fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style W fill:#ffcdd2,stroke:#c62828
 ```
 
 ---
 
 ## Remediation
 
-1. **Port the upstream Aave v2 fix:** add `nonReentrant` (a reentrancy-lock flag) to all state-mutating
-   lending-pool functions (`deposit`, `withdraw`, `borrow`, `repay`, `liquidationCall`, `swapBorrowRateMode`).
-2. **Re-order effects** so the debt is burnt/updated *before* collateral is transferred out (CEI).
-3. **Disallow ERC-777 / hook-bearing tokens** as reserves, or wrap them, so no external callback can
-   fire mid-`liquidationCall`.
-4. **Health-factor re-check after the liquidation** before any further pool action is honoured.
+1. **Write the flag before the token leaves.** This is the fix below, and Agave made the same change after the hack.
+2. **Add a reentrancy lock** to `deposit`, `withdraw`, `borrow`, `repay` and `liquidationCall`. The nested deposit and the
+   loans would then revert.
+3. **Don't make decisions with values from before an external call.** Read the balance again after the call, or do all writes first.
+4. **Be careful with tokens that call their receiver** (ERC-677, ERC-777). Aave v2 was built for tokens that don't do this.
 
 ---
 
@@ -188,11 +233,7 @@ are unrelated to the bug and not adopted. The patch was committed but apparently
 the addresses provider still returns the same collateral manager. The
 [post-mortem](https://medium.com/agavefinance/agave-exploit-reentrancy-in-liquidation-call-51ae407bc56)
 names the order of operations in `liquidationCall` as the cause; Aave v3's `LiquidationLogic` also
-clears the collateral flag before burning any tokens. Two corrections to the sections above: in
-this code the borrower's debt tokens are already burned *before* the collateral leaves, and what
-the hook exploits is the collateral flag written afterwards from a stale balance; and the final
-`healthf = 1665963675123` is 0.0000017 (18 decimals), i.e. the attacker's position is left deeply
-under water, not at ~1.66. The collateral manager's source is verified on
+clears the collateral flag before burning any tokens. The collateral manager's source is verified on
 [Sourcify](https://sourcify.dev/server/v2/contract/100/0x85b79018c781b499f2878bee14e4e8b5db31ac61)
 (not on Gnosisscan).
 
@@ -230,8 +271,8 @@ _shared/run_poc.sh 2022-03-Agave_exp -vvvvv
 ```
 
 - RPC: Gnosis archive (the fork block). `foundry.toml` uses `gnosis-mainnet.public.blastapi.io`.
-- Result: `[PASS]` after ~56s; the final log shows `healthf = 1665963675123` (~1.66), demonstrating the
-  gamed accounting despite value extracted.
+- Result: `[PASS]` after ~56s; the final log shows `healthf: 0.000001665963675123`. The loans stay in the pool with
+  almost no collateral behind them.
 
 ---
 

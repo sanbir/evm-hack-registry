@@ -1,11 +1,11 @@
-# bEarn / bVaults BUSD-Alpaca Strategy Exploit — `emergencyWithdraw` Re-prices Shares Against a Self-Inflating `wantLockedTotal`
+# bEarn / bVaults BUSD-Alpaca Exploit — The Strategy Mixes Up BUSD and ibBUSD and Counts the Difference Twice
 
-> **Vulnerability classes:** vuln/logic/incorrect-state-transition · vuln/governance/flash-loan-attack
+> **Vulnerability classes:** vuln/logic/incorrect-state-transition · vuln/logic/wrong-unit · vuln/defi/share-accounting
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many unrelated PoCs that do not
 > whole-compile, so this one was extracted). Full verbose trace: [output.txt](output.txt).
-> Verified vulnerable source: [BvaultsBank.sol](sources/BvaultsBank_406cfa/BvaultsBank.sol).
+> Verified source of the bank: [BvaultsBank.sol](sources/BvaultsBank_406cfa/BvaultsBank.sol).
 
 ---
 
@@ -23,202 +23,146 @@
 | **Attack tx** | `0x603b2bbe2a7d0877b22531735ff686a7caad866f6c0435c37b7b49e4bfd9a36c` |
 | **Chain / fork block / date** | BSC / 7,457,124 / ~May 2021 |
 | **Compiler** | `BvaultsBank` Solidity v0.6.12, optimizer (999999 runs); proxy/strategy similar era |
-| **Bug class** | Share-accounting / vault price-per-share manipulation — `emergencyWithdraw` re-prices a fixed share balance against a `wantLockedTotal` that the attacker inflates in the *same* call sequence |
+| **Bug class** | Wrong unit: `BvaultsStrategy.withdraw()` passes an amount of BUSD to functions that expect an amount of ibBUSD shares |
 
 ---
 
 ## TL;DR
 
-`BvaultsBank.emergencyWithdraw()` pays a user `amount = user.shares × wantLockedTotal / sharesTotal`,
-reading the strategy's **current** `wantLockedTotal` and `sharesTotal`
-([BvaultsBank.sol:1090-1104](sources/BvaultsBank_406cfa/BvaultsBank.sol#L1090-L1104)). The strategy
-parks its `want` (BUSD) inside Alpaca's `ibBUSD` vault, whose share price was **inflated** at the fork
-block, so the strategy's `withdraw()` consistently pulls **more** BUSD out of Alpaca than it puts in —
-roughly `8.016M` BUSD returned for a `7.804M` BUSD principal each round. That surplus stays in the
-strategy and **raises `wantLockedTotal` while `sharesTotal` stays flat**.
+bVaults puts users' BUSD into Alpaca. Alpaca gives back ibBUSD, a share token that was worth **1.027 BUSD** at the time.
+When a user wants 1,000 BUSD back, the strategy should redeem about 974 ibBUSD. Instead it redeemed 1,000 ibBUSD. It
+received too much BUSD, paid the user the correct amount and kept the rest. At the next deposit the strategy found this
+extra BUSD in its own account and counted it as **new money**. So its books grew each time, although nobody had added
+anything. The attacker repeated this ten times with a flash loan and took their part of the invented growth.
 
-The attacker flash-borrows the entire BUSD liquidity of Cream (≈ 7.804M BUSD) and runs a tight
-`deposit(13, balance-1)` → `emergencyWithdraw(13)` loop **ten times**. On every loop:
-
-1. `deposit` re-creates the **same** `user.shares` (≈ 6.71M shares for ≈ 7.804M BUSD) and re-adds them to
-   the strategy's running `sharesTotal`.
-2. `emergencyWithdraw` then values those *same* shares against a `wantLockedTotal` that the previous
-   round's Alpaca surplus already pushed up, so it returns **more BUSD than was just deposited** — about
-   **+13,838 BUSD on round 2, growing to +14,035 BUSD by round 10**.
-
-After 10 rounds the attacker holds **7,929,669.48 BUSD**, repays the flash loan + fee
-(**7,806,580.38 BUSD**), and walks away with **123,089.10 BUSD** — exactly the difference, to the wei.
+1. The attacker borrows all BUSD that Cream has: 7,804,239 BUSD ([output.txt:37](output.txt)).
+2. They deposit it into pool 13. The strategy gives it to Alpaca and gets 7,598,067 ibBUSD
+   ([output.txt:90](output.txt), [output.txt:111](output.txt)).
+3. They call `emergencyWithdraw()`. The strategy should redeem those 7,598,067 ibBUSD. It redeems **7,804,239 ibBUSD**
+   ([output.txt:241](output.txt)) and gets **8,016,006 BUSD** ([output.txt:247](output.txt)). The attacker receives
+   their 7,804,239 BUSD. **211,767 BUSD stay in the strategy.**
+4. They deposit again. The strategy sends its whole balance to Alpaca, 8,016,006 BUSD ([output.txt:322](output.txt)), and
+   adds all of it to `wantLockedTotal`. The books are now 211,767 BUSD too high.
+5. The attacker owns about 6.5% of the shares, so their next withdrawal is 13,838 BUSD larger. After ten rounds they repay
+   the loan and keep **123,089.10 BUSD** ([output.txt:5-7](output.txt)).
 
 ---
 
 ## Background — what bVaults / bEarn is
 
-bVaults (bEarn DAO) is an auto-compounding yield aggregator on BSC modeled on the BeefyFinance /
-AutoFarm "bank + strategy" pattern:
+bVaults is a yield aggregator on BSC. It has two parts:
 
-- **`BvaultsBank`** ([source](sources/BvaultsBank_406cfa/BvaultsBank.sol)) is the user-facing MasterChef-style
-  bank. Each pool (`poolInfo[pid]`) points at a `strategy`. Users `deposit` a `want` token; the bank
-  forwards it to the strategy, which returns a number of **shares** that the bank records in
-  `userInfo[pid][user].shares`. On withdrawal the bank converts shares back to `want` using the
-  strategy's live `wantLockedTotal / sharesTotal`.
-- The **strategy** for pid 13 (`0x21125d94…`) holds BUSD and farms it through **Alpaca Finance**: it
-  mints Alpaca `ibBUSD` interest-bearing shares (vault `0x7C9e73…`) and stakes them in Alpaca's
-  FairLaunch (`0xA625AB…`). `wantLockedTotal()` reports how much BUSD the strategy can currently redeem;
-  `sharesTotal()` reports the strategy's outstanding internal shares.
+- **`BvaultsBank`** talks to the users. For each user it stores a number of **shares**. A share is worth
+  `wantLockedTotal / sharesTotal` BUSD.
+- **`BvaultsStrategy`** works with the money. For pool 13 it deposits BUSD in Alpaca and stakes the ibBUSD in Alpaca's
+  FairLaunch contract. It keeps the two numbers `wantLockedTotal` (all BUSD of the users) and `sharesTotal`.
 
-The exchange rate between a strategy share and `want` is therefore `wantLockedTotal / sharesTotal`.
-This is the standard, intended accounting — and it is exactly what the attacker turns against the
-protocol, because at the fork block the underlying Alpaca `ibBUSD` price-per-share was inflated (the
-root of the broader Alpaca incident), making the strategy's redeem **profitable on every pass**.
+ibBUSD is a normal interest-bearing token. Its value rises slowly because borrowers pay interest. In the trace,
+7,804,239 BUSD buy 7,598,067 ibBUSD, so one ibBUSD is worth 1.0271 BUSD. Nobody manipulated this price.
 
-On-chain facts at the fork block (read from the trace):
-
-| Quantity | Value |
+| Value in the trace | |
 |---|---|
-| Cream BUSD `getCash()` (flash-loanable) | 7,804,239.111785 BUSD |
-| Strategy `wantLockedTotal` after first deposit | 119,429,198.386 BUSD |
-| Strategy `sharesTotal` (constant across all 10 `emergencyWithdraw`s) | 102,662,104.462 |
-| Alpaca `ibBUSD.withdraw(7.804M)` payout to strategy (round 1) | **8,016,005.99 BUSD** |
-| Attacker `user.shares` re-created each round | 6,708,573.9649 |
-| Flash-loan fee (~0.03%) | 2,341.271734 BUSD |
+| BUSD in Cream | 7,804,239.11 |
+| `wantLockedTotal` after the first deposit | 119,429,198.39 BUSD ([output.txt:206](output.txt)) |
+| `sharesTotal` | 102,662,104.46 ([output.txt:208](output.txt)) |
+| Shares of the attacker | 6,708,573.96 (6.5%) |
+| Flash loan fee | 2,341.27 BUSD |
 
 ---
 
 ## The vulnerable code
 
-### 1. `emergencyWithdraw` re-prices shares against the **live** strategy ratio, with no `updatePool`
+### 1. The strategy redeems the wrong amount
 
 ```solidity
-// Withdraw without caring about rewards. EMERGENCY ONLY.
-function emergencyWithdraw(uint256 _pid) public nonReentrant {
-    require(!pausePool[_pid], "paused");
-    require(!blacklistAccount[msg.sender], "blacklisted");
-
-    PoolInfo storage pool = poolInfo[_pid];
-    UserInfo storage user = userInfo[_pid][msg.sender];
-
-    uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();
-    uint256 sharesTotal     = IStrategy(poolInfo[_pid].strategy).sharesTotal();
-    uint256 amount = user.shares.mul(wantLockedTotal).div(sharesTotal);   // ← live, manipulable ratio
-
-    IStrategy(poolInfo[_pid].strategy).withdraw(msg.sender, amount);
-
-    pool.want.safeTransfer(address(msg.sender), amount);
-    emit EmergencyWithdraw(msg.sender, _pid, amount);
-    user.shares = 0;
+function withdraw(address, uint256 _wantAmt) public onlyOwner nonReentrant returns (uint256) {
     ...
-}
-```
-[BvaultsBank.sol:1090-1104](sources/BvaultsBank_406cfa/BvaultsBank.sol#L1090-L1104)
-
-`amount` is computed from the strategy's **instantaneous** `wantLockedTotal / sharesTotal`. There is no
-snapshot of the rate at deposit time, no slippage bound, and — unlike `withdraw()` — no
-`require(block.timestamp >= unfrozenStakeTime(...))` time-lock and no clamp of the payout to the user's
-deposited principal.
-
-### 2. `deposit` re-creates the *same* shares every round
-
-```solidity
-function deposit(uint256 _pid, uint256 _wantAmt) public nonReentrant {
-    require(!pausePool[_pid], "paused");
-    updatePool(_pid);
-    ...
-    if (_wantAmt > 0) {
-        pool.want.safeTransferFrom(address(msg.sender), address(this), _wantAmt);
-        pool.want.safeIncreaseAllowance(pool.strategy, _wantAmt);
-        uint256 sharesAdded = IStrategy(poolInfo[_pid].strategy).deposit(msg.sender, _wantAmt);
-        user.shares = user.shares.add(sharesAdded);   // ← shares minted from same principal each loop
-        user.lastStakeTime = block.timestamp;
+    if (isAutoComp && !strategyStopped) {
+        IFairLaunch(farmContractAddress).withdraw(address(this), pid, _wantAmt); // ⚠️ expects ibBUSD, gets a BUSD amount
+        IVault(vaultContractAddress).withdraw(_wantAmt);                         // ⚠️ the same mistake
     }
     ...
+    wantLockedTotal = wantLockedTotal.sub(_wantAmt);        // only the user's part is subtracted
+    IERC20(wantAddress).safeTransfer(address(msg.sender), _wantAmt);
 }
 ```
-[BvaultsBank.sol:1008-1031](sources/BvaultsBank_406cfa/BvaultsBank.sol#L1008-L1031)
+(`BvaultsStrategy`, `0x21125d94…3E0e`; the two lines are shown in [patch/fix.diff](patch/fix.diff). Alpaca's interface
+calls the parameter `share`.)
 
-Because `emergencyWithdraw` zeroes `user.shares` at the end, the next `deposit` of essentially the same
-BUSD principal mints essentially the same `sharesAdded` again — so the attacker's share *position* is
-constant, but the **price** of that position keeps rising.
+### 2. The next deposit counts the rest as new money
 
-### 3. The strategy redeem is profitable — Alpaca `ibBUSD` returns more than principal
+```solidity
+function _farm() internal {
+    uint256 wantAmt = IERC20(wantAddress).balanceOf(address(this)); // the deposit AND the BUSD left from before
+    wantLockedTotal = wantLockedTotal.add(wantAmt);                 // ⚠️ the old BUSD is counted a second time
+    ...
+    IVault(vaultContractAddress).deposit(wantAmt);
+}
+```
+([BvaultsStrategy.sol:1112-1123](patch/src/BvaultsStrategy.sol#L1112-L1123))
 
-In the trace the strategy's `withdraw(7,804,239)` triggers Alpaca `ibBUSD.withdraw()`, which transfers
-**8,016,005.99 BUSD** back to the strategy ([output.txt:246-247](output.txt)). The strategy returns
-the requested `amount` to the bank and **retains the surplus**, which is reflected as a higher
-`wantLockedTotal` on the next read. This surplus is the fuel: it is what makes round N+1's payout exceed
-round N's deposit.
+### 3. The bank pays with these numbers
+
+```solidity
+uint256 amount = user.shares.mul(wantLockedTotal).div(sharesTotal);
+IStrategy(poolInfo[_pid].strategy).withdraw(msg.sender, amount);
+```
+([BvaultsBank.sol:1090-1104](sources/BvaultsBank_406cfa/BvaultsBank.sol#L1090-L1104))
 
 ---
 
 ## Root cause — why it was possible
 
-The single defective invariant is in `emergencyWithdraw`:
+**Two different units were treated as one.** `_wantAmt` is an amount of BUSD. Alpaca's `withdraw(share)` wants ibBUSD.
+When ibBUSD was new and worth exactly 1 BUSD, the code gave the correct result. It became wrong as soon as the first
+interest arrived.
 
-> **A user's payout is `shares × (wantLockedTotal / sharesTotal)` evaluated at call time, but the same
-> caller can move `wantLockedTotal` upward *within the same transaction sequence* — by depositing and
-> immediately emergency-withdrawing, harvesting the strategy's profitable Alpaca redeem on each pass.**
+The mistake alone only moves money: ibBUSD becomes BUSD and stays in the strategy. **The second step makes it dangerous.**
+The extra BUSD was already part of `wantLockedTotal`, because only the user's amount was subtracted. `_farm()` adds it
+again. The numbers in the trace fit exactly:
 
-Concretely, four facts compose:
+| | BUSD |
+|---|---:|
+| Received from Alpaca in round 1 | 8,016,005.99 |
+| Paid to the attacker | −7,804,239.11 |
+| **Left in the strategy** | **211,766.88** |
+| `wantLockedTotal` in round 2 minus round 1 | **211,766.88** |
 
-1. **Live, unsnapshotted share price.** `emergencyWithdraw` reads `wantLockedTotal`/`sharesTotal` fresh
-   every time. It never records the rate the user deposited at, so it cannot detect that the user is
-   redeeming at a rate they helped inflate.
-2. **`sharesTotal` is flat, `wantLockedTotal` climbs.** Across all ten `emergencyWithdraw` calls the
-   strategy `sharesTotal` reads the **identical** value `102,662,104.462` (the deposit re-adds exactly
-   the shares the prior emergencyWithdraw removed), while `wantLockedTotal` climbs every round
-   (`119.429M → 119.641M → … → 121.349M`). With the numerator rising and denominator fixed, the same
-   `user.shares` is worth progressively more BUSD.
-3. **The underlying vault is profitable to enter-and-exit.** Alpaca `ibBUSD`'s price-per-share was
-   inflated at this block, so the strategy's deposit→withdraw round-trip nets ~211K BUSD of surplus
-   each pass, ~13.8K–14K of which lands as net `wantLockedTotal` growth attributable to the attacker's
-   shares.
-4. **`emergencyWithdraw` skips the time-lock and reward bookkeeping that `withdraw` has.** The normal
-   `withdraw()` path ([:1038-1083](sources/BvaultsBank_406cfa/BvaultsBank.sol#L1038-L1083)) enforces the
-   `unstakingFrozenTime` freeze and recomputes `rewardDebt`. `emergencyWithdraw` does neither, so the
-   attacker can loop deposit/withdraw with **zero time delay** and no friction.
+After that every share has a higher price on paper, and the first person to withdraw gets real money for it. The other
+users pay.
 
-The bug is *not* reentrancy — `nonReentrant` is honored throughout, and the loop is sequential. It is a
-classic **share-price manipulation against a live exchange rate**, amplified by a flash loan that lets
-the attacker control a position large enough that per-round surplus is meaningful, all repaid in one tx.
+### What is not the cause
+
+- **The formula in `emergencyWithdraw()`.** `shares × wantLockedTotal / sharesTotal` is the usual formula. It gave a wrong
+  result because `wantLockedTotal` was wrong. The normal `withdraw()` uses the same numbers.
+- **The price of ibBUSD.** It was correct, and the attacker didn't change it.
+- **The missing waiting time.** `emergencyWithdraw()` doesn't check how long the money was in the pool. This made it
+  possible to do everything in one transaction with a loan. But the books would also grow with slow deposits and
+  withdrawals.
+- **Reentrancy.** The ten rounds run one after another.
 
 ---
 
 ## Preconditions
 
-- A flash-loan source large enough to dominate the strategy share base. Here the attacker borrows
-  **all** of Cream's BUSD liquidity (`getCash()` = 7,804,239.11 BUSD,
-  [output.txt:23-28](output.txt)) — repaid plus a ~0.03% fee (2,341.27 BUSD) in the same tx.
-- pid 13 not paused (`pausePool[13] == false`) and the caller not blacklisted — both true at the block.
-- The underlying Alpaca `ibBUSD` vault in a state where deposit→withdraw is profitable (inflated PPS).
-- No `unstakingFrozenTime` obstacle, because `emergencyWithdraw` does not check it.
+- ibBUSD is worth more than 1 BUSD. This is always true after the first interest payment.
+- Pool 13 isn't paused and the attacker isn't on the blacklist.
+- A large amount of BUSD. The profit grows with the attacker's part of the pool. A flash loan pays for it.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-The PoC's `executeOperation` is the flash-loan callback; it runs the loop ten times
-([test/bEarn_exp.sol:55-64](test/bEarn_exp.sol#L55-L64)):
+The attack contract repeats two calls ten times ([test/bEarn_exp.sol:55-64](test/bEarn_exp.sol#L55-L64)):
 
 ```solidity
-function executeOperation(address, address underlying, uint256 amount, uint256 fee, bytes memory) external {
-    IERC20(BUSD).approve(bVault, type(uint256).max);
-    for (uint256 i = 0; i < 10; i++) {
-        IBVault(bVault).deposit(13, IERC20(underlying).balanceOf(address(this)) - 1); // deposit all BUSD-1
-        IBVault(bVault).emergencyWithdraw(13);                                        // pull back more
-    }
-    IERC20(BUSD).transfer(CreamFi, amount + fee);                                     // repay flash loan
+for (uint256 i = 0; i < 10; i++) {
+    IBVault(bVault).deposit(13, IERC20(underlying).balanceOf(address(this)) - 1);
+    IBVault(bVault).emergencyWithdraw(13);
 }
 ```
 
-Each loop:
-1. `deposit(13, balance-1)` forwards the BUSD to the strategy → strategy mints `ibBUSD`, stakes in
-   FairLaunch, and returns `sharesAdded` (≈ 6.708M); the bank sets `user.shares = sharesAdded`.
-2. `emergencyWithdraw(13)` reads the strategy's `wantLockedTotal`/`sharesTotal`, computes
-   `amount = user.shares × wlt / st`, makes the strategy redeem `ibBUSD` from Alpaca (which returns
-   ~8.016M BUSD, surplus retained), and forwards `amount` BUSD to the attacker. `user.shares` → 0.
-
-Because `wlt` is larger every round while `st` is flat, `amount` strictly increases. Ground-truth table
-(all BUSD values 18-decimals; from the `Deposit`/`EmergencyWithdraw` events and the strategy
-`wantLockedTotal`/`sharesTotal` staticcalls in [output.txt](output.txt)):
+Each round leaves more than 211,000 BUSD in the strategy. The next round counts them again:
 
 | Round | Deposit (BUSD) | Strategy `wantLockedTotal` | `sharesTotal` | EmergencyWithdraw payout (BUSD) | Net gain (BUSD) |
 |---:|---:|---:|---:|---:|---:|
@@ -233,11 +177,9 @@ Because `wlt` is larger every round while `st` is flat, `amount` strictly increa
 | 9 | 7,901,622.9823 | 121,133,884.706 | 102,662,104.462 | 7,915,633.8112 | +14,010.8289 |
 | 10 | 7,915,633.8112 | 121,348,674.267 | 102,662,104.462 | 7,929,669.4835 | +14,035.6723 |
 
-> Verified: for every row `payout = round(user.shares × wantLockedTotal / sharesTotal)` matches the
-> on-chain `EmergencyWithdraw` event amount **to the wei**, with `user.shares` and `sharesTotal` constant.
-
-Round 1 nets ~0 (the loop only becomes profitable once a surplus from a *prior* redeem has bumped
-`wantLockedTotal`). Rounds 2–10 each net ~13.8K–14K BUSD as the ratio ratchets upward.
+- In round 1 the attacker gains nothing. The extra BUSD is there, but nobody has counted it twice yet.
+- `sharesTotal` stays the same, because each deposit creates the shares that the last withdrawal removed.
+- Rounds 1 and 2 are in [output.txt:204-276](output.txt) and [output.txt:398-470](output.txt).
 
 ### Profit / loss accounting (BUSD)
 
@@ -250,10 +192,6 @@ Round 1 nets ~0 (the loop only becomes profitable once a surplus from a *prior* 
 | Total repaid to Cream (principal + fee) | 7,806,580.3835 |
 | **Net profit (attacker final BUSD balance)** | **123,089.0999** |
 
-This reconciles exactly with the trace logs:
-`Attacker Before exploit BUSD Balance: 0.000000` → `Attacker After exploit BUSD Balance: 123089.099971`
-([output.txt:5-7](output.txt)).
-
 ---
 
 ## Diagrams
@@ -263,93 +201,69 @@ This reconciles exactly with the trace logs:
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker contract"
-    participant C as "Cream (BUSD flash loan)"
-    participant B as "BvaultsBank (pid 13)"
-    participant S as "BUSD-Alpaca strategy"
-    participant AL as "Alpaca ibBUSD vault"
+    participant A as Attacker
+    participant C as Cream
+    participant B as BvaultsBank
+    participant S as Strategy
+    participant L as Alpaca
 
-    A->>C: "flashLoan(getCash() = 7.804M BUSD)"
-    C-->>A: "transfer 7.804M BUSD + executeOperation()"
-
-    rect rgb(227,242,253)
-    Note over A,AL: "loop x10  (deposit then emergencyWithdraw)"
-    loop "10 rounds"
-        A->>B: "deposit(13, BUSDbalance - 1)"
-        B->>S: "strategy.deposit() -> mint ibBUSD, stake"
-        S-->>B: "sharesAdded ~= 6.708M (user.shares re-created)"
-        A->>B: "emergencyWithdraw(13)"
-        B->>S: "read wantLockedTotal / sharesTotal (live)"
-        Note over B: "amount = user.shares x wlt / st  (ratio rises each round)"
-        B->>S: "strategy.withdraw(amount)"
-        S->>AL: "ibBUSD.withdraw() -> ~8.016M BUSD (surplus retained)"
-        S-->>B: "amount BUSD"
-        B-->>A: "amount BUSD (more than the deposit)"
+    A->>C: borrow 7,804,239 BUSD
+    loop 10 rounds
+        A->>B: deposit all BUSD
+        B->>S: deposit
+        S->>L: send all BUSD, also the rest from the last round
+        Note over S: wantLockedTotal grows too much
+        A->>B: emergencyWithdraw
+        B->>S: withdraw 7,804,239 BUSD
+        rect rgb(255,235,238)
+        S->>L: redeem 7,804,239 ibBUSD
+        L-->>S: 8,016,006 BUSD
+        end
+        S-->>A: 7,804,239 BUSD, the rest stays
     end
-    end
-
-    A->>C: "repay 7.804M + 2,341 fee"
-    Note over A: "Net +123,089.10 BUSD"
+    A->>C: repay 7,806,580 BUSD
+    Note over A: profit 123,089 BUSD
 ```
 
-### Why the loop is profitable: rising numerator, flat denominator
+### Where the extra money comes from
 
 ```mermaid
 flowchart TD
-    D["deposit(13, BUSD-1)<br/>re-mints same user.shares ~= 6.708M<br/>sharesTotal returns to 102,662,104.462"]
-    R["emergencyWithdraw(13)<br/>amount = shares x wantLockedTotal / sharesTotal"]
-    W["strategy.withdraw(amount)<br/>Alpaca ibBUSD redeems ~8.016M for ~7.804M principal<br/>surplus stays in strategy"]
-    I["wantLockedTotal climbs<br/>(119.429M -> 121.349M over 10 rounds)<br/>sharesTotal unchanged"]
-    P(["Each round payout > prior deposit<br/>+~13.8K..14K BUSD / round"])
+    W["User should get<br/>7,804,239 BUSD"] --> Q{"How many ibBUSD<br/>does the strategy redeem?"}
+    Q -->|"correct: 7,598,067"| OK["Gets 7,804,239 BUSD<br/>nothing is left"]
+    Q -->|"real code: 7,804,239"| BAD["Gets 8,016,006 BUSD<br/>211,767 are left"]
+    BAD --> N["Next deposit: the strategy<br/>counts 211,767 as new money"]
+    N --> P["Each share has a higher price<br/>The attacker withdraws more"]
 
-    D --> R --> W --> I --> D
-    I --> P
-
-    style W fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style I fill:#ffe0b2,stroke:#ef6c00
-    style P fill:#c8e6c9,stroke:#2e7d32
+    style OK fill:#c8e6c9,stroke:#2e7d32
+    style BAD fill:#fff3e0,stroke:#ef6c00
+    style N fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style P fill:#ffcdd2,stroke:#c62828
 ```
 
 ### State of the share price across rounds
 
 ```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Round1
-    Round1: "Round 1<br/>wlt 119.429M / st 102.662M<br/>payout 7,804,239 (net ~0)"
-    Round2: "Round 2<br/>wlt 119.641M / st 102.662M<br/>payout 7,818,077 (+13,838)"
-    RoundN: "Rounds 3..9<br/>wlt climbs ~211K/round<br/>net ~13.9K/round"
-    Round10: "Round 10<br/>wlt 121.349M / st 102.662M<br/>payout 7,929,669 (+14,036)"
-    Done: "Repay flash loan<br/>Net +123,089.10 BUSD"
+flowchart LR
+    R1["Round 1<br/>1.1633 BUSD per share"] --> R2["Round 2<br/>1.1654"]
+    R2 --> R3["Round 3<br/>1.1675"] --> R10["Round 10<br/>1.1820"]
 
-    Round1 --> Round2
-    Round2 --> RoundN
-    RoundN --> Round10
-    Round10 --> Done
-    Done --> [*]
+    style R1 fill:#e3f2fd,stroke:#1565c0
+    style R10 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Remediation
 
-1. **Snapshot the deposit exchange rate; cap the payout to it.** `emergencyWithdraw` (and `withdraw`)
-   must never return more `want` than the user can justify from the rate at *deposit* time. Track each
-   user's deposited principal (or the `pricePerShare` at deposit) and clamp `amount` so a single
-   transaction cannot redeem shares at a price the same caller inflated.
-2. **Do not derive payouts from a live, externally-manipulable `wantLockedTotal`.** When the strategy's
-   `wantLockedTotal` depends on a third-party vault's price-per-share (Alpaca `ibBUSD`), that price must
-   be treated as adversarial. Use a smoothed/oracle value, or settle profit only through an explicit
-   `harvest`/`earn` that the bank — not an external caller in a flash-loan callback — controls.
-3. **Block same-transaction deposit→withdraw.** Enforce the `unstakingFrozenTime` freeze in
-   `emergencyWithdraw` as well (it already exists in `withdraw`), or require at least one block between
-   `deposit` and any withdrawal, so a flash-loan loop cannot harvest intra-tx rate drift.
-4. **Settle realized strategy profit to existing LPs, not to the redeeming caller.** Any surplus the
-   strategy realizes on a redeem should be socialized via `accRewardPerShare`/`pricePerFullShare`
-   updates, not handed to whoever happens to call `emergencyWithdraw` at that instant.
-5. **Cap per-call share-of-pool impact.** A single emergency withdrawal that represents a large fraction
-   of `sharesTotal` — repeated ten times in one tx — should trigger conservative handling
-   (revert, or rate-limit).
+1. **Convert BUSD to ibBUSD before calling Alpaca.** `ibAmount = busdAmount × totalSupply / totalToken`, rounded up. The
+   Fix section below does this.
+2. **Count only what the user brings.** `deposit()` should add `_wantAmt` to `wantLockedTotal`, not the strategy's whole
+   balance.
+3. **Use names that show the unit.** `busdAmount` and `ibShares` would have made this mistake easy to see.
+4. **Test with a share price that isn't 1.** With a price of exactly 1, every test passes.
+5. **Check the books against reality.** Compare `wantLockedTotal` with the BUSD value of the ibBUSD in Alpaca. The two
+   numbers should always be close.
 
 ---
 
@@ -374,7 +288,7 @@ and `BvaultsBank` is untouched.
          }
 ```
 
-**Why it stops the exploit.** The "profitable Alpaca redeem" described above is this unit bug:
+**Why it stops the exploit.** This is the unit bug:
 redeeming `_wantAmt` ibBUSD shares returns about 2.7% more BUSD than `_wantAmt` (ibBUSD is worth
 more than 1 BUSD), the strategy pays the bank only `_wantAmt`, and the surplus sits idle until
 the next `deposit()`, whose `_farm()` adds the strategy's whole BUSD balance to
@@ -390,8 +304,8 @@ loses exactly the fee and gains nothing.
 ([Medium](https://bearndao.medium.com/bvaults-busd-alpaca-strategy-exploit-post-mortem-and-bearn-s-compensation-plan-b0b38c3b5540),
 summarised by [rekt.news](https://rekt.news/bearn-rekt)) puts the cause in the strategy's
 `withdraw(address, uint256 wantAmount)`: the amount was treated as BUSD where Alpaca expects
-ibBUSD. This places the root cause in `BvaultsStrategy`, not in `BvaultsBank.emergencyWithdraw`
-as the sections above frame it; the bank's live `wantLockedTotal / sharesTotal` pricing is the
+ibBUSD. So the root cause is in `BvaultsStrategy`, not in `BvaultsBank.emergencyWithdraw`;
+the bank's live `wantLockedTotal / sharesTotal` pricing is the
 standard pattern and only paid out the inflation the strategy created. bEarn's response was
 operational (pause, blacklist, and rescue of the stuck funds to a compensation contract, as the
 later `BvaultsBank` implementation in [sources/](sources/BvaultsBank_406cfa/BvaultsBank.sol)

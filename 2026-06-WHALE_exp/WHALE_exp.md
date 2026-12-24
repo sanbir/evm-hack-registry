@@ -1,6 +1,6 @@
-# WHALE Exploit — Flash-Inflated AMM Reserve → Mining-Hashrate Over-Credit Drain
+# WHALE Exploit — The Pool Itself Becomes a Miner and Is Paid Every Reward Since Launch
 
-> **Vulnerability classes:** vuln/oracle/price-manipulation · vuln/oracle/spot-price
+> **Vulnerability classes:** vuln/logic/incorrect-state-transition · vuln/defi/reward-accounting · vuln/defi/pair-reserve-desync
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains several unrelated
@@ -26,53 +26,25 @@
 | **Funding sources** | Moolah USDT flash loan (`0x8F73b65B…`) + Pancake Infinity Vault `lock`/`take` (`0x238a3588…`) |
 | **Chain / block / date** | BSC (chainId 56) / fork 104,744,230 / June 2026 |
 | **Compiler** | Solidity v0.8.35 (impl `v0.8.35+commit.47b9dedd`), optimizer **enabled, 1000 runs** (per `_meta.json`); trace compiled with Solc 0.8.34 |
-| **Bug class** | Spot-reserve-driven reward accounting — LP hashrate credited at a flash-inflated USDT reserve, over-minting WHALE mining emission that is swapped out for USDT |
+| **Bug class** | The mining system credits the trading pair as a miner. The pair's reward start point was never set, so its first harvest pays for the whole history |
 
 ---
 
 ## TL;DR
 
-1. `WHALE` is a deflationary BSC token bolted onto a "mining / hashrate" reward
-   engine. Adding liquidity to the WHALE/USDT pair credits the LP-adder a
-   **hashrate** balance in the sibling `WHALEHashrate` (hWHALE) contract, and
-   that hashrate continuously accrues freshly-minted WHALE as mining emission.
+WHALE pays mining rewards to people who add liquidity to its trading pool. The attacker tricked it into recording the pool itself as a miner. The contract had never noted when the pool started mining, so it paid the pool rewards as if it had mined since launch. 293,639 new WHALE appeared in the pool, and the attacker swapped them for the pool's USDT.
 
-2. The hashrate awarded for an `addLiquidity` is computed at settle time as
-   `hashAmount = 2 × lpDelta × currentRUsdt / currentTotalLp`
-   ([src_WHALEHashrate.sol:333](sources/WHALE_ABC79B/src_WHALEHashrate.sol#L333)),
-   using the pair's **post-mint, current** USDT reserve. The WHALE source even
-   documents this as a known "self-inflation surface … bounded by 2L/R ratio"
-   ([src_WHALE.sol:288-294](sources/WHALE_ABC79B/src_WHALE.sol#L288-L294)) — the
-   stage-time reserve snapshot was deleted for "code simplicity."
-
-3. The attacker borrows **7,772,960 USDT** from Moolah ([output.txt:1616](output.txt))
-   and takes **34,075,340 USDT** out of the Pancake Infinity Vault
-   ([output.txt:1630](output.txt)) — together ~41.8M USDT of throw-away working
-   capital, fully repaid in the same transaction.
-
-4. They mint a first LP position, run `PolVault.flushPol()`
-   ([output.txt:1771](output.txt)) to advance the protocol's accounting, then
-   **dump 15,000,000 USDT into the pair via a single buy**
-   ([output.txt:1926-1966](output.txt)), pushing the pair's USDT reserve from
-   ~946 to **15,005,778 USDT** ([output.txt:1965](output.txt)).
-
-5. With the USDT reserve now ~16,000× its honest value, they `pair.mint` a
-   second LP position ([output.txt:2063](output.txt)) and fire
-   a zero-value `WHALE.transfer(self, 0)` to trigger Method-B settle
-   ([output.txt:2081](output.txt)). `notifyCredit` values that LP against the
-   **inflated** reserve and mints **10,434,499 hWHALE** of hashrate
-   ([output.txt:2091](output.txt)).
-
-6. The harvested hashrate immediately materializes as **293,639 WHALE of mining
-   emission minted into the pair** as a `StaticReward`
-   ([output.txt:2113-2118](output.txt)), inflating the pair's WHALE balance to
-   ~294,529 WHALE ([output.txt:2196](output.txt)) with no matching USDT inflow.
-
-7. The attacker swaps that whole WHALE balance back out for **20,632,911 USDT**
-   ([output.txt:2201-2213](output.txt)), repays the Infinity Vault
-   (34,075,340 USDT, [output.txt:2221](output.txt)) and the Moolah flash loan
-   (7,772,960 USDT, [output.txt:2236](output.txt)), and forwards the residue —
-   **3,460.42 USDT** — to the attacker EOA ([output.txt:2248-2249](output.txt)).
+1. The attacker borrows about 41.8 million USDT in flash loans and buys WHALE with 15,000,000 USDT.
+2. They send WHALE and USDT to the pair to add liquidity. Before finishing, they call `pair.skim(pair)`
+   ([output.txt:2016](output.txt)). The pair sends its extra tokens to itself. WHALE sees tokens arriving at the pair
+   **from the pair**, and records the pair as the person adding liquidity.
+3. `pair.mint()` gives the LP tokens to the attacker, but the mining credit goes to the recorded name: the pair gets
+   **10,434,499 hWHALE** ([output.txt:2091](output.txt)).
+4. They call `hashrate.transferFrom(pair, DEAD, 0)`. Moving zero needs no permission, and it pays the pair's pending
+   rewards. The pair's start point is still 0, so the contract mints **293,639 WHALE** into the pair
+   ([output.txt:2113-2118](output.txt)).
+5. The pair treats tokens above its recorded reserve as a payment. The attacker calls `swap()` and receives
+   **20,632,911 USDT** ([output.txt:2201-2213](output.txt)). They repay the loans and keep 3,460.42 USDT.
 
 ---
 
@@ -96,6 +68,8 @@ parts that matter for this exploit:
   materializing the accumulated mining emission as freshly-minted WHALE via the
   `onlyHashrate`-gated `awardMiningEmission`
   ([src_WHALE.sol:581-606](sources/WHALE_ABC79B/src_WHALE.sol#L581-L606)).
+- **Each holder has a start point.** `userIndex[user]` stores the reward accumulator at the holder's last payment, so
+  they are paid only for the time since then. For an address that was never harvested, it is 0.
 - **PolVault.** A protocol-owned-liquidity manager. `flushPol()` is
   permissionless ([src_PolVault.sol:176-178](sources/PolVault_1D95B6/src_PolVault.sol#L176-L178));
   it swaps half its WHALE buffer for USDT and re-adds liquidity, bracketed by
@@ -125,130 +99,96 @@ Note the trace's `getReserves()` returns `(r0=USDT, r1=WHALE)`; WHALE's
 
 ## The vulnerable code
 
-### 1. Hashrate is valued at the pair's *current* (post-mint) USDT reserve
+### 1. The pair can be recorded as the liquidity provider (the bug)
+
+When WHALE arrives at the pair together with USDT, the token assumes that someone is adding liquidity. It stores the
+sender's address, to give them mining credit once the LP tokens exist:
 
 ```solidity
-function notifyCredit(
-    address user,
-    uint256 lpDelta,
-    uint256 currentRUsdt,
-    uint256 currentTotalLp
-) external onlyWHALE nonReentrant returns (address refToReward, uint256 hashrateUsed) {
-    if (user == address(0) || lpDelta == 0 || user == DEAD) return (address(0), 0);
-    if (currentTotalLp == 0) return (address(0), 0);
-    // ...
-    //   USDT-equivalent = lpDelta × rUSDT / TS, and WHALE-side equals it
-    uint256 hashAmount = 2 * lpDelta * currentRUsdt / currentTotalLp;
+// _stagePending(...)
+lastTransfer = from;          // ⚠️ `from` can be the pair itself
 ```
-([src_WHALEHashrate.sol:320-333](sources/WHALE_ABC79B/src_WHALEHashrate.sol#L320-L333))
+([_stagePending, L1191-L1193](sources/WHALE_ABC79B/src_WHALE.sol#L1191-L1193))
 
-`currentRUsdt` and `currentTotalLp` are the pair's reserve and LP supply *after*
-the user's `pair.mint`. There is no stage-time snapshot and no TWAP — whatever
-the spot USDT reserve happens to be at settle is taken as ground truth for "how
-much USDT this LP is worth."
+`pair.skim(pair)` makes the pair transfer its extra WHALE to itself. Then `from == pair`, and the pair's address replaces
+the attacker's. The code for the very first liquidity add does exclude the pair (`from != pair`). This later path
+doesn't.
 
-### 2. WHALE deliberately deleted the stage-time reserve snapshot
+### 2. The pair's start point is never set
 
-```solidity
-// (Stage-time reserve snapshot deleted — settle uses current `getReserves()`
-// at settle moment. Trade-off: opens a self-inflation surface where alice
-// contributes unbalanced (USDT-heavy) addLp to inflate her own hashrate
-// proportional to her pool share. Bounded by 2L/R ratio (per dollar lost,
-// gain 2L/R USDT-eq of hashrate); only profitable when alice controls a
-// significant fraction of the pool. Accepted for code simplicity — Router-
-// only addLp + balanced ratios make exploitation hard in practice.)
-uint256 internal lastTotalLp;
-```
-([src_WHALE.sol:288-295](sources/WHALE_ABC79B/src_WHALE.sol#L288-L295))
-
-The developers explicitly enumerated this exact attack and shipped it anyway,
-betting that "controlling a significant fraction of the pool" was hard. With a
-flash loan, controlling the entire pool reserve for one block is trivial.
-
-### 3. Settle pulls the post-mint reserve straight through to the credit call
+The token updates the reward start point of both sides on each transfer, but skips the pair:
 
 ```solidity
-uint256 totalDelta = totalLpNow_ - lastTotalLp_;
-// ...
-uint256 userLpDelta = totalDelta > realizedMintFee ? totalDelta - realizedMintFee : 0;
-uint256 useRUsdt = uint256(currentRUsdt);   // ← post-mint reserve passed in by Layer 6
-uint256 stageTs = totalLpNow_;
-// ...
-(address refToReward, uint256 hashrateUsed) =
-    hashrate.notifyCredit(creditUser, userLpDelta, useRUsdt, stageTs);
-```
-([src_WHALE.sol:1318-1373](sources/WHALE_ABC79B/src_WHALE.sol#L1318-L1373))
-
-### 4. The harvested hashrate mints real WHALE — uncapped per user, only globally
-
-```solidity
-function awardMiningEmission(address to, uint256 amount) external onlyHashrate {
-    uint256 supply = totalSupply();
-    uint256 emitted = supply > INITIAL_SUPPLY ? supply - INITIAL_SUPPLY : 0;
-    if (emitted >= MINING_MAX) return;
-    uint256 remaining;
-    unchecked { remaining = MINING_MAX - emitted; }
-    if (amount > remaining) amount = remaining;
-    if (amount == 0) return;
-    _mint(to, amount);
+// Skip harvest when `from == pair` (buy / burn): pair holds no hashrate by
+// construction.
+if (from != pair) hashrate.notifyHarvest(from);
+if (to != pair && to != from) {
+    hashrate.notifyHarvest(to);
 }
 ```
-([src_WHALE.sol:581-606](sources/WHALE_ABC79B/src_WHALE.sol#L581-L606))
+([Layer 8](sources/WHALE_ABC79B/src_WHALE.sol#L896-L902))
 
-The only ceiling is the 20.98M-WHALE global mining cap. A single inflated
-hashrate position can harvest emission until that cap is hit; here it minted
-**293,639 WHALE** into the pair in one go ([output.txt:2113-2118](output.txt)).
+The comment states the assumption that the attack breaks: the pair **can** hold hashrate. The skip is why its
+`userIndex` was still 0. Creating the credit doesn't set it either, because minting hashrate
+[skips the harvest](sources/WHALE_ABC79B/src_WHALEHashrate.sol#L562-L574) as well.
 
-### 5. `flushPol()` is permissionless and used as an accounting nudge
+### 3. The first harvest pays from the beginning
 
 ```solidity
-function flushPol() external nonReentrant returns (uint256 liquidityAdded) {
-    return _doFlushPol(address(0));
-}
-```
-([src_PolVault.sol:176-178](sources/PolVault_1D95B6/src_PolVault.sol#L176-L178))
+function _harvest(address user) internal {
+    if (user == DEAD) return;                         // ⚠️ excludes the burn address, not the pair
+    _tickEmission();
 
-The attacker calls it ([output.txt:1771](output.txt)) so its `onPolStart` /
-`onPolEnd` callbacks snapshot and clear WHALE's staging
-(`_snapshotAfterPolOperation`,
-[src_WHALE.sol:1711-1715](sources/WHALE_ABC79B/src_WHALE.sol#L1711-L1715)),
-re-baselining `lastTotalLp` so the *second* mint's full LP delta is attributed
-to the attacker at settle.
+    uint256 hash = balanceOf(user);
+    uint256 accStatic = staticAccPerShare;
+
+    if (hash > 0) {
+        uint256 delta = accStatic - userIndex[user];  // ⚠️ pair: accStatic - 0
+        if (delta > 0) {
+            uint256 staticReward = (hash * delta) / 1e18;
+            if (staticReward > 0) {
+                whale.awardMiningEmission(user, staticReward);   // ⚠️ new tokens land in the pool
+```
+([_harvest](sources/WHALE_ABC79B/src_WHALEHashrate.sol#L672-L707))
+
+The hashrate token's own `transferFrom` runs `_harvest` for the sender. A transfer of 0 needs no allowance, so anyone
+can harvest for any address, including the pair.
 
 ---
 
 ## Root cause — why it was possible
 
-The protocol prices a long-lived reward right (mining hashrate, which mints
-WHALE forever) off an **instantaneous, manipulable AMM reserve**:
+**The code assumes that the pair never holds hashrate, but nothing enforces it.** Each part is reasonable if the
+assumption holds, and together they fail when it doesn't:
 
-> When you add liquidity, the hashrate you receive equals
-> `2 × yourLP × USDT_reserve / totalLP`, read at the spot reserve right after
-> your mint. Inflate `USDT_reserve` with a flash-borrowed buy *before* you mint,
-> and the same LP shares are credited with a wildly larger hashrate — which then
-> mints WHALE emission you can sell.
+1. `_stagePending` accepts the pair as the liquidity provider.
+2. The transfer hook skips the pair, so its start point stays at 0.
+3. `_harvest` pays any address except the burn address.
 
-Two compounding design decisions:
+The result is a reward for time that never passed. The pair had held its hashrate for less than one transaction. It was
+paid for the whole life of the contract.
 
-1. **No stage-time / TWAP anchoring.** `notifyCredit` trusts the post-mint spot
-   reserve ([src_WHALEHashrate.sol:333](sources/WHALE_ABC79B/src_WHALEHashrate.sol#L333)).
-   WHALE's own comment
-   ([src_WHALE.sol:288-294](sources/WHALE_ABC79B/src_WHALE.sol#L288-L294))
-   admits this is a self-inflation surface and waves it away as "hard in
-   practice." A flash loan makes "controlling a significant fraction of the
-   pool" cost nothing.
+### Why the payment can be stolen
 
-2. **The hashrate immediately mints sellable WHALE.** `awardMiningEmission` has
-   no per-user cap ([src_WHALE.sol:581-606](sources/WHALE_ABC79B/src_WHALE.sol#L581-L606)),
-   so an over-credited hashrate position converts directly to freshly-minted
-   WHALE deposited into the pool — which the attacker swaps for the USDT that
-   their own manipulation buy had loaded into it.
+A PancakeSwap pair compares its real balance with its recorded reserve. Whatever is above the reserve counts as the
+trader's payment. After the harvest:
 
-The intended defence — the 5–20% dynamic sell tax — does not bite, because the
-value is not extracted by a *taxed sell* of pre-owned WHALE; it is extracted via
-**mining emission minted into the pair** plus the LP-fee WHALE from the inflated
-mints, all of which the attacker reclaims with the final swap that drains the
-USDT reserve they had themselves inflated.
+| | WHALE |
+|---|---:|
+| Pair's recorded reserve | 0.489 |
+| Reward minted into the pair | 293,639 |
+| Attacker's own WHALE, after tax | 890.00 |
+| **Counted as the attacker's payment** | **294,529.36** |
+
+### What the flash loans do
+
+They set the size of the credit. Hashrate is worth twice the USDT value of the liquidity added
+(`2 × lpDelta × currentRUsdt / currentTotalLp`), so a very large deposit gives a very large credit. The payment is that
+credit multiplied by the pair's missing history.
+
+The size alone pays nothing. If the credit had gone to the attacker, their start point would have been current, and the
+reward in the same block would have been 0. Valuing hashrate from the pool's current reserves is still a weakness: it
+lets someone with borrowed money claim an oversized share of **future** rewards. The source code mentions this risk.
 
 ---
 
@@ -256,15 +196,11 @@ USDT reserve they had themselves inflated.
 
 - **A WHALE/USDT PancakeV2 pair with live Method-B tracking** so that
   `addLiquidity` mints hashrate via `notifyCredit`.
-- **Throw-away USDT working capital** to inflate the pair's USDT reserve for one
-  block. The PoC sources it from a Moolah USDT flash loan (7,772,960 USDT,
-  [output.txt:1616](output.txt)) plus a Pancake Infinity Vault `lock`/`take`
-  (34,075,340 USDT, [output.txt:1630](output.txt)) — both repaid intra-tx,
-  hence **flash-fundable**.
-- The attacker must control the LP mints so the inflated reserve coincides with
-  *their* `notifyCredit` credit; achieved by bracketing with `flushPol()`
-  ([output.txt:1771](output.txt)) and a 0-value `WHALE.transfer(self, 0)` settle
-  trigger ([output.txt:2081](output.txt)).
+- **`skim(pair)` can be called while the pair holds extra WHALE and USDT.** Anyone can do this on a PancakeSwap pair.
+- **The pair's reward start point was never set.** It could not be, because WHALE skips the pair.
+- **Enough capital for a large credit.** The attacker borrowed 7,772,960 USDT from Moolah
+  ([output.txt:1616](output.txt)) and took 34,075,340 USDT from the Pancake Infinity Vault
+  ([output.txt:1630](output.txt)), and repaid both in the same transaction.
 - No special role or signature — every entry point used is permissionless.
 
 ---
@@ -282,19 +218,15 @@ returns; human approximations in parentheses.
 | 2 | **Buy #1** — send 1,000 USDT in, swap out ~212.77 WHALE ([output.txt:1642-1648](output.txt)) | 4,496,285,816,145,076,139,252 (~4,496) | 745,767,520,940,554,189,245 (~745.8) | Small priming buy; reserves move toward WHALE-scarce. |
 | 3 | **Add LP #1** — return ~210.64 WHALE (post-tax ~168.5, [output.txt:1729](output.txt)) + 1,282.8 USDT ([output.txt:1747](output.txt)), then `pair.mint` ([output.txt:1753](output.txt)) | 5,779,088,578,120,016,856,387 (~5,779) | 914,280,991,484,865,471,853 (~914.3) | First LP minted (Sync [output.txt:1762](output.txt)); LP TS ~2,240. |
 | 4 | **`flushPol()`** ([output.txt:1771](output.txt)) — onPolStart harvest, swap half buffer, re-add LP ([output.txt:1840](output.txt)) | 5,777,575,157,068,751,717,108 (~5,777, [output.txt:1849](output.txt)) | 946,813,905,080,141,075,999 (~946.8) | Re-baselines `lastTotalLp`; LP TS ~2,280 ([output.txt:1860](output.txt)). |
-| 5 | **Buy #2 (the inflation)** — send **15,000,000 USDT** in ([output.txt:1926](output.txt)), swap out ~946.3 WHALE ([output.txt:1932](output.txt)) | **15,005,778,575,157,068,751,717,108 (~15,005,778)** | 365,458,916,034,841,108 (~0.365) | USDT reserve blown up ~16,000×; WHALE reserve nearly emptied (Sync [output.txt:1965](output.txt)). |
-| 6 | **Add LP #2** — donate 5,627,166 USDT ([output.txt:2010](output.txt)), `skim` ([output.txt:2016](output.txt)) + ~0.13 WHALE ([output.txt:2024](output.txt)), `pair.mint` ([output.txt:2063](output.txt)) | 20,632,945,540,840,969,533,611,023 (~20,632,945) | 489,143,917,930,382,646 (~0.489) | Second LP minted against the inflated USDT reserve (Sync [output.txt:2072](output.txt)); fee-mint gives attacker ~771.98 WHALE ([output.txt:2071](output.txt)); LP TS ~3,053 ([output.txt:2083](output.txt)). |
-| 7 | **Settle** — `WHALE.transfer(self,0)` ([output.txt:2081](output.txt)) → `notifyCredit(lpDelta=771.98, rUsdt=20,632,945, TS=3,053)` ([output.txt:2090](output.txt)) | unchanged | unchanged | hashrate minted = `2×771.98×20,632,945/3,053 =` **10,434,499 hWHALE** ([output.txt:2091](output.txt)). |
-| 8 | **Harvest emission** — `transferFrom(pair, DEAD, 0)` ([output.txt:2111](output.txt)) materializes the pair's hashrate as a `StaticReward` mint | unchanged | **+293,639 WHALE into pair** | 293,639,353,231,872,683,566,435 WHALE minted to the pair ([output.txt:2113-2118](output.txt)); pair WHALE balance now ~294,529 ([output.txt:2196](output.txt)). |
+| 5 | **Buy #2** — send **15,000,000 USDT** in ([output.txt:1926](output.txt)), swap out ~946.3 WHALE ([output.txt:1932](output.txt)) | **15,005,778,575,157,068,751,717,108 (~15,005,778)** | 365,458,916,034,841,108 (~0.365) | The pool now holds 15M USDT, so the next liquidity add will be worth much more; WHALE reserve nearly emptied (Sync [output.txt:1965](output.txt)). |
+| 6 | **Add LP #2** — donate 5,627,166 USDT ([output.txt:2010](output.txt)), `skim` ([output.txt:2016](output.txt)) + ~0.13 WHALE ([output.txt:2024](output.txt)), `pair.mint` ([output.txt:2063](output.txt)) | 20,632,945,540,840,969,533,611,023 (~20,632,945) | 489,143,917,930,382,646 (~0.489) | `skim(pair)` records the **pair** as the provider. The LP tokens go to the attacker (Sync [output.txt:2072](output.txt)); the attacker gets ~771.98 LP ([output.txt:2071](output.txt)); LP TS ~3,053 ([output.txt:2083](output.txt)). |
+| 7 | **Settle** — `WHALE.transfer(self,0)` ([output.txt:2081](output.txt)) → `notifyCredit(lpDelta=771.98, rUsdt=20,632,945, TS=3,053)` ([output.txt:2090](output.txt)) | unchanged | unchanged | hashrate minted = `2×771.98×20,632,945/3,053 =` **10,434,499 hWHALE**, credited **to the pair** ([output.txt:2091](output.txt)). |
+| 8 | **Harvest emission** — `transferFrom(pair, DEAD, 0)` ([output.txt:2111](output.txt)) pays the pair as if it had mined since launch | unchanged | **+293,639 WHALE into pair** | 293,639,353,231,872,683,566,435 WHALE minted to the pair ([output.txt:2113-2118](output.txt)); pair WHALE balance now ~294,529 ([output.txt:2196](output.txt)). |
 | 9 | **Dump** — swap ~294,529 WHALE → **20,632,911 USDT out** ([output.txt:2197-2201](output.txt)) | **34,352,288,295,312,984,566 (~34.35)** | 294,529,846,944,669,118,450,853 (~294,529) | USDT reserve drained back out (Sync [output.txt:2212](output.txt)); attacker holds ~20.6M USDT. |
 | 10 | **Repay** — Infinity Vault 34,075,340 USDT ([output.txt:2221](output.txt)) + Moolah 7,772,960 USDT ([output.txt:2236](output.txt)) | — | — | Both temporary funding sources cleared. |
 | 11 | **Profit out** — forward residue to EOA: **3,460.42 USDT** ([output.txt:2248-2249](output.txt)) | — | — | Final attacker USDT balance 3,460.42 ([output.txt:2258](output.txt)). |
 
-Step 7 is the heart of the bug: the same 771.98 LP shares, if valued at the
-honest ~946-USDT reserve, would have credited only
-`2 × 771.98 × 946.8 / 3,053 ≈ 479` hWHALE; valued at the flash-inflated
-20.6M-USDT reserve they credit **10,434,499 hWHALE** — a ~21,800× over-credit
-that mints the WHALE the attacker then sells.
+The bug is in steps 6 to 8: the pair is recorded as the provider, gets the credit, and is paid for its missing history.
 
 ### Profit / loss accounting (USDT, raw wei)
 
@@ -308,12 +240,9 @@ that mints the WHALE the attacker then sells.
 | **Attacker USDT after exploit** ([output.txt:2258](output.txt)) | **3,460,421,106,798,498,015,407** | **~3,460.42** |
 | **Net profit (asserted `> 3400 ether`)** | **3,460,420,106,798,498,015,407** | **~3,460.42** |
 
-The dump's 20.6M USDT out is mostly the attacker's *own* 15M+ inflation buy plus
-the Infinity-Vault USDT recycled through the pool; the *net* gain is the
-~3,460 USDT of value extracted by selling the over-minted mining emission (and
-the inflated LP-fee WHALE) that the broken hashrate accounting created. The PoC
-asserts `profit > 3400 ether` ([WHALE_exp.sol:104](test/WHALE_exp.sol#L104)) and
-it lands at 3,460.42.
+Most of the 20.6M USDT is the attacker's own money coming back. The rest came from the pool, which held only 3,496 USDT
+before the attack and 34 USDT after it. The PoC asserts `profit > 3400 ether`
+([WHALE_exp.sol:104](test/WHALE_exp.sol#L104)), and the result is 3,460.42.
 
 ---
 
@@ -347,19 +276,23 @@ sequenceDiagram
     end
 
     rect rgb(255,235,238)
-    Note over A,P: Inflate the USDT reserve
+    Note over A,P: Buy WHALE with 15M USDT
     A->>P: buy #2 — 15,000,000 USDT in
-    Note over P: USDT reserve → ~15,005,778 (≈16,000×)
+    Note over P: USDT reserve → ~15,005,778
     end
 
     rect rgb(243,229,245)
-    Note over A,H: Mint LP #2 + over-credit hashrate
-    A->>P: addLp #2 (5,627,166 USDT) → pair.mint
+    Note over A,H: Make the pair a miner, then harvest
+    A->>P: send WHALE + 5,627,166 USDT, then skim(pair)
+    P->>W: transfer WHALE from pair to pair
+    Note over W: records the PAIR as the provider
+    A->>P: mint(attacker): LP goes to the attacker
     A->>W: transfer(self, 0) — trigger settle
-    W->>H: notifyCredit(lp=771.98, rUsdt=20,632,945, TS=3,053)
-    H-->>H: hashrate = 2·lp·rUsdt/TS = 10,434,499 hWHALE ⚠️
-    A->>W: transferFrom(pair, DEAD, 0) — harvest
-    W->>P: mint 293,639 WHALE into pair (StaticReward)
+    W->>H: notifyCredit(pair)
+    Note over H: pair gets 10,434,499 hWHALE<br/>its start point is still 0
+    A->>H: transferFrom(pair, DEAD, 0)
+    H->>W: pay the pair since launch
+    W->>P: mint 293,639 WHALE into the pair
     end
 
     rect rgb(200,230,201)
@@ -377,15 +310,15 @@ sequenceDiagram
 flowchart TD
     S0["Stage 0 · Initial<br/>USDT 3,496 | WHALE 958.5<br/>LP TS 1,827"]
     S1["Stage 1 · After buy #1 + addLp #1 + flushPol<br/>USDT ~5,777 | WHALE ~946.8<br/>LP TS ~2,280"]
-    S2["Stage 2 · After buy #2 (inflation)<br/>USDT 15,005,778 | WHALE 0.365<br/>reserve blown ~16,000x"]
-    S3["Stage 3 · After addLp #2 + settle<br/>USDT 20,632,945 | WHALE 0.489<br/>LP TS 3,053 — notifyCredit mints 10.43M hWHALE"]
+    S2["Stage 2 · After buy #2<br/>USDT 15,005,778 | WHALE 0.365"]
+    S3["Stage 3 · After addLp #2 + settle<br/>USDT 20,632,945 | WHALE 0.489<br/>the PAIR gets 10.43M hWHALE"]
     S4["Stage 4 · After harvest<br/>USDT 20,632,945 | WHALE 294,529<br/>293,639 WHALE minted INTO pair (no USDT in)"]
     S5["Stage 5 · After final dump<br/>USDT 34.35 | WHALE 294,529<br/>USDT reserve drained out"]
 
     S0 -->|"buy #1 + addLp #1 + flushPol"| S1
     S1 -->|"15M USDT buy"| S2
     S2 -->|"addLp #2 → mint + settle"| S3
-    S3 -->|"harvest hashrate → StaticReward mint"| S4
+    S3 -->|"harvest the pair"| S4
     S4 -->|"swap WHALE → USDT"| S5
 
     style S2 fill:#fff3e0,stroke:#ef6c00
@@ -393,39 +326,20 @@ flowchart TD
     style S5 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### The flaw inside `notifyCredit`
+### How the pair became a miner
 
 ```mermaid
 flowchart TD
-    Start(["addLiquidity → pair.mint → Layer 7a settle"]) --> Settle["_settlePendingLpAdd:<br/>useRUsdt = currentRUsdt (POST-MINT spot)"]
-    Settle --> Call["hashrate.notifyCredit(user, lpDelta, useRUsdt, TS)"]
-    Call --> Formula["hashAmount = 2 · lpDelta · currentRUsdt / currentTotalLp"]
-    Formula --> Q{"Was currentRUsdt<br/>flash-inflated this block?"}
-    Q -- "no (honest)" --> Fair["fair hashrate (~479 hWHALE)"]
-    Q -- "YES (15M USDT buy)" --> Bad["⚠️ over-credit 10,434,499 hWHALE<br/>(~21,800x)"]
-    Bad --> Mint["harvest → awardMiningEmission<br/>mints 293,639 WHALE into pair"]
-    Mint --> Sell(["swap minted WHALE → USDT<br/>drains the inflated reserve"])
+    A["attacker sends WHALE + USDT to the pair<br/>recorded provider: attacker"] --> B["pair.skim(pair)<br/>the pair sends WHALE to itself"]
+    B --> C["recorded provider: the PAIR"]
+    C --> D["pair.mint(attacker)<br/>LP tokens go to the attacker"]
+    D --> E["settle: 10,434,499 hWHALE<br/>credited to the PAIR"]
+    E --> F["transferFrom(pair, DEAD, 0)<br/>harvests the pair"]
+    F --> G["reward = hashrate x (accumulator - 0)<br/>start point was never set"]
+    G --> H(["293,639 WHALE minted into the pool"])
 
-    style Formula fill:#fff3e0,stroke:#ef6c00
-    style Bad fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Sell fill:#c8e6c9,stroke:#2e7d32
-```
-
-### Why it is theft: hashrate valuation, honest vs. inflated reserve
-
-```mermaid
-flowchart LR
-    subgraph Honest["Honest reserve at settle"]
-        H["lpDelta = 771.98<br/>rUsdt ≈ 946.8<br/>TS = 3,053<br/>hashrate ≈ 479 hWHALE"]
-    end
-    subgraph Inflated["Flash-inflated reserve at settle"]
-        I["lpDelta = 771.98<br/>rUsdt = 20,632,945<br/>TS = 3,053<br/>hashrate = 10,434,499 hWHALE"]
-    end
-    Honest -->|"15M USDT buy before mint<br/>(reserve × ~16,000)"| Inflated
-    I -->|"harvest mints 293,639 WHALE<br/>into pool, then swap out"| Drain(["Attacker walks off<br/>with +3,460 USDT"])
-
-    style I fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
+    style C fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style G fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
@@ -447,22 +361,15 @@ flowchart LR
 - **`firstLpUsdt = 1,282,802,761,974,940,717,135`**
   ([WHALE_exp.sol:181](test/WHALE_exp.sol#L181)) — the USDT leg of LP add #1,
   sized to the post-buy ratio so `pair.mint` accepts it ([output.txt:1747](output.txt)).
-- **`largeBuyUsdt = 15,000,000 ether`** ([WHALE_exp.sol:196](test/WHALE_exp.sol#L196))
-  — **the inflation buy**. This is the lever: it lifts the pair's USDT reserve to
-  ~15M ([output.txt:1965](output.txt)) so the subsequent `notifyCredit` values
-  the attacker's LP at a ~16,000× inflated USDT reserve.
-- **`whaleRecycle = pairWhaleBalance × 3 / 8`**
-  ([WHALE_exp.sol:201](test/WHALE_exp.sol#L201)) — tunes how much WHALE is fed
-  back into the pair before LP add #2 so the mint produces the intended LP delta.
-- **`secondLpUsdt = 5,627,166,965,683,900,781,893,915`**
-  ([WHALE_exp.sol:205](test/WHALE_exp.sol#L205)) — the USDT leg of LP add #2
-  ([output.txt:2010](output.txt)); donated, then `skim`med and minted
-  ([output.txt:2016-2063](output.txt)) so the second LP position is credited
-  against the inflated reserve.
-- **`hashrate.transferFrom(pair, DEAD, 0)`** ([WHALE_exp.sol:210](test/WHALE_exp.sol#L210))
-  — a zero-value hWHALE transfer used purely to force a harvest of the pair's
-  inflated hashrate, materializing the 293,639-WHALE `StaticReward`
-  ([output.txt:2111-2118](output.txt)).
+- **`largeBuyUsdt = 15,000,000 ether`** ([WHALE_exp.sol:196](test/WHALE_exp.sol#L196)): makes the pool hold 15M USDT
+  ([output.txt:1965](output.txt)), so that the next liquidity add is worth a lot of USDT and earns a large credit.
+- **`whaleRecycle` and `secondLpUsdt`** ([WHALE_exp.sol:201-206](test/WHALE_exp.sol#L201-L206)): the second liquidity add,
+  3/8 of the pool. It decides how many LP tokens, and so how much hashrate, are created.
+- **`pair.skim(WHALE_USDT_PAIR)`** ([WHALE_exp.sol:207](test/WHALE_exp.sol#L207)): the key call. It changes the recorded
+  provider from the attacker to the pair ([output.txt:2016](output.txt)).
+- **`whale.transfer(address(this), 0)` and `hashrate.transferFrom(pair, DEAD, 0)`**
+  ([WHALE_exp.sol:209-210](test/WHALE_exp.sol#L209-L210)): two transfers of nothing. The first gives the pair its credit,
+  and the second pays its rewards ([output.txt:2111-2118](output.txt)).
 - **`finalWhaleIn = pairWhaleBalance − whaleReserve`**
   ([WHALE_exp.sol:216](test/WHALE_exp.sol#L216)) — sells exactly the WHALE the
   pool received above its cached reserve (the minted emission), pulling out
@@ -472,30 +379,17 @@ flowchart LR
 
 ## Remediation
 
-1. **Never value a reward right off an instantaneous AMM reserve.** Compute LP
-   hashrate from a **stage-time snapshot** captured before the user's own mint,
-   or from a TWAP / oracle price — not from `getReserves()` read after the mint.
-   Re-introducing the stage-time reserve snapshot the team deleted
-   ([src_WHALE.sol:288-294](sources/WHALE_ABC79B/src_WHALE.sol#L288-L294)) closes
-   this directly.
-2. **Bound single-operation reserve impact.** Reject (or de-weight) an
-   `addLiquidity` whose pre-mint reserves deviate from a TWAP beyond a small
-   tolerance; a 16,000× spot/TWAP divergence in one block is unambiguously an
-   attack.
-3. **Cap per-position mining emission.** `awardMiningEmission`
-   ([src_WHALE.sol:581-606](sources/WHALE_ABC79B/src_WHALE.sol#L581-L606)) only
-   enforces a global cap. Add a per-user / per-block emission rate limit so a
-   single over-credited hashrate position cannot harvest hundreds of thousands
-   of WHALE in one transaction.
-4. **Gate hashrate crediting to atomic, balanced Router adds only.** The
-   `notifyCredit` path should require balanced liquidity at a sane price and
-   reject mints that follow a same-block reserve jump (e.g. compare `kLast` and
-   spot deviation before crediting).
-5. **Do not let permissionless keeper hooks (`flushPol`) be used to re-baseline
-   staging mid-attack.** Snapshot/clear logic
-   ([src_WHALE.sol:1711-1715](sources/WHALE_ABC79B/src_WHALE.sol#L1711-L1715))
-   should not be triggerable in a way that lets an attacker isolate their own
-   mint's LP delta for over-credit.
+1. **Never credit or pay the pair.** Reject it where the provider is recorded and again where rewards are paid. The code
+   already had this rule in a comment; it should be a check.
+2. **Set the start point when hashrate is created.** A new holder should begin at the current accumulator. Then a wrong
+   recipient would have earned nothing in the same block.
+3. **List the addresses that can send tokens.** `skim`, `burn` and flash swaps all make a pair the sender. Test each
+   hook with `from == pair`, `to == pair` and both.
+4. **Don't value rewards from the pool's current reserves.** Use an average price over time. This doesn't cause the theft
+   here, but it lets borrowed money claim an oversized share of future rewards.
+5. **Don't run payments on a zero-value `transferFrom`.** Anyone can call it for any address.
+
+---
 
 ## Fix
 
@@ -533,8 +427,7 @@ short of Moolah's 7,772,960 USDT pull, so the transaction reverts with `transfer
 pair keeps its 3,496 USDT.
 
 **Provenance.** Derived. No post-mortem with a fix and no patched WHALE redeploy were found: the
-only public analysis is the audit_911 X post, and web searches turned up nothing else. The "Root
-cause" and "The vulnerable code" sections above attribute the drain to `notifyCredit()` valuing LP at
+only public analysis is the audit_911 X post, and web searches turned up nothing else. `notifyCredit()` values LP at
 the post-mint spot USDT reserve. That valuation sets the size of the credit, but it does not by
 itself pay anything out in the same transaction. The instant payout comes from the hashrate going
 to the pair (via the self-skim) and the pair's never-synced reward index. The patch removes that
@@ -548,7 +441,7 @@ Moolah. An attacker who covers that shortfall with their own funds completes the
 and keeps the hashrate: about 99.9% of all hashrate (the total was about 11,626 hWHALE before the
 credit). That share collects most of the future mining emission that would go to honest LPs. This
 patch removes the instant drain of the accumulated emission (the 293,639 WHALE back-pay); it does
-not stop that slower dilution. Remediation item 1 above (a stage-time or TWAP valuation) is needed
+not stop that slower dilution. Remediation item 4 above (an average price over time) is needed
 to close it.
 
 **Verified with Foundry.** The patched source ([patch/src/src/WHALE.sol](patch/src/src/WHALE.sol))

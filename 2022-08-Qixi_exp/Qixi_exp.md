@@ -1,6 +1,6 @@
-# QIXI Token Exploit — Flash-Swap Repaid With a Free-to-Mint / Fee-Skimming Token
+# QIXI Token Exploit — Fee Transfer Underflows an Empty Balance → Free Tokens Repay a Flash Swap
 
-> **Vulnerability classes:** vuln/oracle/spot-price · vuln/defi/slippage
+> **Vulnerability classes:** vuln/arithmetic/underflow
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains several unrelated
@@ -22,64 +22,52 @@
 | **Attack tx** | [`0x16be4fe1c8fcab578fcb999cbc40885ba0d4ba9f3782a67bd215fb56dc579062`](https://app.blocksec.com/explorer/tx/bsc/0x16be4fe1c8fcab578fcb999cbc40885ba0d4ba9f3782a67bd215fb56dc579062) |
 | **Chain / block / date** | BSC / fork at block **20,120,884** / August 2022 |
 | **Compiler** | Token: `v0.4.25+commit.59dbf8f1` (optimizer, 200 runs); Pair: `v0.5.16` |
-| **Bug class** | Mintable / fee-skimming token used to repay a Uniswap-V2 flash-swap (broken `x·y=k` accounting) |
+| **Bug class** | Unchecked subtraction: `_basicTransfer` lets a sender with 0 tokens go below zero and wrap round to about 2^256 |
 
 ---
 
 ## TL;DR
 
-The QIXI/WBNB PancakeSwap pair priced its WBNB against the **QIXI token's reported balance**.
-QIXI is a trash ERC20 whose owner can mint an unbounded amount (`mmm`,
-[Token.sol:186-194](sources/Token_65F11B/Token.sol#L186-L194); `MAXSupply` is `1e51` tokens,
-[:79](sources/Token_65F11B/Token.sol#L79)) and which the attacker already held in astronomical
-quantity (~**1.15e59 QIXI** at the fork block).
+QIXI let an address with no tokens send as many as it liked. Its fee code subtracted from the sender's balance without checking that the balance was large enough, so an empty balance wrapped round to a gigantic number. The attacker used tokens created this way to pay for all 6.9 WBNB in the QIXI/WBNB pool.
 
-A Uniswap-V2 `swap()` only enforces the constant-product invariant
-`reserveQIXI · reserveWBNB ≥ k`. It does **not** care *which* token tops up the QIXI side, nor
-whether that token has any value. So the attack is a single line:
+1. The attacker calls `swap()` on the pair and asks for almost all of its WBNB. A Uniswap V2 pair sends the
+   tokens first and asks for payment afterwards, in a callback:
 
-```solidity
-Pair.swap(0, WBNB.balanceOf(Pair) - 1e7, attacker, data);   // take ~all the WBNB out
-// inside pancakeCall callback:
-qixi.transfer(Pair, 999_999_999_999_999e18);                 // repay with worthless QIXI
-```
+   ```solidity
+   Pair.swap(0, WBNB.balanceOf(Pair) - 1e7, attacker, data);   // take almost all the WBNB
+   // inside the pancakeCall callback:
+   qixi.transfer(Pair, 999_999_999_999_999e18);                 // pay with QIXI the attacker does not have
+   ```
 
-The pair optimistically sends out **6.895371397404556949 WBNB** (everything but a `1e7`-wei dust),
-then calls the attacker's `pancakeCall`. The attacker repays by transferring an absurd amount of
-QIXI it minted for free. Even after QIXI's fee-on-transfer logic skims ~10% to random addresses and
-burns 2%, the pair still receives **≈9.799 × 10³² QIXI** — vastly more than the **646.62 QIXI** the
-pair started with — so `k` is satisfied (`k_after ≈ 2.2 × k_before`) and the swap succeeds. The
-attacker keeps the 6.895 WBNB; the pair is left holding a mountain of worthless QIXI and **1e7 wei of
-WBNB**.
+2. The attacker holds **0 QIXI**, so this transfer should fail. But before QIXI debits the full amount, it sends
+   a small fee to ten random addresses with
+   [`_basicTransfer`](sources/Token_65F11B/Token.sol#L163-L169), which has no balance check. The first fee takes
+   the attacker's balance below zero, and it wraps to about 2^256.
+3. The main debit does check the balance. By then the balance is enormous, so the check passes.
+4. The pair receives about 980 trillion QIXI. It held 646.62 QIXI before, so its own `k` check is satisfied and
+   the swap completes.
 
-This is the canonical "the pool trusted a worthless token's balance" rug: the token is the
-vulnerability, the pair is just the cash register.
+The attacker keeps **6.895371397404556949 WBNB**. The pair is left with worthless QIXI and `1e7` wei of WBNB.
 
 ---
 
 ## Background — what QIXI is
 
-`QIXI` ([source](sources/Token_65F11B/Token.sol)) is a Solidity **0.4.25** token deployed with the
-obfuscated, scam-flavored boilerplate typical of BSC "tax tokens." Two of its properties matter:
+`QIXI` ([source](sources/Token_65F11B/Token.sol)) is a Solidity **0.4.25** "tax token" on BSC. Two facts matter:
 
-1. **The owner can mint arbitrarily.** `mmm(target, edAmount)`
-   ([:186-194](sources/Token_65F11B/Token.sol#L186-L194)) adds `edAmount` directly to any balance and
-   to `totalSupply`, bounded only by `MAXSupply = 1e51 * 1e18`
-   ([:79](sources/Token_65F11B/Token.sol#L79)) — effectively unbounded. The initial `totalSupply` is
-   only `1777e18` ([:77](sources/Token_65F11B/Token.sol#L77)), but at the fork block the attacker's
-   address already held **~1.15 × 10⁵⁹ QIXI** (visible in the trace as the attacker's balance-slot
-   value, [output.txt:50](output.txt)). In other words, the supply was pre-inflated and the attacker
-   sat on essentially all of it.
+1. **Arithmetic is not checked by default.** Solidity started to revert on overflow and underflow in version 0.8.
+   In 0.4.25, `0 - 1` gives the largest `uint256`. Contracts of that time used the SafeMath library to add the
+   check, and QIXI does so almost everywhere. `_basicTransfer` is the exception.
 
-2. **Transfers are fee-on-transfer with random-address skimming.** `_transfer`
-   ([:102-143](sources/Token_65F11B/Token.sol#L102-L143)), for any sender/recipient *not* excluded
-   from fees, peels off `value/10000` ("freeToken") and scatters it across 10 pseudo-random addresses,
-   then applies a `_burnfew = 2%` burn ([:91](sources/Token_65F11B/Token.sol#L91),
-   [:202-206](sources/Token_65F11B/Token.sol#L202-L206)). The amount that actually lands at the
-   recipient is `value − freeToken − burn`. This *reduces* what the pair receives — but because the
-   attacker overpays by ~30 orders of magnitude, the haircut is irrelevant.
+2. **Every normal transfer pays a fee first.** `_transfer`
+   ([:102-143](sources/Token_65F11B/Token.sol#L102-L143)) takes `value / 10000` from the sender and spreads it
+   over ten pseudo-random addresses. Only then does it debit the rest. It also burns 2%, so the receiver gets a
+   little less than was sent.
 
-The QIXI/WBNB pair at the fork block held only:
+The token has an owner-only mint function, `mmm`. It plays no part in this attack: the attacker was not the owner
+and did not call it.
+
+The QIXI/WBNB pair at the fork block held:
 
 | Reserve | Amount |
 |---|---|
@@ -92,27 +80,20 @@ The QIXI/WBNB pair at the fork block held only:
 
 ## The vulnerable code
 
-### 1. The token can be paid out for free, in any quantity
+### 1. The fee helper subtracts without a check (the bug)
 
 ```solidity
-// Token.sol
-uint256 public constant MAXSupply = 1000000000000000000000000000000000000000000000000000 * 10 ** uint256(decimals);
-// ...
-function mmm(address target, uint256 edAmount) public onlyowneres {
-    require (totalSupply + edAmount <= MAXSupply);
-    balanceOf[target] = balanceOf[target].add(edAmount);
-    totalSupply = totalSupply.add(edAmount);
-    emit Transfer(0, this, edAmount);
-    emit Transfer(this, target, edAmount);
+function _basicTransfer(address sender, address recipient, uint256 value) internal returns (bool) {
+    balanceOf[sender] -= value;       // ⚠️ no check: 0 - value wraps to about 2^256
+    balanceOf[recipient] += value;
+    emit Transfer(sender, recipient, value);
+    return true;
 }
 ```
 
-[Token.sol:79](sources/Token_65F11B/Token.sol#L79),
-[Token.sol:186-194](sources/Token_65F11B/Token.sol#L186-L194).
-The cap is `1e51` whole tokens — for any practical purpose, infinite. The token therefore has **no
-defensible market value**: whoever controls the owner key can print as much as they want.
+[Token.sol:163-169](sources/Token_65F11B/Token.sol#L163-L169)
 
-### 2. The transfer that repays the flash-swap
+### 2. The helper runs before the checked debit
 
 ```solidity
 function _transfer(address from, address to, uint value) internal {
@@ -121,62 +102,55 @@ function _transfer(address from, address to, uint value) internal {
 
     if(!_isExcludedFromfew[from] && !_isExcludedFromfew[to]){
         address ad;
-        uint256 freeToken = value/10000;                 // 0.01% scattered...
+        uint256 freeToken = value/10000;                 // 0.01% fee...
         for(int i=0;i <=9;i++){
             ad = address(uint160(uint(keccak256(abi.encodePacked(i, value, block.timestamp)))));
-            _basicTransfer(from, ad, freeToken/10);      // ...to 10 random addresses
+            _basicTransfer(from, ad, freeToken/10);      // ⚠️ ...taken with no balance check
         }
         value -= freeToken;
     }
-    // _taxfew = 0, _burnfew = 2  →  burn = value * 2 / 100
-    uint256 few  = calculateTaxfew(value);               // 0
-    uint256 burn = calculateBurnfew(value);              // 2% to dEaD
-
-    balanceOf[from] = balanceOf[from].sub(value);
-    balanceOf[to]   = balanceOf[to].add(value).sub(few).sub(burn);  // ← pair credited (value - burn)
+    // ...
+    balanceOf[from] = balanceOf[from].sub(value);        // SafeMath, but the balance is already huge
+    balanceOf[to]   = balanceOf[to].add(value).sub(few).sub(burn);
     // ...
 }
 ```
 
-[Token.sol:102-143](sources/Token_65F11B/Token.sol#L102-L143). The pair receives
-`value − burn` QIXI. With `value ≈ 9.999e32`, the pair is credited **9.799 × 10³² QIXI** — five
-orders of magnitude above what it needs.
+[Token.sol:102-143](sources/Token_65F11B/Token.sol#L102-L143) (shortened)
 
-### 3. The pair only checks `k` (PancakePair, V2 logic)
+The trace shows both steps in one storage change. The attacker's QIXI balance goes from `0` to
+`0xffff…ceb239bb726cd51f5ba9a7640000` ([output.txt:50](output.txt)), which is about 1.158 × 10⁵⁹ QIXI. That is the
+balance left **after** paying the pair.
 
-The pair's `swap()` (`PancakePair`, [sources/PancakePair_88fF4f/PancakePair.sol](sources/PancakePair_88fF4f/PancakePair.sol))
-sends the requested output out **first**, invokes `pancakeCall` on the recipient, then re-reads its own
-token balances and asserts (modulo the 0.25% fee)
-`balance0Adjusted · balance1Adjusted ≥ reserve0 · reserve1`. It has no notion of whether `token0`
-(QIXI) is worth anything — only that *enough of it showed up*.
+### 3. The pair only checks `k`
+
+The pair's `swap()` ([PancakePair.sol](sources/PancakePair_88fF4f/PancakePair.sol)) sends the WBNB, calls
+`pancakeCall` on the receiver, then reads its own balances and requires
+`balance0Adjusted · balance1Adjusted ≥ reserve0 · reserve1`. It works as designed. It relies on the token to refuse
+a transfer that the sender cannot afford.
 
 ---
 
 ## Root cause — why it was possible
 
-A constant-product AMM is only as honest as the two tokens it holds. The invariant
-`reserveQIXI · reserveWBNB ≥ k` protects WBNB **only if QIXI is scarce and hard to obtain at scale.**
-QIXI fails both conditions:
+**`_basicTransfer` lets a sender spend more than they have.** It uses `-=` in Solidity 0.4.25, which wraps
+instead of failing.
 
-> The attacker can produce essentially unlimited QIXI at zero cost (owner-mint, `MAXSupply = 1e51`),
-> and the pair will accept that QIXI as full repayment for a flash-swap that drains real WBNB. The
-> pair's `k` check is trivially satisfied by overpaying with a worthless asset.
+SafeMath protects the main debit, but it runs too late. The fee step runs first and has already turned the empty
+balance into a huge one:
 
-The bug is not in the PancakePair — it behaves exactly as Uniswap-V2 intends. The bug is **listing /
-pooling a token whose supply is attacker-controlled** against a real asset (WBNB). The flash-swap
-mechanism just makes the theft a single atomic transaction with no up-front capital: take the WBNB
-*before* repaying, and repay in the junk token.
+| Step in `transfer(pair, 10¹⁵ QIXI)` | Attacker's QIXI balance |
+|---|---|
+| Before | 0 |
+| First of ten fee payments, 10¹⁰ QIXI (approx.), unchecked | wraps to about 1.158 × 10⁵⁹ |
+| Nine more fee payments | still about 1.158 × 10⁵⁹ |
+| Main debit with SafeMath | check passes |
 
-Contributing factors:
+Anyone could do this with any amount large enough for the fee to be above zero. So QIXI had, in effect, an
+unlimited free supply, and any pool that held it could be emptied.
 
-1. **Owner-controlled infinite mint (`mmm`).** No timelock, no cap that matters, `onlyowneres`. The
-   token's "value" is fictional.
-2. **Flash-swap repayment in `token0`.** `swap()` lets you take `token1` (WBNB) out and repay in
-   `token0` (QIXI). Since QIXI is free, the WBNB side is free to drain.
-3. **Fee-on-transfer is a red herring here.** The 0.01% scatter + 2% burn reduce what the pair
-   receives, but the attacker simply sends `~1e33` QIXI so the post-fee amount still dwarfs the
-   required `k`. (In a *value*-bearing token this skimming would itself be a separate accounting
-   hazard with the AMM; here it is immaterial.)
+The flash swap is a convenience. It put the theft in one transaction with no starting money, but the attacker
+could also have sent the free QIXI to the pair first and then swapped.
 
 ---
 
@@ -184,13 +158,12 @@ Contributing factors:
 
 - A QIXI/WBNB pair exists holding real WBNB (here **6.8954 WBNB**) against a small QIXI reserve
   (**646.62 QIXI**).
-- The attacker holds (or can mint) QIXI far in excess of the QIXI reserve — satisfied trivially:
-  the attacker held **~1.15e59 QIXI** at the fork block ([output.txt:50](output.txt)), and the owner
-  could mint more via `mmm` regardless.
-- QIXI does not block transfers from the attacker (`_lkck[attacker] == false`).
+- The attacker is a normal address: not excluded from fees, so the unchecked fee step runs, and not blocked
+  (`_lkck[attacker] == false`).
+- The attacker needs **no QIXI**. A balance of 0 is what makes the first subtraction wrap.
 
 No flash loan and no working capital are required: the WBNB is taken *first* via the flash-swap, and
-the repayment is in free QIXI.
+the repayment is in QIXI that the bug creates.
 
 ---
 
@@ -204,7 +177,7 @@ from [output.txt](output.txt).
 | 0 | **Initial reserves** | decoded from packed slot, [output.txt:66](output.txt) | 646.6233663289966 QIXI | 6.895371397414556949 WBNB |
 | 1 | Read pair WBNB balance | `WBNB.balanceOf(Pair)` → `6.895371397414556949` ([output.txt:20](output.txt)) | — | — |
 | 2 | **Flash-swap out** | `Pair.swap(0, 6.895371397404556949e18, attacker, "0x123")` ([output.txt:21](output.txt)); pair `transfer`s the WBNB to attacker *before* repayment ([output.txt:22-23](output.txt)) | 646.62 QIXI | **leaves only 1e7 wei** in pair |
-| 3 | **Callback repays in junk** | `pancakeCall` → `qixi.transfer(Pair, 999_999_999_999_999e18)` ([test/Qixi_exp.sol:28-30](test/Qixi_exp.sol#L28-L30), [output.txt:29](output.txt)) | scatter 10×`9.99999999e27` to random addrs ([output.txt:30-39](output.txt)); burn `1.9998e31` to dEaD ([output.txt:40](output.txt)); pair credited **9.799e32 QIXI** ([output.txt:41,59](output.txt)) | — |
+| 3 | **Callback pays with QIXI it doesn't have** | `pancakeCall` → `qixi.transfer(Pair, 999_999_999_999_999e18)` ([test/Qixi_exp.sol:28-30](test/Qixi_exp.sol#L28-L30), [output.txt:29](output.txt)) | scatter 10×`9.99999999e27` to random addrs ([output.txt:30-39](output.txt)); burn `1.9998e31` to dEaD ([output.txt:40](output.txt)); attacker's balance wraps from 0 ([output.txt:50](output.txt)); pair credited **9.799e14 QIXI** ([output.txt:41,59](output.txt)) | — |
 | 4 | **`k` re-check passes** | pair reads `balanceOf(QIXI)=9.799e32`, `balanceOf(WBNB)=1e7` ([output.txt:58-61](output.txt)); `Sync` / `Swap` emitted ([output.txt:62-63](output.txt)) | reserve0 = **979,902,000,000,645.6 QIXI** | reserve1 = **1e7 wei WBNB** |
 | 5 | **Attacker holds the WBNB** | `WBNB.balanceOf(attacker) = 6.895371397404556949` ([output.txt:69-71](output.txt)) | — | attacker walks off with **6.8954 WBNB** |
 
@@ -213,7 +186,7 @@ from [output.txt](output.txt).
 ```
 k_before = 646.62 QIXI (646623366328996596407 wei) × 6.8954 WBNB (6895371397414556949 wei)
          = 4.4587e39
-k_after  = 9.799e32 QIXI (979902000000645643464328996596407 wei) × 1e7 wei WBNB
+k_after  = 9.799e14 QIXI (979902000000645643464328996596407 wei) × 1e7 wei WBNB
          = 9.7990e39
 k_after / k_before ≈ 2.20   →  invariant satisfied (≥ 1), swap allowed.
 ```
@@ -229,11 +202,10 @@ The `Swap` event records `amount0In = 979,901,999,999,999,020,098,000,000,000,00
 | WBNB attacker held before | 0 |
 | WBNB attacker held after | **6.895371397404556949 WBNB** ([output.txt:7](output.txt)) |
 | **Net profit** | **+6.895371397404556949 WBNB** |
-| Cost to attacker | ~gas + worthless self-minted QIXI (≈ free) |
+| Cost to attacker | Gas only; the QIXI came from the underflow |
 | Loss to QIXI/WBNB LPs | the pair's entire **6.8954 WBNB** reserve (left with `1e7` wei = `1e-11` WBNB) |
 
-The attacker's WBNB-in is `0`; WBNB-out is the full pool. The "payment" was QIXI the attacker conjured
-for nothing.
+The attacker put in no WBNB and no QIXI of their own.
 
 ---
 
@@ -250,6 +222,7 @@ sequenceDiagram
     participant Q as "QIXI token"
 
     Note over P: "Initial reserves<br/>646.62 QIXI / 6.8954 WBNB<br/>k = 4.4587e39"
+    Note over A: "holds 0 QIXI"
 
     A->>W: "balanceOf(Pair) → 6.895371397414556949"
     Note over A: "request out = balance − 1e7 wei"
@@ -261,11 +234,12 @@ sequenceDiagram
     P->>A: "pancakeCall(...)"
     activate A
     A->>Q: "transfer(Pair, 999_999_999_999_999e18)"
-    Q->>Q: "scatter 0.01% to 10 random addrs + burn 2%"
-    Q-->>P: "credit ≈ 9.799e32 QIXI"
+    Q->>Q: "fee to 10 addresses, unchecked<br/>attacker balance: 0 wraps to about 2^256"
+    Q->>Q: "main debit passes SafeMath, 2% burned"
+    Q-->>P: "credit ≈ 9.799e14 QIXI"
     A-->>P: "(callback returns)"
     deactivate A
-    P->>Q: "balanceOf(Pair) → 9.799e32 QIXI"
+    P->>Q: "balanceOf(Pair) → 9.799e14 QIXI"
     P->>W: "balanceOf(Pair) → 1e7 wei"
     Note over P: "k_after = 9.799e39 ≥ k_before ✔"
     P-->>A: "swap() succeeds"
@@ -274,38 +248,39 @@ sequenceDiagram
     Note over A: "Net +6.8954 WBNB<br/>(entire pool reserve)"
 ```
 
-### Why the swap is theft: reserves before vs. after
+### Reserves before and after
 
 ```mermaid
 flowchart LR
     subgraph Before["Before swap"]
         B["reserveQIXI = 646.62<br/>reserveWBNB = 6.8954<br/>k = 4.4587e39<br/>(WBNB is real value)"]
     end
-    subgraph After["After swap + junk repayment"]
-        A["reserveQIXI = 9.799e32 (worthless)<br/>reserveWBNB = 1e7 wei<br/>k = 9.799e39 ≥ k_before"]
+    subgraph After["After the swap"]
+        A["reserveQIXI = 9.799e14 (worthless)<br/>reserveWBNB = 1e7 wei<br/>k = 9.799e39 ≥ k_before"]
     end
-    Before -->|"take 6.8954 WBNB out,<br/>repay with free-minted QIXI"| After
+    Before -->|"take 6.8954 WBNB out,<br/>pay with QIXI created by the underflow"| After
     A -->|"attacker keeps the WBNB"| Drain(["Pool drained:<br/>real WBNB → attacker,<br/>worthless QIXI → pool"])
 
     style A fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Drain fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### Decision flow inside the pair's `k` check
+### Where the transfer should have failed
 
 ```mermaid
 flowchart TD
     Start(["Pair.swap(0, amount1Out, to, data)"]) --> Send["transfer WBNB out FIRST<br/>(amount1Out = 6.8954 WBNB)"]
     Send --> CB["call pancakeCall(to, ...)"]
-    CB --> Repay["attacker: qixi.transfer(pair, ~1e33)"]
-    Repay --> Fees["QIXI fee logic:<br/>scatter 0.01% + burn 2%"]
-    Fees --> Credit["pair QIXI balance = 9.799e32"]
+    CB --> Repay["attacker with 0 QIXI:<br/>qixi.transfer(pair, ~1e15 QIXI)"]
+    Repay --> Fees["⚠️ fee step subtracts from 0<br/>with no check, balance wraps"]
+    Fees --> Main["main debit: SafeMath passes,<br/>the balance is now about 2^256"]
+    Main --> Credit["pair QIXI balance = 9.799e14"]
     Credit --> K{"balanceQIXI · balanceWBNB<br/>≥ reserveQIXI · reserveWBNB ?"}
-    K -- "9.799e39 ≥ 4.4587e39 → YES" --> OK["⚠️ swap succeeds<br/>(QIXI value never checked)"]
+    K -- "9.799e39 ≥ 4.4587e39 → YES" --> OK["swap succeeds"]
     K -- no --> Revert["revert 'K'"]
     OK --> Done(["Attacker keeps 6.8954 WBNB"])
 
-    style OK fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Fees fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Done fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style K fill:#fff3e0,stroke:#ef6c00
 ```
@@ -314,18 +289,14 @@ flowchart TD
 
 ## Remediation
 
-1. **Do not pool a token with an attacker-controlled supply against a real asset.** This is the core
-   failure. A token whose owner can `mmm`-mint up to `1e51` has no value floor; any AMM pairing it
-   with WBNB is a free-WBNB faucet. Liquidity providers / aggregators must reject tokens with
-   unbounded owner mint, no renounced ownership, and obfuscated fee logic.
-2. **Remove the unbounded mint.** If QIXI were a real project, `mmm` would need a hard, sane cap and a
-   timelock/multisig (or renounced ownership), so that the circulating supply cannot be inflated to
-   overwhelm a pool's `k`.
-3. **There is no fix on the AMM side** — PancakePair behaved correctly. Constant-product AMMs
-   *inherently* trust the two tokens' balances; the only defense is curation of which tokens are
-   listed and how much real liquidity is exposed to them.
-4. **For LPs:** never provide meaningful WBNB liquidity against a low-cap, mintable, fee-on-transfer
-   token. The WBNB side is fully exposed to the value of the *other* token, which here is zero.
+1. **Check every balance subtraction.** Use SafeMath in `_basicTransfer`, or compile with Solidity 0.8 or later,
+   where `-=` reverts on underflow.
+2. **Check the full amount before any side transfer.** If `_transfer` had required
+   `balanceOf[from] >= value` on its first line, the fee step could not have run on an empty balance.
+3. **Test transfers from an empty account.** One test, "an address with 0 tokens can't send any", would have
+   caught this bug.
+4. **Don't look for a fix in the pair.** It followed the Uniswap V2 rules. A pool can't protect itself from a
+   token that lets anyone create a balance.
 
 ---
 
@@ -359,11 +330,8 @@ full 6.895371397414556949 WBNB. PancakePair itself is unchanged.
 **Provenance.** QIXI was a throwaway BSC tax token: there is no post-mortem, fix commit or
 patched redeploy. The incident's only public reference is the 8olidity alert, which
 [DeFiHackLabs files as "Qixi - Underflow"](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2022/README.md#20220803-qixi---underflow).
-The patch is ours and removes exactly that cause. Note that the trace contradicts parts of the
-sections above: the attacker did **not** hold a pre-minted ~1.15e59 QIXI or use `mmm`. The
-balance slot they cite ([output.txt:50](output.txt)) goes from 0 to ~1.158e77 wei (~1.158e59 QIXI):
-that is the balance *after* the underflow, not before. Capping or removing `mmm` (Remediation
-item 2) would not have prevented this attack; the unchecked `_basicTransfer` is the bug.
+The patch is ours and removes exactly that cause. Capping or removing the owner's `mmm` mint would not
+have prevented this attack.
 
 **Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
 compiled with the on-chain contract's exact compiler settings (solc 0.4.25, optimizer 200 runs;

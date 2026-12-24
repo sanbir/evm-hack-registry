@@ -1,6 +1,6 @@
-# KEST (KEKESANTA) Exploit — Fee-on-Transfer Reserve De-Sync + `skim()` Pool Drain
+# KEST (KEKESANTA) Exploit — A Transfer From the Pair to the Router Was Credited Twice
 
-> **Vulnerability classes:** vuln/logic/state-update · vuln/defi/slippage
+> **Vulnerability classes:** vuln/accounting/double-count · vuln/logic/incorrect-state-transition · vuln/logic/wrong-condition
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo does not whole-compile,
@@ -23,317 +23,178 @@
 | **Attack tx** | [`0x2fcee04e64e54f3dd9c15db9ae44e4cbdd57ab4c6f01941a3acf470dc60bfc16`](https://app.blocksec.com/explorer/tx/bsc/0x2fcee04e64e54f3dd9c15db9ae44e4cbdd57ab4c6f01941a3acf470dc60bfc16) |
 | **Chain / block / date** | BSC / 34,402,343 / December 16, 2023 |
 | **Compiler** | Solidity v0.8.19, optimizer **off** (200 runs default, `OptimizationUsed = 0`) |
-| **Bug class** | Fee-on-transfer token de-syncing AMM reserves from real balances, weaponized via `skim()` + direct `swap()` |
+| **Bug class** | Double credit: two `if` blocks that both run for the same transfer create tokens out of nothing |
 
 ---
 
 ## TL;DR
 
-`KEKESANTA` (KEST) is a deflationary BEP-20 that charges a **2% fee on every buy and sell** against
-its own PancakeSwap pair. Crucially, the fee is applied to the **recipient credit** of the transfer
-([KEKESANTA.sol:967-991](sources/KEKESANTA_7dda13/KEKESANTA.sol#L967-L991)): on a *sell*
-(`isMarket(to)` is true, i.e. tokens being sent *into* the pair) the contract credits the pair only
-`amount - fee` KEST, while the sender is debited the full `amount`. The 2% never lands in the pair.
+KEST takes a fee of 2% when somebody buys or sells. The code has one `if` block for "the sender is a market" (a purchase)
+and one for "the receiver is a market" (a sale). Both the trading pair and the PancakeSwap router count as a market. **So if the pair
+sends KEST to the router, both blocks run, and the router gets the tokens twice.** The sender pays only once. The attacker used this
+nine times, got more and more free KEST, and sold them for the pool's WBNB.
 
-A Uniswap-V2/PancakeSwap pair caches its reserves separately from `balanceOf`, and resynchronizes
-them in `mint`/`burn`/`swap`/`skim`/`sync`. KEST's fee therefore opens a permanent, attacker-pumpable
-gap between the pair's **cached `reserveKEST`** and its **actual KEST balance**. The attacker turns
-that gap into free WBNB by:
-
-1. Flash-borrowing **200 WBNB** from Radiant.
-2. Seeding the pair with KEST and minting LP so it holds a large KEST balance.
-3. Running a **9-iteration loop** that, each pass:
-   - buys KEST with all its WBNB through the router,
-   - `transfer`s that KEST directly into the pair and calls `skim()` (the 2% fee on the skim's
-     internal `transfer` keeps the pair's *balance* below what a fair re-sync would set),
-   - reads the stale `reserveKEST`, computes `amountIn = balanceOf(pair) − reserveKEST`, and calls
-     the pair's `swap()` **directly** to pull WBNB out at the manipulated price,
-   - and tops up with a router `swapTokensForExactTokens` + `removeLiquidityETH…` to recycle KEST and
-     WBNB for the next pass.
-4. Repaying the 200.18 WBNB flash loan and keeping the difference.
-
-Net result: the pair's WBNB reserve is bled from **9.461 WBNB → 0.166 WBNB** while its KEST reserve is
-junk-inflated from 4.77e29 → 2.96e31. The attacker walks away with **9.115 WBNB** of profit.
+1. The attacker borrows 200 WBNB with a flash loan.
+2. They buy 334.9 billion KEST with the **router as the receiver**. The router gets **656.4 billion**
+   ([output.txt:270](output.txt), [output.txt:338](output.txt)).
+3. They remove a tiny bit of liquidity with a router function that sends **all KEST of the router** to them.
+4. They sell these KEST and get more WBNB than they had paid.
+5. After nine rounds the pool has 0.166 of its 9.461 WBNB left. The attacker repays the loan and keeps **9.115 WBNB**.
 
 ---
 
 ## Background — what KEST does
 
-`KEKESANTA` ([source](sources/KEKESANTA_7dda13/KEKESANTA.sol)) is a 1-trillion-supply
-(`_totalSupply = 1e30` wei, 18 decimals — [:711](sources/KEKESANTA_7dda13/KEKESANTA.sol#L711))
-deflationary token with three relevant features:
+KEST is a token on BSC with a pool on PancakeSwap (KEST/WBNB). For each trade, 2% go to a marketing wallet. To know what a trade is,
+the token looks at both addresses of a transfer:
 
-- **2% buy / 2% sell tax** routed to a `marketWallet`
-  (`buyFee`/`sellFee` — [:725-727](sources/KEKESANTA_7dda13/KEKESANTA.sol#L725-L727),
-  `takeAFee` — [:927-931](sources/KEKESANTA_7dda13/KEKESANTA.sol#L927-L931)).
-- **An "anti-bot" controller** invoked from `_beforeTokenTransfer`
-  ([:1123-1147](sources/KEKESANTA_7dda13/KEKESANTA.sol#L1123-L1147)) — `preventBotPurchase` /
-  `validation`. It only records/validates; it does **not** stop the exploit (the trace shows
-  `validationActive() == true` but the swaps still succeed).
-- **`isMarket(addr)`** ([:1151-1163](sources/KEKESANTA_7dda13/KEKESANTA.sol#L1151-L1163)) — returns
-  `true` for the router and the pair; this is what classifies a transfer as a buy or a sell.
+```solidity
+function isMarket(address user) internal view returns(bool){
+    if (user == address(_router) || user == address(_pair)){ return true; }
+    ...
+```
+([KEKESANTA.sol:1151-1155](sources/KEKESANTA_7dda13/KEKESANTA.sol#L1151-L1155))
 
-The pair side is a vanilla **PancakePair** ([source](sources/PancakePair_2D9fFa/PancakePair.sol))
-with the standard `mint`/`burn`/`swap`/`skim`/`sync` and the 0.25% swap fee — it has no bug of its
-own. The vulnerability lives entirely in how KEST's fee interacts with that pair.
-
-On-chain state at the fork block (block 34,402,343, from the trace's first `getReserves`):
-
-| Parameter | Value |
-|---|---|
-| `totalSupply` | 1,000,000,000,000 KEST (1e30 wei) |
-| `buyFee` / `sellFee` | **2% / 2%** |
-| Pair `token0` / `token1` | KEST / WBNB |
-| Pair cached `reserveKEST` (reserve0) | 477,302,959,604 KEST (4.773e29 wei) |
-| Pair cached `reserveWBNB` (reserve1) | **9.461 WBNB** |
-| Pair *actual* WBNB balance | 9.471 WBNB (0.01 already-skimmable excess) |
+Normally one side is a market and the other side is a user. But the router offers functions in which the pair sends tokens to
+the router first, for example when somebody removes liquidity.
 
 ---
 
 ## The vulnerable code
 
-### The fee is taken out of the recipient's credit, so the pair under-receives on sells
-
 ```solidity
-function _transfer(address from, address to, uint256 amount) internal virtual {
-    require(from != address(0), "ERC20: transfer from the zero address");
-    require(to   != address(0), "ERC20: transfer to the zero address");
-    _beforeTokenTransfer(from, to, amount);
-
-    uint256 fromBalance = _balances[from];
-    require(fromBalance >= amount, "ERC20: transfer amount exceeds balance");
-
-    if (isExcludedFromFee[from] || isExcludedFromFee[to]) {
-        _balances[from] = fromBalance - amount;
-        _balances[to]  += amount;
-    } else {
-        if (isMarket(from)){                       // BUY: pair -> user
-            uint fee = takeAFee(amount, buyFee);    // 2%
-            _balances[from] = fromBalance - amount; // pair debited full amount
-            _balances[to]  += amount - fee;         // user credited amount-fee
-            _balances[marketWallet] += fee;
-        }
-        if (isMarket(to)){                          // SELL: user -> pair
-            uint fee = takeAFee(amount, sellFee);   // 2%
-            _balances[from] = fromBalance - amount; // user debited full amount
-            _balances[to]  += amount - fee;         // ⚠️ PAIR credited only amount-fee
-            _balances[marketWallet] += fee;
-        }
-    }
-
-    emit Transfer(from, to, amount);                // ⚠️ event always logs full amount
-    _afterTokenTransfer(from, to, amount);
+if (isMarket(from)){
+    uint fee = takeAFee(amount, buyFee);
+    _balances[from] = fromBalance - amount;
+    _balances[to] += amount - fee;              // first credit
+    _balances[marketWallet] += fee;
+}
+if (isMarket(to)){                              // ⚠️ should be "else if"
+    uint fee = takeAFee(amount, sellFee);
+    _balances[from] = fromBalance - amount;     // the same number again, so the sender pays once
+    _balances[to] += amount - fee;              // ⚠️ second credit
+    _balances[marketWallet] += fee;
 }
 ```
-[KEKESANTA.sol:935-1001](sources/KEKESANTA_7dda13/KEKESANTA.sol#L935-L1001)
-
-The fee logic itself:
-
-```solidity
-function takeAFee(uint amount, uint feeType) public pure returns (uint){
-    return amount * feeType / 100;   // 2% of amount
-}
-```
-[KEKESANTA.sol:927-931](sources/KEKESANTA_7dda13/KEKESANTA.sol#L927-L931)
-
-`isMarket` — what makes the pair a "taxed counterparty":
-
-```solidity
-function isMarket(address user) internal view returns(bool){
-    if (user == address(_router) || user == address(_pair)) return true;
-    return false;
-}
-```
-[KEKESANTA.sol:1151-1163](sources/KEKESANTA_7dda13/KEKESANTA.sol#L1151-L1163)
+([KEKESANTA.sol:969-991](sources/KEKESANTA_7dda13/KEKESANTA.sol#L969-L991))
 
 ---
 
 ## Root cause — why it was possible
 
-A constant-product pair is only safe if its **cached reserves equal the tokens it actually holds**
-after every operation. PancakeSwap maintains this by re-syncing `reserve = balanceOf(token, pair)`
-inside `mint`/`burn`/`swap`/`skim`/`sync`, and it enforces `x·y ≥ k` *using those cached reserves*.
+**Two conditions that the developer thought of as "either, or" can both be true.** The line for the sender *writes* a value, so doing
+it twice changes nothing. The line for the receiver *adds* a value, so doing it twice doubles the credit.
 
-KEST breaks the invariant in two compounding ways:
+| Transfer of 100 KEST | Sender | Receiver | Marketing | New KEST |
+|---|---:|---:|---:|---:|
+| Pair → user (purchase) | −100 | +98 | +2 | 0 |
+| User → pair (sale) | −100 | +98 | +2 | 0 |
+| **Pair → router** | −100 | **+196** | +4 | **+100** |
 
-1. **Sells silently shrink what the pair receives.** When the attacker sends KEST *into* the pair
-   (a "sell", `isMarket(to)` true), the pair's KEST balance only rises by `amount − 2%`. The pair's
-   `swap()` math, however, computes `amountIn = balanceOf(pair) − reserveKEST` and prices WBNB out of
-   it. By repeatedly pushing KEST in and `skim`/`swap`-ing, the attacker controls the relationship
-   between `balanceOf(pair)` and the stale `reserveKEST`, and can mint a favorable `amountIn` while
-   leaving the WBNB side fully extractable.
+At the end, the pair alone holds 29.6 trillion KEST. The official total supply is 1 trillion.
 
-2. **`balanceOf` ≠ reserve is directly readable and exploitable.** Because the fee is *not* reflected
-   into reserves, an external caller can read the cached `reserveKEST`, read the real
-   `balanceOf(pair)`, and call the pair's **low-level `swap()` directly** with a hand-computed
-   `amountOut` — bypassing the router's slippage protection entirely. The PoC does exactly this
-   ([KEST_exp.sol:82-85](test/KEST_exp.sol#L82-L85)):
+### What is not the cause
 
-   ```solidity
-   (reserveKEST, reserveWBNB,) = KEST_WBNB.getReserves();
-   uint256 amountIn  = KEST.balanceOf(address(KEST_WBNB)) - reserveKEST;   // the fee/skim gap
-   uint256 amountOut = PancakeRouter.getAmountOut(amountIn, reserveKEST, reserveWBNB);
-   KEST_WBNB.swap(0, amountOut, address(this), bytes(""));                 // pull WBNB for "free"
-   ```
-
-The four design decisions that compose into the loss:
-
-- **Fee-on-transfer with no reserve reconciliation.** The token charges 2% but never tells the pair,
-  so reserves and balances permanently diverge.
-- **The fee is asymmetric in effect.** On a sell the *pair* eats the shortfall (it is credited
-  `amount − fee` while the seller is debited `amount`), so each round-trip leaves stale value the
-  attacker can monetize.
-- **`skim()` re-introduces a fee.** `skim` calls KEST's own `transfer`, which taxes again — letting
-  the attacker keep `balanceOf(pair)` just below where a clean sync would put it, preserving the gap.
-- **No oracle / no `swapAndLiquify`-style internal accounting.** Nothing caps how far reserves can
-  drift from balances, and the attacker can call the pair's `swap()` directly.
+- **The fee of 2% and `skim()`.** An older version of this page said that the fee makes the pair's reserves wrong and that
+  `skim()` uses this. In fact this part of each round **costs** the attacker money: they buy KEST for about 200 WBNB and
+  sell them again. It only makes KEST expensive for a moment and brings the pair into the right state.
+- **The router.** It did what it always does: it sends its whole balance to the user after removing liquidity.
+- **The flash loan.** It only gives the 200 WBNB.
 
 ---
 
 ## Preconditions
 
-- KEST charges a non-zero buy/sell fee (2% at the fork block) and **does not** push that fee back into
-  the pair's reserves.
-- The attacker can deal directly with the pair (`skim`, low-level `swap`) — always true; pairs are
-  public.
-- Working WBNB capital to amplify the per-iteration extraction. It is flash-loanable: the PoC borrows
-  **200 WBNB** from Radiant at a 0.09% premium and repays it intra-transaction.
+- The pair and the router are both markets, and neither is free of fees.
+- A public function lets the pair send KEST to the router. `swapTokensForExactTokens(..., to = router)` does this.
+- A second function brings the router's balance to the attacker: `removeLiquidityETHSupportingFeeOnTransferTokens()`. For
+  this, the attacker needs a few LP tokens and creates them at the start.
+- The pool has WBNB.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-Pair `token0 = KEST`, `token1 = WBNB`, so `reserve0 = KEST`, `reserve1 = WBNB`. All figures come
-directly from `Sync`/`Swap` events in [output.txt](output.txt). KEST amounts are in token units
-(÷1e18 of the wei figure); WBNB in whole tokens.
+KEST in billions.
 
-| # | Step | KEST reserve | WBNB reserve | Effect |
-|---|------|-------------:|-------------:|--------|
-| 0 | **Initial** (flash loan of 200 WBNB just received) | 4.773e11 | 9.461 | Honest pool. Pair WBNB balance 9.471. |
-| 1 | **Seed buy** — router `swapExactTokensForTokens…(1e16 WBNB → KEST)` | 4.768e11 | 9.471 | Attacker gets ~5.027e8 KEST. |
-| 2 | **Seed LP** — `transfer` KEST + WBNB to pair, `mint()` | 4.773e11 | 9.481 | Pair now holds attacker's KEST; LP minted. |
-| 3 | **Loop pass 1** — buy KEST with all WBNB; `transfer`→pair; `skim()`; direct `swap(0, 199.37 WBNB)` | 4.504e11 | 10.093 | Pulls **199.37 WBNB** out via the stale-reserve `swap`; then router buy-back + `removeLiquidityETH` recycle KEST/WBNB. |
-| … | **Loop passes 2–9** — same pattern, each pass inflating `reserveKEST` and skimming WBNB | grows 4.5e11 → 2.96e13 | oscillates 0.16 ↔ 209 | KEST reserve junk-inflates each pass; WBNB is progressively drained off the top. |
-| 10 | **Final state** after pass 9 | **2.955e13** | **0.166** | Pool's WBNB essentially emptied. |
-| 11 | **Repay** — `approve(Radiant, 200.18)`, return flash loan | — | — | 200 principal + 0.18 premium. |
+| # | Step | Result | Trace |
+|---|---|---|---|
+| 1 | Flash loan of 200 WBNB from Radiant | +200 WBNB | — |
+| 2 | Buy a few KEST for 0.01 WBNB and add them to the pool as liquidity | a few LP tokens | [output.txt:59-137](output.txt) |
+| 3 | Round 1: buy KEST with all WBNB; send them to the pair; `skim()`; sell them with a direct `swap()` | 199.98 WBNB out, 199.37 WBNB back | [output.txt:148-243](output.txt) |
+| 4 | **Buy 334.9 KEST, receiver = router** | costs 29.3 WBNB; **the router gets 656.4** | [output.txt:250-280](output.txt) |
+| 5 | Remove a tiny bit of liquidity | the router sends all its KEST to the attacker: 643.2 after the fee | [output.txt:286-347](output.txt) |
+| 6 | Sell them | +33.3 WBNB | [output.txt:365-394](output.txt) |
+| 7 | Rounds 2 to 9 | the same, with larger amounts each time | from [output.txt:404](output.txt) |
+| 8 | Repay the flash loan | −200.18 WBNB | — |
 
-The WBNB reserve never sits still: each pass the attacker injects ~200 WBNB by buying KEST (reserve
-spikes to ~209.46 WBNB in the intermediate `Sync` events), then the direct `swap()` and the
-`removeLiquidityETH` pull WBNB back out, netting a few hundredths–tenths of a WBNB per pass. Over 9
-passes the genuine 9.461 WBNB of liquidity is siphoned out.
+The attacker's WBNB grows with every round: 199.98, 203.34, 205.53, 206.95, 207.86, 208.44 and so on.
+
+| Pool | Before | After ([output.txt:2426](output.txt)) |
+|---|---:|---:|
+| WBNB | 9.461 | **0.166** |
+| KEST | 477 billion | 29,552 billion |
 
 ### Profit / loss accounting (WBNB)
 
 | Item | Amount (WBNB) |
 |---|---:|
-| Flash loan received (Radiant) | 200.000 |
-| Flash loan repaid (principal + 0.09% premium) | −200.180 |
-| Attacker WBNB balance **before** attack | 0.000 |
-| Attacker WBNB balance **after** attack | **+9.115077346949637803** |
-| **Net attacker profit** | **+9.115 WBNB** |
-| Pool WBNB reserve drained (9.461 → 0.166) | ≈ 9.295 = 9.115 profit + 0.180 premium |
-
-The ~9.295 WBNB pulled out of the pool exactly funds the 0.18 WBNB premium plus the 9.115 WBNB the
-attacker keeps — confirming the loss is the pool LPs' honest WBNB liquidity.
+| Flash loan received | 200.000 |
+| Flash loan repaid, with the fee of 0.09% | −200.180 |
+| **Net attacker profit** | **+9.115** |
+| Taken from the pool (9.461 → 0.166) | 9.295 = 9.115 + 0.180 |
 
 ---
 
 ## Diagrams
 
-### Sequence of the attack
+### One round of the attack
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker contract"
-    participant RAD as "Radiant LendingPool"
-    participant R as "PancakeRouter"
-    participant P as "KEST/WBNB Pair"
-    participant T as "KEST token"
+    participant A as Attacker
+    participant P as KEST/WBNB pair
+    participant K as KEST token
+    participant R as Router
 
-    A->>RAD: flashLoan(200 WBNB)
-    RAD-->>A: 200 WBNB + executeOperation()
-
-    Note over A,T: Seed — make the pair hold attacker KEST
-    A->>R: swap 0.01 WBNB -> KEST
-    A->>P: transfer KEST + WBNB, mint() LP
-
+    A->>P: buy 334.9 billion KEST, receiver = router
+    P->>K: transfer 334.9 billion to the router
     rect rgb(255,235,238)
-    Note over A,T: Loop x9 — de-sync & drain
-    loop 9 times
-        A->>R: swap ALL WBNB -> KEST (2% buy fee)
-        A->>T: transfer KEST into pair (2% sell fee, pair under-credited)
-        A->>P: skim() (fee re-applied, gap preserved)
-        A->>P: getReserves()#59; amountIn = balanceOf(pair) - reserveKEST
-        A->>P: swap(0, amountOut) directly -> pull WBNB
-        A->>R: swapTokensForExactTokens (recycle)
-        A->>R: removeLiquidityETHSupportingFeeOnTransferTokens
+    K->>R: +328.2 billion (sender is a market)
+    K->>R: +328.2 billion (receiver is a market)
     end
-    end
-
-    A->>RAD: approve + repay 200.18 WBNB
-    Note over A: Net +9.115 WBNB (the pool's honest liquidity)
+    A->>R: remove a tiny bit of liquidity
+    R-->>A: all its KEST, 656.4 billion before the fee
+    A->>P: sell them
+    P-->>A: more WBNB than the attacker paid
 ```
 
-### Pool state evolution
+### The two conditions
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Initial<br/>KEST 4.773e11 | WBNB 9.461<br/>honest pool"]
-    S1["Stage 1 - Seed buy + mint<br/>KEST 4.773e11 | WBNB 9.481<br/>pair holds attacker KEST"]
-    S2["Stage 2 - Loop pass 1<br/>direct swap pulls 199.37 WBNB<br/>KEST 4.504e11 | WBNB 10.093"]
-    S3["Stages 3-9 - Loop passes 2 to 9<br/>reserveKEST junk-inflated each pass<br/>WBNB skimmed off the top"]
-    S4["Stage 10 - Final<br/>KEST 2.955e13 | WBNB 0.166<br/>WBNB side drained"]
+    T["Transfer: pair to router"] --> A{"Sender is<br/>a market?"}
+    A -- "Yes" --> C1["Credit the receiver"]
+    C1 --> B{"Receiver is<br/>a market?"}
+    B -- "Yes" --> C2["Credit the receiver AGAIN"]
+    C1 -. "with else if" .-> E["Finished: one credit"]
 
-    S0 -->|"seed buy + mint LP"| S1
-    S1 -->|"buy / transfer / skim / direct swap"| S2
-    S2 -->|"repeat (fee de-sync each pass)"| S3
-    S3 -->|"final pass"| S4
-
-    style S4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-```
-
-### Why the fee breaks the pair invariant
-
-```mermaid
-flowchart TD
-    Start(["Attacker transfer KEST -> Pair (a SELL)"]) --> Fee{"isMarket(to) == true?"}
-    Fee -- yes --> Credit["pair _balances += amount - 2%<br/>seller _balances -= full amount<br/>marketWallet += 2%"]
-    Credit --> Gap["balanceOf(pair) rises by amount-2%<br/>but Transfer event logs full amount"]
-    Gap --> Skim["skim() re-runs KEST.transfer<br/>(2% taxed AGAIN -> gap preserved)"]
-    Skim --> Read["Attacker reads stale reserveKEST<br/>amountIn = balanceOf(pair) - reserveKEST"]
-    Read --> Swap["pair.swap(0, amountOut) DIRECT<br/>amountOut priced off stale reserves"]
-    Swap --> Drain(["WBNB pulled out for near-free<br/>x*y=k computed on de-synced reserves"])
-
-    style Credit fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Swap fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
+    style C1 fill:#e3f2fd,stroke:#1565c0
+    style C2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style E fill:#c8e6c9,stroke:#2e7d32
 ```
 
 ---
 
 ## Remediation
 
-1. **Do not use a fee-on-transfer token as a raw AMM reserve asset.** If a token must charge transfer
-   fees, the fee must be **reflected into the pair** (or excluded for the pair entirely) so cached
-   reserves never diverge from real balances. The cleanest fix is `isExcludedFromFee[pair] = true`,
-   making the pair a fee-free counterparty — then `balanceOf(pair)` always equals what the AMM
-   expects, and `skim`/direct-`swap` cannot mine a gap.
-2. **Never credit the pair `amount − fee` while debiting the sender `amount`.** Either burn the fee
-   from the *sender's* side before the pair sees the transfer, or route fee collection so the pair is
-   not the entity short-changed. The asymmetric credit in the `isMarket(to)` branch is the precise
-   line that opens the exploitable gap.
-3. **Emit the *actual* transferred amount.** `_transfer` emits `Transfer(from, to, amount)` even when
-   `amount − fee` was moved; correct accounting and any off-chain reserve monitoring depend on the
-   event matching the real balance delta.
-4. **Add a reserve/balance reconciliation guard.** Protocols building on fee tokens should compare
-   `balanceOf(pair)` against cached reserves and cap how far a single operation may move them, or use
-   a TWAP/oracle for pricing rather than instantaneous reserves.
-5. **Audit the dead-code branch.** In `_transfer`'s `else` block, a transfer where neither party is a
-   market (a normal user→user move) updates **no balances at all** while still emitting `Transfer` —
-   a separate accounting bug. A single, total-conserving fee path (debit sender `amount`, credit
-   recipient `amount − fee`, credit `marketWallet` `fee`, unconditionally) removes both this and the
-   pair-undercrediting issue.
+1. **Use `else if`**, so that only one of the two blocks can run. See the Fix section.
+2. **Move the tokens only once, at one place.** First calculate the fee, then write the balances: sender minus the amount,
+   receiver plus the amount without the fee, wallet plus the fee.
+3. **Test that a transfer never changes the sum of all balances**, for every pair of addresses: user, pair, router and the
+   token itself. This test finds the bug at once.
+4. **Don't treat the router as a market.** The pair is enough to recognize a trade.
 
 ---
 
@@ -378,13 +239,11 @@ its reserves.
 ([X thread](https://x.com/MetaSec_xyz/status/1736077719849623718)) names the cause: the router's
 balance is added twice when KEST is transferred from the pair to the router. No KEST fix commit,
 patched redeploy or project post-mortem was found; the code change that removes that cause is
-ours. Note that the double credit, not the 2% fee de-syncing the pair's reserves, is what creates
-KEST out of nothing: the pair's KEST reserve ends the attack at 2.96e31 wei, about 30 times the
-1e30 total supply. Excluding the pair from fees (Remediation item 1) would also remove it,
+ours. The double credit is what creates KEST out of nothing: the pair's KEST reserve ends the attack at 2.96e31 wei, about 30 times the
+1e30 total supply. Excluding the pair from fees would also remove it,
 because excluded transfers take a single code path; the patch keeps the taxes and fixes the
-double branch directly. The separate `else`-block bug noted in Remediation item 5 (a transfer
-between two non-market, non-excluded addresses moves no balance) is left as it is: the attack
-does not use it.
+double branch directly. A separate bug (a transfer between two non-market,
+non-excluded addresses moves no balance) is left as it is: the attack does not use it.
 
 **Verified with Foundry.** The patched source
 ([patch/src/KEKESANTA.sol](patch/src/KEKESANTA.sol)) is compiled with the on-chain contract's

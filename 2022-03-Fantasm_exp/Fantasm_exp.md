@@ -1,6 +1,6 @@
-# Fantasm Finance Exploit — Decimal Miscalculation in `mint` Over-issues xFTM
+# Fantasm Finance Exploit — `mint()` Never Checks That the FTM Collateral Was Paid
 
-> **Vulnerability classes:** vuln/arithmetic/decimal-mismatch
+> **Vulnerability classes:** vuln/logic/missing-check
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
@@ -11,61 +11,83 @@
 
 | | |
 |---|---|
-| **Loss** | The PoC turns 100 FSM into 27,808,380,491,957,617,661,247 xFTM (~27,808 xFTM) via a decimal bug |
+| **Loss** | The PoC turns 100 FSM into 27,808,380,491,957,617,661,247 xFTM (~27,808 xFTM) without paying the 27,362 FTM of collateral they need |
 | **Vulnerable contract** | Fantasm `Pool` — `0x880672AB1d46D987E5d663Fc7476CD8df3C9f937`; xFTM token `0xfBD2945D3601f21540DDD85c29C5C3CaF108B96F` |
 | **Chain / block / date** | Fantom / 32,971,742 / Mar 2022 |
-| **Bug class** | Decimal/precision error — `Pool.mint` computes `_xftmOut` with the wrong decimal scaling, so the attacker receives far more xFTM than the FSM deposited should yield; the excess is then `collect()`-able. |
+| **Bug class** | Missing collateral check: `Pool.mint` asks `calcMint()` how much FTM the mint needs, then ignores the answer |
 
 ---
 
 ## TL;DR
 
-The attacker (pranked as a holder of 100 FSM) calls:
+Fantasm's pool let anyone mint xFTM without paying for most of it. A mint had to be backed by two tokens, FTM and FSM. The pool worked out how much FTM was due but never checked that it had been sent. By paying only 100 FSM and no FTM, the attacker received 27,808 xFTM.
+
+The PoC (which borrows 100 FSM from a holder) does this:
 
 ```solidity
 fsm.transfer(address(this), 100 ether);
 fsm.approve(address(pool), type(uint256).max);
-pool.mint(100 ether, 1);   // ⚠️ decimal error: _xftmOut computed too large
+pool.mint(100 ether, 1);   // ⚠️ sends no FTM; the pool should demand 27,362 FTM
 cheat.roll(32_971_743);
-pool.collect();            // claims the over-issued xFTM
+pool.collect();            // claims the unbacked xFTM
 ```
 
-`pool.mint(amount, minOut)` mints xFTM against a FSM deposit. The amount of xFTM to credit
-(`_xftmOut`) is computed with a **decimal mismatch** (FSM/xFTM/FTM scaling factors inconsistent), so
-the `mint` records a **pending credit of 27,808,380,491,957,617,661,247** xFTM against only 100 FSM of
-input. After rolling one block (`collect` is block-gated), `pool.collect()` mints that full pending
-credit:
+xFTM was meant to be worth 1 FTM each. At this block the pool's collateral ratio was 98.1%: FTM had to
+cover 98.1% of every mint, and FSM the other 1.9%. The 100 FSM did cover their 1.9%. The other 98.1%, about
+27,362 FTM, was never paid.
+
+The pool records the mint with `ftmIn: 0` ([output.txt:69](output.txt)):
+
+```
+emit Mint(minter: attacker, amount: 27808380491957617661247, ftmIn: 0, fantasmIn: 100000000000000000000, …)
+```
+
+One block later (`collect` is block-gated), `pool.collect()` mints the full amount
+([output.txt:78](output.txt)):
 
 ```
 xFTM.mint(attacker, 27808380491957617661247)
-emit Transfer(0x0 → attacker, 27808380491957617661247)
 After exploit, xFTM balance of attacker: 27808380491957617661247
 ```
 
-The attacker then has a massive xFTM position (redeemable/swap-able for FTM) for a 100 FSM cost — a
-direct value extraction caused purely by the arithmetic in `mint`.
+The attacker then holds xFTM that can be redeemed or swapped for FTM.
 
 ---
 
 ## Root cause
 
-A **precision/decimal error in the mint-output calculation.** Fantasm's `mint` derives `_xftmOut` from
-the deposited FSM amount and the pool's exchange parameters, but mixes decimal factors (e.g. divides by
-`1e18` where it should divide by `1e9`, or omits a scaling factor), inflating the credited xFTM by
-orders of magnitude. Combined with a `collect()` that simply mints whatever `mint()` recorded as
-pending, the over-issuance becomes withdrawable.
+**`mint()` drops one of the values it needs to check.** `calcMint()` returns four numbers: the xFTM to
+issue, the FTM that must be paid, the FSM that must be paid, and the fee. `mint()` skips the second one:
 
-Key contributing design issues:
-- No sanity cap on `_xftmOut` relative to pool reserves / FSM deposited.
-- The mint→collect split (pending credit, block-gated claim) trusts the pending-credit value computed in
-  `mint` without re-validating it at `collect` time.
+```solidity
+(uint256 _xftmOut, , uint256 _minFantasmIn, uint256 _ftmFee) = calcMint(_ftmIn, _fantasmIn);
+//                ^ _minFtmIn, the FTM owed, is thrown away
+require(_minXftmOut <= _xftmOut, "Pool::mint: slippage");
+require(_minFantasmIn <= _fantasmIn, "Pool::mint: Not enough Fantasm input");
+// there is no matching check for FTM
+```
+
+This matters because `calcMint()` sizes the mint from whichever token was sent. With no FTM, it starts from the
+FSM:
+
+| `calcMint(0, 100 FSM)` returns | Amount | Checked by `mint()`? |
+|---|---:|---|
+| `_xftmOut`, the xFTM to issue | 27,808.38 xFTM | Yes, against the caller's minimum |
+| `_minFtmIn`, the FTM owed | 27,362.11 FTM | **No** |
+| `_minFantasmIn`, the FSM owed | 100 FSM | Yes |
+
+The arithmetic is right: 27,808 xFTM is the correct amount for a user who also pays 27,362 FTM. It becomes
+over-issuance only because nobody checks for that payment. The pool even paid the 0.3% minting fee, about 82 FTM,
+out of its own reserve ([output.txt:64](output.txt)).
+
+`collect()` adds no protection. It mints whatever `mint()` recorded one block earlier.
 
 ---
 
 ## Preconditions
 
 - Hold (or prank) a small FSM balance (100 FSM here).
-- The pool's mint math to be reachable permissionlessly (it is — `mint` is the public entry point).
+- Minting to be open. `mint` is public, and it accepts a call that sends no FTM.
 
 ---
 
@@ -73,11 +95,12 @@ Key contributing design issues:
 
 ```mermaid
 flowchart TD
-    IN["deposit 100 FSM<br/>pool.mint(100e18, 1)"] --> M["mint math: _xftmOut = f(FSM, params)<br/>⚠️ decimal mismatch → 2.78e22"]
-    M --> PEND["pending credit[attacker] = 2.78e22 xFTM"]
+    IN["pay 100 FSM and 0 FTM<br/>pool.mint(100e18, 1)"] --> Q["calcMint: issue 27,808 xFTM<br/>needs 100 FSM and 27,362 FTM"]
+    Q --> M["mint checks the FSM only<br/>⚠️ the FTM owed is ignored"]
+    M --> PEND["pending credit = 27,808 xFTM"]
     PEND --> ROLL["cheat.roll(+1 block)"]
     ROLL --> C["pool.collect()"]
-    C --> MK["xFTM.mint(attacker, 2.78e22)"]
+    C --> MK["xFTM.mint(attacker, 27,808 xFTM)"]
     MK --> OUT(["+27,808 xFTM from 100 FSM"])
 
     style M fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -88,12 +111,13 @@ flowchart TD
 
 ## Remediation
 
-1. **Fix the decimal scaling** in `_xftmOut` (consistent use of `1e18` vs `1e9`, and unit-test the
-   expected output for a known input).
-2. **Re-validate at `collect()`**: recompute the claimable amount against current reserves and the
-   pending-credit inputs; never trust a stale over-large number.
-3. **Cap mint output** to a sane fraction of pool reserves; revert on absurd outputs.
-4. **Property tests**: `mint(x)` should never yield more xFTM than the pool can physically honour.
+1. **Check every input that the pricing function asks for.** `mint()` must require
+   `_minFtmIn <= msg.value`, next to the FSM check it already has.
+2. **Don't skip return values silently.** An empty slot in a tuple, as in `(a, , c, d) = f()`, deserves a
+   comment that says why the value is not needed.
+3. **Test the one-sided cases.** Mint with FTM only, with FSM only and with both, and check each time that the
+   reserve grew by the collateral owed.
+4. **Add a solvency invariant:** after any mint, the reserve must cover the collateral ratio of all xFTM issued.
 
 ---
 
@@ -136,10 +160,8 @@ shows exactly that: `mint()` discards `_minFtmIn`. Fantasm did not patch this fu
 redeployed a redesigned Pool whose `mint()` takes only ETH and buys the FSM share itself
 ([commit 655a5a9](https://github.com/FantasmFinance/fantasm-contracts/commit/655a5a974ce0ab707803dcc352031fe5d1b748d1),
 10 March 2022). The one-line check above is ours: the minimal change that enforces the missing
-condition in the deployed code. Note that the arithmetic in `calcMint()` is not the bug: the
-"decimal mismatch" described in Root cause and Remediation item 1 above does not appear in the
-source. The quoted 27,808 xFTM is the correct amount for a mint that also pays the 27,362 FTM; it
-becomes over-issuance only because that FTM was never collected.
+condition in the deployed code. The arithmetic in `calcMint()` is not changed, because it is not the
+bug.
 
 **Verified with Foundry.** The Pool has no verified source in this page's bundle (Fantom is not
 served by the explorer API the Playground uses), so the patch is built from the repository source.
@@ -178,4 +200,4 @@ _shared/run_poc.sh 2022-03-Fantasm_exp --mt testExploit -vvvvv
 
 ---
 
-*Reference: Fantasm Finance `mint` decimal-miscalculation exploit, Mar 2022.*
+*Reference: [CertiK, Fantasm Finance incident analysis](https://www.certik.com/blog/fantasm-finance), Mar 2022.*

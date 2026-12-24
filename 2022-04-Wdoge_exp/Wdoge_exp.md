@@ -1,11 +1,11 @@
-# WDOGE (Wrapped Doge on BSC) Exploit — Reserves-Out-of-Sync Drain via Repeated `skim`/`sync`
+# WDOGE (Wiener Doge) Exploit — The Token Burned an Extra 4% From the Sender, and `skim()` Made the Pool Pay It
 
-> **Vulnerability classes:** vuln/oracle/spot-price · vuln/defi/slippage
+> **Vulnerability classes:** vuln/logic/fee-calculation · vuln/defi/pair-reserve-desync · vuln/defi/price-manipulation
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
 > Verified vulnerable source: [WDOGE](sources/WDOGE_46bA8a),
-> [PancakePair WDOGE/WBNB](sources/PancakePair_B3e708), [PancakePair WBNB/BUSD](sources/PancakePair_16b9a8).
+> [PancakePair WDOGE/WBNB](sources/PancakePair_B3e708), [PancakePair USDT/WBNB](sources/PancakePair_16b9a8).
 
 ---
 
@@ -13,51 +13,90 @@
 
 | | |
 |---|---|
-| **Loss** | ~8 WBNB profit per cycle (the PoC extracts 2,978,658,352,619,485,704,640 wei ≈ 2,978 WBNB-class dust via the WDOGE pair); WDOGE token depegged |
-| **Vulnerable contract** | WDOGE token `0x46bA8a59f4863Bd20a066Fd985B163235425B5F9` + its WDOGE/WBNB Pancake pair `0xB3e708…` |
-| **Chain / block / date** | BSC / 17,248,705 / Apr 2022 |
-| **Bug class** | Broken invariant / bad WDOGE token math — WDOGE's `transfer`/pair interaction left the WDOGE/WBNB pair's reserves inconsistent (`balanceOf` ≠ `reserve`), so `skim`/`sync`/`swap` could be chained to extract WBNB. |
+| **Loss** | The WDOGE/WBNB pool lost all of its **78.66 WBNB** (about $30,000). The attacker kept **70.66 WBNB**; 8 WBNB went to the flash-loan pool as its fee |
+| **Vulnerable contract** | WDOGE token [`0x46bA8a59f4863Bd20a066Fd985B163235425B5F9`](https://bscscan.com/address/0x46bA8a59f4863Bd20a066Fd985B163235425B5F9#code) |
+| **Victim** | WDOGE/WBNB PancakeSwap pool `0xB3e708a6d1221ed7C58B88622FDBeE2c03e4DB4d` |
+| **Chain / fork block / date** | BSC / 17,248,705 / Apr 25, 2022 |
+| **Bug class** | Wrong fee math: a transfer of 100 WDOGE costs the sender 104, so a pool that pays out tokens loses more than it recorded |
 
 ---
 
 ## TL;DR
 
-The attacker flash-swaps 2,900 WBNB from the WBNB/BUSD pair, then walks it through the WDOGE/WBNB pair
-in a deliberate sequence of `transfer`→`swap`→`transfer`→`skim`→`sync`→`swap`:
+WDOGE takes a fee of 10% on each transfer. Four of these ten percent are burned. But the code took the burn **twice** from the sender:
+once as part of the amount, and once more on top. So whoever sends 100 WDOGE loses **104**.
 
-```solidity
-wbnb.transfer(wdoge_wbnb, 2900 ether);
-IPancakePair(wdoge_wbnb).swap(<huge wdogeOut>, 0, address(this), "");   // pull WDOGE
-wdoge.transfer(wdoge_wbnb, <amount1>);                                  // push WDOGE back
-IPancakePair(wdoge_wbnb).skim(address(this));                            // skim leftover
-IPancakePair(wdoge_wbnb).sync();                                         // re-sync
-wdoge.transfer(wdoge_wbnb, <amount2>);                                  // push again
-IPancakePair(wdoge_wbnb).swap(0, 2_978_658_352_619_485_704_640, address(this), ""); // pull WBNB
-wbnb.transfer(BUSDT_WBNB_Pair, 2908 ether);                             // repay flash
-```
+A PancakeSwap pool is also a sender: it sends WDOGE when someone buys, or when someone calls `skim()`. `skim()` is a public
+function that sends out the tokens a pool has *above* its recorded reserve. With WDOGE, the pool paid the extra 4% from its reserve.
 
-The WDOGE token's transfer/balance accounting was inconsistent with the pair's reserves (a token-level
-bug where transfers did not always reconcile with the pair's tracked reserves). By alternating pushes,
-`skim` (which sends the pair's excess balance to a recipient), and `sync` (which forces reserves to
-match balances), the attacker kept extracting more WBNB than the reserves should allow, then repaid the
-2,900 WBNB flash (2,908 to cover) and kept the surplus.
+1. The attacker borrows 2,900 WBNB with a flash loan and buys WDOGE: the pool sends out 6.64 trillion. It now has 2,978.66 WBNB and 199.18 billion WDOGE.
+2. They send 5.53 trillion WDOGE back to the pool, without a swap. After fees, the pool has 4.98 trillion more than its reserve.
+3. They call `skim()`. The pool sends out the 4.98 trillion, and the token burns 4% of that **in addition**: 199.18 billion WDOGE.
+   This is the whole reserve except for **1 wei** ([output.txt:252](output.txt)).
+4. They call `sync()`, and the pool records its new reserve: 1 wei of WDOGE against 2,978.66 WBNB ([output.txt:367](output.txt)).
+5. WDOGE is now extremely expensive. The attacker sells their other WDOGE and gets all of the WBNB. They repay 2,908 WBNB and
+   keep **70.66 WBNB** ([output.txt:499](output.txt)).
 
 ---
 
 ## Root cause
 
-A **token-level accounting inconsistency in WDOGE**: its `transfer` did not keep the Pancake pair's
-`(reserve0, reserve1)` consistent with actual `balanceOf`, so the pair's `swap`/`skim`/`sync` primitives
-— which Uniswap-V2 pairs trust to be faithful to true balances — could be gamed. The repeated
-`transfer`→`swap`→`skim`→`sync` chain exploited the gap between the pair's stored reserves and the real
-WDOGE balance to over-extract WBNB.
+```solidity
+uint256 onePercent = findOnePercent(amount);
+uint256 tokensToBurn = onePercent *4;
+...
+uint256 tokensToTransfer = amount - tokensToBurn - tokensToRedistribute - toFeeWallet-todev;   // 90%
+
+_balances[sender].amount -= amount;       // the sender pays 100%, and this includes the 4% for the burn
+_balances[recipient].amount += tokensToTransfer;
+...
+_burn(sender, tokensToBurn);              // ⚠️ the sender pays the 4% again
+```
+([WDOGE.sol:224-249](sources/WDOGE_46bA8a/WDOGE.sol#L224-L249))
+
+For a normal user, this is a slightly higher fee. For a pool, it is dangerous. A pool stores its reserves as numbers, and
+`skim()` relies on simple arithmetic: *balance − reserve = surplus; if I send the surplus, the reserve is left.*
+
+```solidity
+function skim(address to) external lock {
+    _safeTransfer(_token0, to, IERC20(_token0).balanceOf(address(this)).sub(reserve0));
+```
+([PancakePair.sol:483-488](sources/PancakePair_B3e708/PancakePair.sol#L483-L488))
+
+With WDOGE, sending the surplus also costs 4% of the surplus. The attacker can choose how large the surplus is, so they
+also choose how much of the reserve is burned:
+
+| | WDOGE |
+|---|---:|
+| Pool's balance before `skim()` ([output.txt:250](output.txt)) | 5,178,624,112,169.63 |
+| Reserve | 199,177,850,468.06 |
+| Surplus, sent to the attacker | 4,979,446,261,701.57 |
+| 4% burn on top, paid from the reserve ([output.txt:252](output.txt)) | 199,177,850,468.06 |
+| **Left in the pool** ([output.txt:364](output.txt)) | **1 wei** |
+
+The attacker chose the amount so that 4% of the surplus is exactly the reserve minus 1 wei.
+
+`skim()` and `sync()` themselves work as designed. They are safe with a token whose sender pays exactly the amount that was asked for.
 
 ---
 
 ## Preconditions
 
-- The WDOGE/WBNB pair with liquidity.
-- WBNB flash source (WBNB/BUSD pair).
+- A pool holds the token and pays the token's fees like every other holder. WDOGE had no exception for it.
+- Enough WDOGE to make the surplus about 25 times larger than the pool's reserve. The attacker first buys most of the pool's WDOGE, so the
+  remaining reserve is small.
+- WBNB for this purchase. The attacker borrows it from the WBNB/USDT pool and returns it in the same transaction.
+
+### The steps in numbers
+
+| # | Step | WDOGE reserve | WBNB reserve | Trace |
+|---|---|---:|---:|---|
+| 1 | Buy with 2,900 WBNB | 199,177,850,468 | 2,978.66 | [:114-227](output.txt) |
+| 2 | Send 5,532,718,068,557 WDOGE to the pool | same | same | [:234-236](output.txt) |
+| 3 | `skim()` | same, but the balance is 1 wei | same | [:248-253](output.txt) |
+| 4 | `sync()` | **1 wei** | 2,978.66 | [:362-367](output.txt) |
+| 5 | Send 4,466,647,961,092 WDOGE and take 2,978.66 WBNB | 4,109,316,124,204 | 0.00000000000001 | [:371-487](output.txt) |
+| 6 | Repay 2,908 WBNB | | | [:492](output.txt) |
 
 ---
 
@@ -65,16 +104,15 @@ WDOGE balance to over-extract WBNB.
 
 ```mermaid
 flowchart TD
-    FL["flash 2,900 WBNB"] --> T1["donate WBNB to WDOGE pair"]
-    T1 --> SW1["swap → huge WDOGE out"]
-    SW1 --> T2["transfer WDOGE back"]
-    T2 --> SK["skim + sync (pair reserves inconsistent with balance)"]
-    SK --> T3["transfer WDOGE again"]
-    T3 --> SW2["swap → WBNB out (over-extract)"]
-    SW2 --> RP["repay 2,908 WBNB; keep surplus"]
+    FL["Borrow 2,900 WBNB and buy WDOGE<br/>pool: 199.18 billion WDOGE, 2,978.66 WBNB"] --> T1["Send 5.53 trillion WDOGE to the pool<br/>surplus after fees: 4.98 trillion"]
+    T1 --> SK["skim(): the pool sends the surplus"]
+    SK --> BU["The token burns 4% on top, from the pool:<br/>199.18 billion = the whole reserve"]
+    BU --> SY["sync(): WDOGE reserve = 1 wei"]
+    SY --> SW["Sell WDOGE for all 2,978.66 WBNB"]
+    SW --> RP["Repay 2,908 WBNB, keep 70.66"]
 
-    style SK fill:#fff3e0,stroke:#ef6c00
-    style SW2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style BU fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style SY fill:#fff3e0,stroke:#ef6c00
     style RP fill:#c8e6c9,stroke:#2e7d32
 ```
 
@@ -82,13 +120,12 @@ flowchart TD
 
 ## Remediation
 
-1. **Fix WDOGE's `transfer`** so `balanceOf` is always consistent (standard ERC20, no fee-on-transfer
-   surprises the pair cannot account for).
-2. **Use `balance0Adjusted`/`balance1Adjusted` checks** (Uniswap V2's `k` invariant) so `skim`/`sync`
-   abuse cannot extract value.
-3. **Don't list tokens whose transfer semantics break the constant-product assumption** without a
-   fee-aware pair.
-4. **Monitor** for `skim`+`sync` abuse patterns.
+1. **Take every fee out of the amount.** The sender's balance must fall by exactly `amount`. This is the fix below.
+2. **Test this rule:** for every transfer, *what the sender loses = the amount*. Also test it with a pool as the sender, for example
+   with `skim()`.
+3. **Or leave pools out of fees and burns.** CertiK recommends this. It works, but someone has to keep the list of pools up to date.
+4. **Never burn from a pool as a side effect.** A pool with fewer tokens and the same WBNB has a higher token price, and
+   anyone can sell at this price.
 
 ---
 
@@ -127,10 +164,7 @@ cause: on top of the fees, 4% of a transfer is burnt from the sender, so when th
 WDOGE its balance falls by 104. It recommends excluding the LP from fees and burns. We found no
 code fix or redeploy from the WDOGE team (the token is not upgradeable), so the code fix is ours.
 It removes the named cause inside `_transfer`, for every sender, without a hardcoded pair address
-or new state. The pair stays an ordinary fee-on-transfer holder. The sections above describe the
-cause only as reserves drifting out of sync. The concrete bug is this double debit, and the
-attacker's net profit in this PoC is 70.66 WBNB: the pair loses 78.66 WBNB, and 8 WBNB go to the
-flash-swap premium.
+or new state. The pair stays an ordinary fee-on-transfer holder.
 
 **Verified with Foundry.** The patched source ([patch/src/WDOGE.sol](patch/src/WDOGE.sol)) is
 compiled with the on-chain contract's exact compiler settings (Solidity 0.8.1, optimizer off) and
@@ -167,4 +201,4 @@ _shared/run_poc.sh 2022-04-Wdoge_exp --mt testExploit -vvvvv
 
 ---
 
-*Reference: WDOGE (BSC) token/pair accounting exploit, Apr 2022.*
+*Reference: CertiK, [Wiener DOGE exploit](https://www.certik.com/blog/wiener-doge-exploit), Apr 25, 2022.*

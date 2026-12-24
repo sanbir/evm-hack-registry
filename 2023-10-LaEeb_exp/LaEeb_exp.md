@@ -1,6 +1,6 @@
-# LaEeb Exploit — Fee-on-Transfer + Auto-Liquify Pool Drain via `skim()` Recycling
+# LaEeb Exploit — Any Seller Can Trigger a 4 BNB Buy-Back With No Minimum Output, Then Sell Into It
 
-> **Vulnerability classes:** vuln/logic/fee-calculation · vuln/defi/slippage · vuln/oracle/price-manipulation
+> **Vulnerability classes:** vuln/defi/slippage · vuln/defi/sandwich-attack
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many unrelated
@@ -15,47 +15,37 @@
 
 | | |
 |---|---|
-| **Loss** | **~1.81 WBNB** (≈ $370 at the time) drained from the LaEeb/WBNB PancakeSwap pair |
+| **Loss** | **~1.81 WBNB** (≈ $370 at the time). The money came from 4 BNB that the LaEeb token contract held for buy-backs |
 | **Vulnerable contract** | `LaEeb` — [`0xa2B8A15A07385EA933088c6bcBB38B84c1051a58`](https://bscscan.com/address/0xa2B8A15A07385EA933088c6bcBB38B84c1051a58#code) |
-| **Victim pool** | LaEeb/WBNB PancakeSwap V2 pair — [`0x3921E8cb14e2C08DB989FDF88D01220a0C53cC91`](https://bscscan.com/address/0x3921E8cb14e2C08DB989FDF88D01220a0C53cC91) |
+| **Pool used** | LaEeb/WBNB PancakeSwap V2 pair — [`0x3921E8cb14e2C08DB989FDF88D01220a0C53cC91`](https://bscscan.com/address/0x3921E8cb14e2C08DB989FDF88D01220a0C53cC91) |
 | **Attacker EOA** | [`0x7cb74265e3e2d2b707122bf45aea66137c6c8891`](https://bscscan.com/address/0x7cb74265e3e2d2b707122bf45aea66137c6c8891) |
 | **Attacker contract** | [`0x9180981034364f683ea25bcce0cff5e03a595bef`](https://bscscan.com/address/0x9180981034364f683ea25bcce0cff5e03a595bef) |
 | **Attack tx** | [`0x0d13a61e9dc81cfae324d3d80e49830d9bbae300f760e016a15600889a896a1b`](https://app.blocksec.com/explorer/tx/bsc/0x0d13a61e9dc81cfae324d3d80e49830d9bbae300f760e016a15600889a896a1b) |
 | **Flash-loan source** | DODO DPP pool — `0x6098A5638d8D7e9Ed2f952d35B2b67c34EC6B476` (8.6 WBNB) |
 | **Chain / block / date** | BSC / fork **33,053,187** / **2023-10-30** |
 | **Compiler** | LaEeb: Solidity v0.8.7, optimizer 1 run; Pair: v0.5.16 |
-| **Bug class** | Fee-on-transfer token that auto-sells its own fees **into its own AMM pair**, combined with the permissionless `skim()` primitive, breaking the AMM constant-product invariant |
+| **Bug class** | The token spends its own BNB on a buy-back inside `_transfer`, with a minimum output of 0, at a moment any seller can choose |
 
 ---
 
 ## TL;DR
 
-`LaEeb` is a "reflection / dividend" meme token whose `_transfer()` charges a multi-bucket
-fee (marketing / liquidity / LP / dead / referral) on every AMM-side transfer, accumulates
-those fees inside the token contract, and then **auto-swaps the accumulated fee tokens back
-into BNB by selling them through the very same LaEeb/WBNB PancakeSwap pair**
-([LaEeb.sol:1060-1086](sources/LaEeb_a2B8A1/LaEeb.sol#L1060-L1086), driven by
-`swapAndLiquify` / `swapTokensForEthXH` / `swapTokensForEthYX`).
+The LaEeb token kept BNB to buy back and destroy its own tokens. It did this automatically in the middle of someone's sale, for exactly 4 BNB, and accepted any price. The attacker bought first to push the price up, made the token buy at the high price, and sold right after it. The 4 BNB raised the price the attacker sold at, which left them with 1.81 WBNB.
 
-The attacker weaponizes this self-inflicted sell pressure with PancakeSwap's permissionless
-`skim()` ([PancakePair.sol:483-488](sources/PancakePair_3921E8/PancakePair.sol#L483-L488)):
+This is a sandwich attack: buy before a large order you can predict, and sell after it. Here the attacker also decided
+when the large order ran.
 
-1. Flash-borrow 8.6 WBNB, buy a gigantic LaEeb position from the pool.
-2. Repeatedly **transfer huge amounts of LaEeb back into the pair, then `skim()` the surplus
-   right back out**. Each transfer is a fee-bearing AMM transfer, so it (a) mints fresh fee
-   tokens into the LaEeb contract and (b) trips the `swapAndLiquify`/fee-swap path, which
-   **dumps those fee tokens into the pool, siphoning WBNB out of the pool's reserve** and into
-   the LaEeb contract. The attacker recovers their deposited LaEeb via `skim()` each round, so
-   the loop is nearly free of inventory cost.
-3. After 10 rounds the pool's effective LaEeb/WBNB price has been pushed in the attacker's
-   favor; the attacker swaps their entire accumulated LaEeb bag back to WBNB, receiving
-   **10.41 WBNB** out of a pool that only ever held ~17 WBNB.
-4. Repay the 8.6 WBNB flash loan; keep the **1.81 WBNB** difference — the pool's genuine
-   liquidity.
+1. The attacker borrows 8.6 WBNB in a free flash loan and buys about 7.2e31 LaEeb. This raises the price.
+2. The buy-back only runs when the token contract holds at least 4 BNB. It holds 3.57. The attacker sends LaEeb to the
+   pair and takes it back with `skim()`, ten times. Each round generates fees, and the token sells those fees for BNB.
+   Its balance rises just above 4 BNB.
+3. The attacker sells everything. **Before** the sale is carried out, LaEeb's `_transfer` spends
+   [4 BNB on the buy-back](sources/LaEeb_a2B8A1/LaEeb.sol#L1070-L1072) with `amountOutMin = 0`
+   ([output.txt:6385](output.txt)). The pair's WBNB goes from 16.56 to 20.56.
+4. The attacker's sale then goes through at the higher price and returns **10.41 WBNB**
+   ([output.txt:6817](output.txt)). They repay 8.6 and keep **1.81 WBNB**.
 
-The root flaw is an AMM token that **routes its fee accounting through swaps against its own
-liquidity pool**, so anyone who can force transfers (and `skim()` is free) can pump the
-contract's auto-sell engine and harvest the resulting reserve movement.
+Without the buy-back, the same steps return about 7.50 WBNB, less than the loan.
 
 ---
 
@@ -71,7 +61,10 @@ OpenZeppelin ERC20:
   liquidity-dead (`liquidityDeadFee = 50`), referral (`commFee = 100`), plus a dead bucket —
   and moves those tokens into the token contract / referral chain
   ([LaEeb.sol:1091-1142](sources/LaEeb_a2B8A1/LaEeb.sol#L1091-L1142)).
-- **Auto-liquify / auto-swap engine.** On any qualifying transfer where the contract has
+- **Automatic buy-back.** `AmountDeadBNB = 4 BNB`. When the contract holds that much, it buys LaEeb with it and sends
+  the tokens to a dead wallet, which takes them out of circulation
+  ([LaEeb.sol:1070-1072](sources/LaEeb_a2B8A1/LaEeb.sol#L1070-L1072)).
+- **Automatic fee sales.** On any qualifying transfer where the contract has
   accumulated enough fee tokens, `_transfer()` flips the `swapping` guard and calls a battery
   of internal routines — `swapAndLiquify`, `swapTokensForEthXH`, `swapAndSendDividends`,
   `swapTokensForEthYX` — each of which **sells LaEeb back through the PancakeSwap router for
@@ -82,13 +75,12 @@ OpenZeppelin ERC20:
 
 The victim AMM is a stock PancakeSwap V2 pair
 ([PancakePair.sol:304](sources/PancakePair_3921E8/PancakePair.sol#L304)). Two of its
-low-level primitives are central here:
+functions matter here:
 
-- **`skim(to)`** — sends `balanceOf(token) − reserve` of *each* token to `to`. It exists to
-  rescue tokens accidentally sent to the pair, and it is **permissionless**
-  ([PancakePair.sol:483-488](sources/PancakePair_3921E8/PancakePair.sol#L483-L488)).
-- **`swap(...)`** — only this function enforces the `x·y ≥ k` invariant
-  ([PancakePair.sol:452-480](sources/PancakePair_3921E8/PancakePair.sol#L452-L480)).
+- **`skim(to)`** — sends any token balance above the recorded reserve to `to`. Anyone may call it
+  ([PancakePair.sol:483-488](sources/PancakePair_3921E8/PancakePair.sol#L483-L488)). Here it returns the LaEeb the
+  attacker sends in, so they can generate fees without giving up their tokens.
+- **`swap(...)`** — the normal trade function. The price comes from the two reserves.
 
 On-chain state at the fork block (read from the trace's `getReserves` / `balanceOf` returns):
 
@@ -98,130 +90,102 @@ On-chain state at the fork block (read from the trace's `getReserves` / `balance
 | `token1` (reserve1) | **WBNB** |
 | `reserve0` (LaEeb) | 150,941,689,913,701,737,074,332,774,368,886 (≈ 1.509e32) |
 | `reserve1` (WBNB) | 8.672 WBNB |
-| **Pair's actual WBNB balance** | **17.27 WBNB** ← > reserve1 (a pre-existing surplus) |
-
-> Note the pair's *real* WBNB balance (17.27) already exceeded its recorded `reserve1`
-> (8.672). The attacker's first swap re-syncs the reserve to 17.27 WBNB; that ~17 WBNB is the
-> entire prize the pool can give up.
+| BNB held by the LaEeb contract | **3.57 BNB** |
+| `AmountCountDeadBNB` (total BNB set aside for buy-backs) | 78.56 BNB; it is never reduced, so it doesn't limit anything |
 
 ---
 
 ## The vulnerable code
 
-### 1. The token sells its own fees *into its own pool* on transfer
+### 1. A buy-back inside `_transfer` (the bug)
 
 ```solidity
-// LaEeb.sol — _transfer(), the auto-swap engine
 if( canSwap &&
     !swapping &&
-    automatedMarketMakerPairs[to] &&        // a transfer TO the pair triggers this
+    automatedMarketMakerPairs[to] &&        // any transfer TO the pair, so any sale
     from != owner() && to != owner() &&
     bbswapAndLiquifyEnabled &&
     from != address(this)
 ) {
     swapping = true;
     if(address(this).balance >= AmountDeadBNB && AmountCountDeadBNB >= AmountDeadBNB){
-         swapETHForTokensToAddress(AmountDeadBNB, deadWallet);
+         swapETHForTokensToAddress(AmountDeadBNB, deadWallet);   // ⚠️ spends 4 BNB right now
     }
-    if(AmountLiquidityFee >= (30000 * 1e18) && balanceOf(address(this)) >= AmountLiquidityFee){
-         swapAndLiquify(AmountLiquidityFee);     // ⚠️ sells LaEeb → BNB via the pool
-    }
-    if(AmountDeadFee >= (100 * 1e18) && balanceOf(address(this)) >= AmountDeadFee){
-         swapTokensForEthXH(AmountDeadFee);      // ⚠️ sells LaEeb → BNB via the pool
-    }
-    if(AmountLPFee >= 100 * (10*18)){
-        swapAndSendDividends(AmountLPFee);       // ⚠️ sells LaEeb → CAKE via the pool
-    }
-    if(marketingFeeTokens >= amountMarketingFeeTokens && balanceOf(address(this)) >= marketingFeeTokens){
-        swapTokensForEthYX(marketingFeeTokens);  // ⚠️ sells LaEeb → BNB via the pool
-    }
+    // ... four fee sales ...
     swapping = false;
 }
+// ... only after this do the seller's tokens reach the pair
 ```
 ([LaEeb.sol:1060-1086](sources/LaEeb_a2B8A1/LaEeb.sol#L1060-L1086))
 
-Every one of these routines calls
-`uniswapV2Router.swapExactTokensForETHSupportingFeeOnTransferTokens(...)` against the LaEeb/WBNB
-pair ([:1186-1204](sources/LaEeb_a2B8A1/LaEeb.sol#L1186-L1204)). The token thus performs an
-**uncontrolled, attacker-triggerable sell of LaEeb directly into its own liquidity pool**,
-pulling WBNB out of the pool's `reserve1`. In the trace, the very first fee-swap dumps
-187,862,439,886,282,589,404,256,613,182 LaEeb (≈ 1.878e29) into the pool for 0.0425 WBNB
-([output.txt:251](output.txt)).
+The order matters. The seller calls the router, and the router moves the seller's LaEeb to the pair. That move enters
+`_transfer`, which runs the buy-back first. So the token always buys **immediately before** the seller sells.
 
-### 2. The fee is charged on *every* AMM-side transfer
+### 2. The buy-back accepts any price
 
 ```solidity
-super._transfer(from, address(this), feeslist[3].add(feeslist[4]).add(feeslist[5]).add(feeslist[2]));
-AmountLiquidityFee = AmountLiquidityFee.add(feeslist[3]);
-AmountLPFee        = AmountLPFee.add(feeslist[4]);
-AmountDeadFee      = AmountDeadFee.add(feeslist[5]);
-marketingFeeTokens = marketingFeeTokens.add(feeslist[2]);
-```
-([LaEeb.sol:1113-1118](sources/LaEeb_a2B8A1/LaEeb.sol#L1113-L1118))
-
-So whenever the attacker transfers LaEeb **to** the pair (or `skim()` transfers LaEeb **from**
-the pair to the attacker — also an AMM-side transfer), fresh fee tokens are minted into the
-contract and the auto-swap thresholds are re-armed. The attacker controls the pump.
-
-### 3. PancakeSwap `skim()` recycles the deposited LaEeb for free
-
-```solidity
-function skim(address to) external lock {
-    address _token0 = token0;
-    address _token1 = token1;
-    _safeTransfer(_token0, to, IERC20(_token0).balanceOf(address(this)).sub(reserve0)); // LaEeb surplus → attacker
-    _safeTransfer(_token1, to, IERC20(_token1).balanceOf(address(this)).sub(reserve1)); // WBNB surplus → attacker
+function swapETHForTokensToAddress(uint256 ethAmount,address to) private {
+    address[] memory path = new address[](2);
+    path[0] = uniswapV2Router.WETH();
+    path[1] = address(this);
+    // make the swap
+    uniswapV2Router.swapExactETHForTokensSupportingFeeOnTransferTokens{value:ethAmount}(
+        0,                                  // ⚠️ minimum output: any amount is fine
+        path,
+        to,
+        block.timestamp
+    );
 }
 ```
-([PancakePair.sol:483-488](sources/PancakePair_3921E8/PancakePair.sol#L483-L488))
+([LaEeb.sol:1205-1217](sources/LaEeb_a2B8A1/LaEeb.sol#L1205-L1217))
 
-`skim()` is permissionless and never updates reserves. After the attacker dumps LaEeb into the
-pair (inflating `balanceOf(LaEeb, pair)` far above `reserve0`), a single `skim()` hands the
-surplus LaEeb straight back to the attacker — so each pump cycle costs the attacker almost no
-LaEeb inventory, only the fee skimmed off the top.
+The minimum output protects a trader from a manipulated price. With 0, the token buys however expensive the attacker
+has made LaEeb.
+
+### 3. The attacker can fund the last bit of the buy-back
+
+`swapAndLiquify`, `swapTokensForEthXH` and `swapTokensForEthYX` sell the collected fees for BNB, and that BNB stays in
+or passes through the token contract. The contract was 0.43 BNB short of the 4 BNB threshold. Ten rounds of
+`transfer` to the pair followed by `skim()` produced enough fees to close the gap.
+
+These fee sales are not where the profit comes from. They sell LaEeb, which pushes its price **down**, against the
+attacker. The attacker accepts that cost to unlock the 4 BNB.
 
 ---
 
 ## Root cause — why it was possible
 
-A Uniswap-V2/PancakeSwap pair only enforces the constant-product invariant inside `swap()`.
-Everything else (`sync`, `skim`, raw `transfer`s) trusts that token balances move in ways the
-pair can reason about. `LaEeb` violates that trust by **using its own liquidity pool as the
-execution venue for its fee logic**:
+**The token made a large, predictable purchase at a time chosen by the person trading against it.** Three choices
+combine:
 
-1. **The token auto-sells fees into its own pool.** `swapAndLiquify` /
-   `swapTokensForEthXH` / `swapTokensForEthYX` all route LaEeb → WBNB through the same pair
-   that prices LaEeb. Every fee swap **removes WBNB from `reserve1`**. This sell pressure is
-   not tied to organic volume — it fires on *any* qualifying transfer, including ones the
-   attacker manufactures.
-2. **The fee/swap engine is attacker-triggerable for free.** Because `skim()` is
-   permissionless and refunds the deposited LaEeb, the attacker can loop
-   `transfer(pair) → skim(self)` indefinitely. Each loop is an AMM-side transfer that mints
-   new fees and re-arms the auto-swap, so the attacker repeatedly forces the contract to sell
-   LaEeb into the pool and bleed WBNB — without permanently spending LaEeb.
-3. **No reserve-impact limit.** Nothing caps how much WBNB a single fee-swap (or a burst of
-   them) can pull out of the pool, and nothing checks that the pool the token sells into is
-   the same pool that defines its price (a reflexive, self-referential dependency).
-4. **A pre-existing reserve/balance mismatch.** The pair already held more WBNB (17.27) than
-   its recorded reserve (8.672), so the attacker's first swap captured the surplus into the
-   reserve and the subsequent loop had a full ~17 WBNB to bleed toward themselves.
+1. **The trigger is public.** Any transfer to the pair starts the buy-back once the contract holds 4 BNB.
+2. **The size is fixed and large for this pool.** The pair held 8.67 WBNB before the attack. A 4 BNB order moves such a
+   pool a lot.
+3. **There is no price limit.** `amountOutMin` is 0.
 
-Concretely: the attacker buys ~75e30 LaEeb for 8.6 WBNB, runs 10 pump-and-skim rounds that
-shift the pool's price, and sells the bag back for 10.41 WBNB — netting the pool's honest
-~1.81 WBNB after repaying the loan.
+The pair's WBNB reserve in the trace shows where the money comes from:
+
+| Moment | Pair's WBNB | Source |
+|---|---:|---|
+| Before the attack | 8.67 | |
+| After the attacker buys with 8.6 WBNB | 17.27 | [output.txt:200](output.txt) |
+| After ten rounds of fee sales | 16.56 | [output.txt:6270](output.txt) |
+| **After the token's 4 BNB buy-back** | **20.56** | [output.txt:6426](output.txt) |
+| After the attacker sells | 10.10 | [output.txt:6816](output.txt) |
+
+The pair ends with **more** WBNB than it had at the start. The loss is in the token contract, which paid 4 BNB for
+tokens at an inflated price: its balance falls from 3.57 BNB to 0.03.
 
 ---
 
 ## Preconditions
 
-- LaEeb's `bbswapAndLiquifyEnabled == true` (default) and fee buckets non-zero, so AMM-side
-  transfers accrue fees and arm the auto-swap path.
-- At least one accumulated fee bucket above its swap threshold (the attacker's first large
-  buy/transfer guarantees this within the same transaction).
+- LaEeb's `bbswapAndLiquifyEnabled == true` (default), so a transfer to the pair can start the buy-back.
+- The LaEeb contract holds 4 BNB or close to it. It held 3.57, near enough for the attacker to fill the gap.
 - A funding source for the initial LaEeb buy. Here an **8.6 WBNB DODO (DPP) flash loan**
   ([test/LaEeb_exp.sol:26](test/LaEeb_exp.sol#L26)) — fully repaid intra-transaction, so the
   attack is effectively capital-free.
-- `skim()` being permissionless (true for all standard Uniswap-V2 / PancakeSwap pairs).
+- `skim()` is open to anyone, as in all standard Uniswap V2 pairs. It makes the ten rounds cheap.
 
 ---
 
@@ -234,35 +198,28 @@ from the `Swap` / `Sync` events and `balanceOf` returns in [output.txt](output.t
 |---|------|--------------|-------------|--------|
 | 0 | **Flash loan** | DODO DPP lends 8.6 WBNB to the attacker | attacker WBNB: 0 → 8.6 | [output.txt:19-22](output.txt) |
 | 1 | **Buy LaEeb** — `swapExactTokensForTokensSupportingFeeOnTransferTokens(8.6 WBNB → LaEeb)` | attacker receives ≈ 7.205e31 LaEeb (after FoT fee); `reserve1` re-synced to **17.27 WBNB** | pool WBNB reserve now 17.27 | [output.txt:200-211](output.txt) |
-| 2 | **Pump-and-skim loop ×10** — each round: `LaEeb.transfer(pair, 3.255e30)` then `pair.skim(attacker)` | each transfer accrues fresh fees → contract auto-sells LaEeb into the pool; `skim()` returns the surplus LaEeb to the attacker | each round bleeds WBNB out of `reserve1` toward the attacker/contract (e.g. round-1 fee-swap dumps 1.878e29 LaEeb → 0.0425 WBNB) | [output.txt:218-251](output.txt), skims at [686](output.txt), [1341](output.txt), [1984](output.txt), [2639](output.txt), [3294](output.txt), [3937](output.txt), [4592](output.txt), [5223](output.txt), [5878](output.txt), [6327](output.txt) |
-| 3 | **Final dump** — `swapExactTokensForTokensSupportingFeeOnTransferTokens(LaEeb → WBNB)` for the attacker's whole bag (6.95e31 LaEeb, 6.672e31 effective in) | attacker sells the accumulated LaEeb | attacker receives **10.41 WBNB** | [output.txt:6817](output.txt) |
+| 2 | **Transfer and skim, ×10** — `LaEeb.transfer(pair, 3.255e30)`, then `pair.skim(attacker)` | each transfer pays fees, which the token sells to the pair for BNB; `skim()` returns the attacker's LaEeb | pool WBNB falls from 17.27 to 16.56; the token's own BNB rises above 4 | first fee sale [output.txt:251](output.txt), last skim [output.txt:6327](output.txt) |
+| 3 | **Start the final sale** of 6.95e31 LaEeb | the router moves the LaEeb to the pair, which enters `_transfer` | — | [output.txt:6381](output.txt) |
+| 3a | **The token buys back** with 4 BNB and `amountOutMin = 0`, before the sale | 1.551e31 LaEeb goes to the dead wallet | pool WBNB 16.56 → **20.56** | [output.txt:6385-6427](output.txt) |
+| 3b | **The sale completes** (6.672e31 LaEeb reaches the pair after fees) | attacker has sold everything | attacker receives **10.41 WBNB** | [output.txt:6817](output.txt) |
 | 4 | **Repay** — `WBNB.transfer(DPP, 8.6)` | — | attacker WBNB: 10.41 → **1.81** | [output.txt:6824](output.txt) |
 
 **Result:** attacker ends with **1.810006799591890007 WBNB** (`[End] Attacker WBNB after
-exploit`), all of it extracted from the pool's genuine liquidity.
+exploit`), paid for by the token's 4 BNB buy-back.
 
-### Why the loop works
+### What the ten rounds are for
 
-PancakeSwap's `getAmountOut` prices LaEeb purely off the pool reserves, and the fee-swap path
-sells LaEeb into that same pool. Each `transfer(pair)→skim(self)` round:
-
-- **Mints fresh fee tokens** into the LaEeb contract (1%-ish of the transfer per bucket),
-- **Re-arms** the `AmountLiquidityFee`/`marketingFeeTokens` thresholds so the next qualifying
-  transfer triggers `swapAndLiquify`/`swapTokensForEthYX`,
-- Those routines **sell LaEeb into the pool**, removing WBNB from `reserve1`,
-- `skim()` **refunds the attacker's deposited LaEeb**, so the attacker's inventory is preserved
-  while the pool's WBNB steadily migrates out.
-
-After 10 rounds the cumulative WBNB displacement plus the favorable price shift let the final
-LaEeb→WBNB dump return 10.41 WBNB — more than the 8.6 the attacker injected.
+They only bring the token contract's BNB from 3.57 to just over 4. Each round costs the attacker transfer fees and
+lowers the LaEeb price a little. Without the buy-back, this attack loses money: the same steps on the patched token
+return about 7.50 WBNB for the 8.6 spent.
 
 ### Profit accounting (WBNB)
 
 | Direction | Amount |
 |---|---:|
 | Borrowed (DODO flash loan) | 8.6 |
-| Spent — initial LaEeb buy | (8.6, recycled into the bag) |
-| Received — final LaEeb dump | 10.41 |
+| Spent — initial LaEeb buy | 8.6 |
+| Received — final LaEeb sale | 10.41 |
 | Repaid — flash loan | 8.6 |
 | **Net profit** | **+1.81** |
 
@@ -281,7 +238,8 @@ sequenceDiagram
     participant P as "LaEeb/WBNB Pair"
     participant T as "LaEeb token"
 
-    Note over P: "Initial: reserve0 1.509e32 LaEeb / reserve1 8.672 WBNB<br/>(pair WBNB balance = 17.27)"
+    Note over P: "Initial: reserve0 1.509e32 LaEeb / reserve1 8.672 WBNB"
+    Note over T: "holds 3.57 BNB for buy-backs"
 
     D->>A: "flashLoan 8.6 WBNB"
 
@@ -290,24 +248,28 @@ sequenceDiagram
     A->>R: "swap 8.6 WBNB -> LaEeb"
     R->>P: "swap()"
     P-->>A: "~7.205e31 LaEeb (after FoT)"
-    Note over P: "reserve1 re-synced to 17.27 WBNB"
+    Note over P: "17.27 WBNB, LaEeb price is up"
     end
 
     rect rgb(255,235,238)
-    Note over A,T: "Step 2 — pump-and-skim loop (x10)"
+    Note over A,T: "Step 2 — generate fees (x10)"
     loop "10 rounds"
         A->>T: "transfer 3.255e30 LaEeb -> Pair"
-        T->>T: "accrue fees, swapping = true"
         T->>R: "swapExactTokensForETH (sell fee LaEeb)"
-        R->>P: "swap LaEeb -> WBNB (drains reserve1)"
+        R-->>T: "BNB"
         A->>P: "skim(attacker)"
-        P-->>A: "surplus LaEeb refunded"
+        P-->>A: "LaEeb returned"
     end
+    Note over T: "now holds just over 4 BNB"
     end
 
     rect rgb(227,242,253)
-    Note over A,T: "Step 3 — dump the bag"
-    A->>R: "swap entire LaEeb bag -> WBNB"
+    Note over A,T: "Step 3 — sell, with a buy-back in the middle"
+    A->>R: "swap all LaEeb -> WBNB"
+    R->>T: "move the LaEeb to the pair"
+    T->>P: "first: buy LaEeb with 4 BNB, minimum output 0"
+    Note over P: "WBNB 16.56 -> 20.56"
+    T->>P: "then: the attacker's LaEeb arrives"
     R->>P: "swap()"
     P-->>A: "10.41 WBNB"
     end
@@ -317,81 +279,69 @@ sequenceDiagram
     A->>D: "transfer 8.6 WBNB (repay loan)"
     end
 
-    Note over A: "Net +1.81 WBNB (pool's honest liquidity)"
+    Note over A: "Net +1.81 WBNB (from the token's 4 BNB)"
 ```
 
 ### Pool / attacker state evolution
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Initial<br/>reserve0 1.509e32 LaEeb | reserve1 8.672 WBNB<br/>pair WBNB balance 17.27"]
-    S1["Stage 1 - After buy<br/>attacker holds ~7.205e31 LaEeb<br/>reserve1 re-synced to 17.27 WBNB"]
-    S2["Stage 2 - After 10x transfer+skim<br/>fee-swaps sell LaEeb into pool<br/>WBNB migrates out of reserve1<br/>attacker LaEeb recovered each round"]
-    S3["Stage 3 - After final dump<br/>attacker receives 10.41 WBNB<br/>pool drained"]
+    S0["Stage 0 - Initial<br/>reserve0 1.509e32 LaEeb | reserve1 8.672 WBNB<br/>token contract holds 3.57 BNB"]
+    S1["Stage 1 - After buy<br/>attacker holds ~7.205e31 LaEeb<br/>pair holds 17.27 WBNB"]
+    S2["Stage 2 - After 10x transfer+skim<br/>pair holds 16.56 WBNB<br/>token contract holds just over 4 BNB"]
+    SB["Stage 2b - Token buys back<br/>4 BNB spent, minimum output 0<br/>pair holds 20.56 WBNB"]
+    S3["Stage 3 - After final dump<br/>attacker receives 10.41 WBNB<br/>pair holds 10.10 WBNB"]
     S4["Stage 4 - After repay<br/>attacker keeps 1.81 WBNB"]
 
     S0 -->|"swap 8.6 WBNB -> LaEeb"| S1
     S1 -->|"transfer(pair)+skim(self) x10"| S2
-    S2 -->|"swap LaEeb bag -> WBNB"| S3
+    S2 -->|"attacker starts to sell"| SB
+    SB -->|"attacker's sale completes"| S3
     S3 -->|"repay 8.6 WBNB to DODO"| S4
 
     style S2 fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
-    style S3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style SB fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style S4 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### The reflexive flaw inside `_transfer`
+### The flaw inside `_transfer`
 
 ```mermaid
 flowchart TD
-    Start(["AMM-side transfer (buy / skim / deposit)"]) --> Fee["Charge fees -> mint fee tokens into LaEeb contract"]
-    Fee --> Arm{"Fee bucket >= swap threshold?"}
-    Arm -- no --> Done["transfer completes"]
-    Arm -- yes --> Guard{"swapping == false &amp;&amp; to is AMM pair?"}
-    Guard -- no --> Done
-    Guard -- "yes" --> Sell["swapAndLiquify / swapTokensForEthXH / YX<br/>swapExactTokensForETH(LaEeb -> WBNB)"]
-    Sell --> Pool["⚠️ Sells LaEeb INTO the same LaEeb/WBNB pool"]
-    Pool --> Drain(["⚠️ WBNB leaves reserve1 -> price shifts<br/>attacker harvests via skim + final dump"])
+    Start(["Someone sells LaEeb:<br/>_transfer(seller, pair, amount)"]) --> Bal{"token contract holds<br/>at least 4 BNB?"}
+    Bal -- "no" --> Fees["sell collected fees for BNB"]
+    Bal -- "yes" --> Buy["⚠️ buy LaEeb with 4 BNB<br/>amountOutMin = 0"]
+    Buy --> Up["the pair's price goes up"]
+    Up --> Fees
+    Fees --> Move["the seller's LaEeb reaches the pair"]
+    Move --> Sell(["the seller sells at the new price"])
 
-    style Sell fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Pool fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Guard fill:#fff3e0,stroke:#ef6c00
+    style Buy fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Up fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Why each magic number
 
-- **8.6 WBNB flash loan:** just enough to acquire a LaEeb bag large enough that 10 pump rounds
-  plus the final dump return more than 8.6 WBNB. The loan is repaid in the same tx, so the
-  attack needs no upfront capital.
-- **`3,255,594,269,218 ether` per transfer (≈ 3.255e30 LaEeb):** sized so that each deposit
-  pushes the pair's LaEeb balance well above `reserve0`, guaranteeing (a) a large `skim()`
-  refund and (b) a fee accrual large enough to keep the auto-swap engine firing every round.
-- **10 iterations:** empirically enough rounds for the cumulative fee-swap WBNB drain + price
-  shift to make the final dump profitable; more rounds yield diminishing returns as the pool
-  thins.
-- **Final dump of the whole LaEeb bag (~6.95e31):** converts all the recycled LaEeb back to
-  WBNB at the now-favorable price, returning 10.41 WBNB.
+- **8.6 WBNB flash loan:** about as much as the pair's own 8.67 WBNB, so the first purchase roughly quadruples the
+  price before the buy-back.
+- **4 BNB (`AmountDeadBNB`):** set by the token. It is the fixed size of each buy-back and the amount at stake.
+- **`3,255,594,269,218 ether` per transfer (≈ 3.255e30 LaEeb), 10 times:** enough fees to lift the token contract from
+  3.57 BNB to just over 4.
+- **Final sale of all LaEeb (~6.95e31):** triggers the buy-back and sells right after it.
 
 ---
 
 ## Remediation
 
-1. **Never route fee/auto-liquify logic through the token's own price-defining pool.** If the
-   token must convert fees to BNB, do it against an independent venue or accumulate and have a
-   trusted keeper sell in bounded, scheduled tranches — not synchronously on every transfer.
-2. **Disable or gate the auto-swap on AMM-side transfers triggered by `skim`/donations.** The
-   `swapAndLiquify` path should only fire on genuine organic volume, behind a per-block/size
-   throttle, never on attacker-manufactured transfers.
-3. **Do not let `skim()`-style recycling subsidize the attack.** Tokens whose fee logic
-   depends on AMM transfers should treat transfers *from* the pair (skims) as fee-exempt or
-   non-triggering, so an attacker cannot loop `transfer→skim` to pump the engine for free.
-4. **Cap single-operation reserve impact.** Any internal swap should revert if it would move
-   the pool reserve by more than a small percentage in one transaction.
-5. **Use an oracle/TWAP, not instantaneous reserves, for any value-bearing decision.** The
-   instantaneous reserve is manipulable by donations, swaps, and skims within a single tx.
+1. **Don't trade inside `_transfer`.** Run buy-backs from a separate function that a trusted keeper calls.
+2. **Always set a minimum output.** The keeper should calculate it off-chain. A price read from the same pool in the
+   same transaction doesn't help, because the attacker has already moved it.
+3. **Make buy-backs small and irregular.** A 4 BNB order in a pool with under 9 WBNB is worth attacking even without a
+   public trigger.
+4. **Keep the counters correct.** `AmountCountDeadBNB` should go down when BNB is spent. It never did, so it could not
+   limit the buy-backs.
 
 ---
 
@@ -455,8 +405,7 @@ owner is renounced, the only analysis is the MetaSec note referenced below, and
 [DeFiHackLabs](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231030-laeeb---lack-slippage-protection)
 lists the incident as "Lack Slippage Protection". A minimum output alone cannot be set safely
 inside a transfer (any on-chain reference price is the one the attacker just moved), so the fix
-moves the buy-back to the trusted `newmarket` admin, who passes the minimum output. This also
-corrects the sections above, which attribute the profit to the fee auto-sells: the trace
+moves the buy-back to the trusted `newmarket` admin, who passes the minimum output. The trace
 (the `Swap` with `amount1In` 4 BNB to the dead wallet during the final sell) shows the 4 BNB
 buy-back at [LaEeb.sol:1070-1072](sources/LaEeb_a2B8A1/LaEeb.sol#L1070-L1072) is what the
 attack harvests.

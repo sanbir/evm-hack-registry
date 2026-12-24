@@ -1,11 +1,11 @@
-# Starlink (Starlink Coin) Exploit — Reflective Token Fee vs. Pancake `skim`/`sync` Reserve Drain
+# Starlink Exploit — Changed Fee Shares and an Old Saved Total Make Each Transfer Cost Almost Twice Its Amount
 
-> **Vulnerability classes:** vuln/defi/slippage · vuln/logic/incorrect-state-transition
+> **Vulnerability classes:** vuln/logic/fee-calculation · vuln/defi/pair-reserve-desync · vuln/logic/missing-state-update
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
 > Verified vulnerable sources: [StarlinkCoin.sol](sources/StarlinkCoin_518281/StarlinkCoin.sol)
-> (the fee-on-transfer ERC20) and [PancakePair.sol](sources/PancakePair_425444/PancakePair.sol)
+> (the token with the bug) and [PancakePair.sol](sources/PancakePair_425444/PancakePair.sol)
 > (the victim pair).
 
 ---
@@ -23,228 +23,148 @@
 | **Attack tx** | [`0x146586f05a4513136deab3557ad15df8f77ffbcdbd0dd0724bc66dbeab98a962`](https://bscscan.com/tx/0x146586f05a4513136deab3557ad15df8f77ffbcdbd0dd0724bc66dbeab98a962) |
 | **Chain / block / date** | BSC (chainId 56) / fork block **25,729,304** / Feb 17, 2023 |
 | **Compiler / optimizer** | StarlinkCoin: Solidity **v0.8.2**, optimizer **disabled** (runs 200); PancakePair: **v0.5.16**, optimizer disabled (runs 200). Both non-proxy. |
-| **Bug class** | Reflective / fee-on-transfer token whose sell fee diverges from the AMM pair's `skim()` + `sync()` accounting — a classic "fee-on-transfer in a vanilla Uniswap-V2 fork" pool drain. |
+| **Bug class** | Stale saved value: the owner changed the fee shares, but the saved sum of the shares stayed old, so a sender pays the fee ten times (or 12.5 times) |
 
 ---
 
 ## TL;DR
 
-1. `StarlinkCoin` ([source](sources/StarlinkCoin_518281/StarlinkCoin.sol)) is a reflective ERC20 with a **9-decimal** unit and a directional fee: every transfer **into** the Pancake pair (`recipient == uniswapV2Pair`) is taxed at **`sellFeeRate = 10%`** (7 % LP / 2 % marketing / 1 % burn), and every transfer **out of** the pair is taxed at **`buyFeeRate = 8%`** (5/2/1). See [:1026-1035](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1026-L1035) and [:1165-1209](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1165-L1209).
+Starlink takes a fee of 10% when you sell and 8% when you buy. This fee is split into three shares. The contract calculated the
+sum of the shares once and saved it: 7 + 2 + 1 = 10. Later the owner changed the shares to 0, 100 and 0. **The saved sum
+stayed 10.** So the contract now divides by 10 instead of 100, and the marketing wallet gets ten times too much: the whole
+amount instead of 10% of it. The sender pays twice. If the sender is the trading pool, the pool loses its tokens. The
+attacker made the pool send tokens to them again and again until it had none left.
 
-2. A Uniswap-V2 / PancakeSwap pair has no notion of those fees. Its `skim()` sends out whatever token balance exceeds the cached `reserve` ([PancakePair.sol:483-489](sources/PancakePair_425444/PancakePair.sol#L483-L489)) and `sync()` overwrites the cached reserves with the *current balances* ([PancakePair.sol:491-493](sources/PancakePair_425444/PancakePair.sol#L491-L493)). When a token mutates balances out from under the pair — exactly what a fee-on-transfer token does — `sync()` will happily re-price the pool off a balance the pair never asked for.
-
-3. The attacker chains **three DODO flash loans** for **2,177.831607672464852249 WBNB** in aggregate ([output.txt:17](output.txt), [output.txt:27](output.txt), [output.txt:38](output.txt)), dumps it all into the Starlink/WBNB pair in one `Pair.swap` to **corner the pool's Starlink side down to 1.188e18 wei** while pushing its WBNB reserve up to **2,216.19 WBNB** ([output.txt:79](output.txt)).
-
-4. It then runs a **20-iteration `transfer → skim → sync` loop** ([test/Starlink_exp.sol:49-53](test/Starlink_exp.sol#L49-L53)). Each iteration sends the attacker's Starlink into the pair; only ~90 % actually arrives (the rest is siphoned to marketing/burn/mintContract), but `skim()` then pulls *all* of that newly-arrived balance back out and `sync()` re-bases the pair's Starlink reserve on whatever dust was left. The Starlink reserve collapses geometrically (1.188e18 → 2.043e17 → 3.514e16 → … → 613 wei) while **the WBNB reserve never moves** (verified: every `skim` transfers 0 WBNB, e.g. [output.txt:159](output.txt)).
-
-5. Finally the attacker dumps its accumulated Starlink back through the router into the now Starlink-empty / WBNB-rich pool, swapping for **2,216.191447362031586143 WBNB** ([output.txt:974-976](output.txt), [output.txt:986](output.txt)).
-
-6. It repays the three DODO loans (783.090851445088813886 + 517.364914399096708048 + 877.375841828279330315 WBNB) and walks away with the pair's entire original **38.359839689566733894 WBNB** of honest liquidity ([output.txt:1050-1051](output.txt)) — to the wei, the pool's pre-attack WBNB reserve.
+1. The attacker borrows 2,177.83 WBNB and buys Starlink. The pool sends 26.80 billion tokens to them **and 29.13
+   billion to the marketing wallet** ([output.txt:66](output.txt)). Of 57.12 billion, only 1.19 billion stay in the pool
+   ([output.txt:79](output.txt)).
+2. They send the pool as many tokens as it has, call `skim()` and then `sync()`. After one round the pool has 0.20 billion
+   ([output.txt:125](output.txt)). They repeat this 20 times. The pool has **613 raw units** ([output.txt:942](output.txt)).
+3. Starlink is now extremely rare in this pool. They sell some and get **all 2,216.19 WBNB** ([output.txt:974-976](output.txt)).
+4. They repay the loans and keep **38.36 WBNB**, everything that the pool had before ([output.txt:1050-1051](output.txt)).
 
 ---
 
 ## Background — what Starlink does
 
-`StarlinkCoin` ([source](sources/StarlinkCoin_518281/StarlinkCoin.sol)) is a community/"reward" ERC20 deployed on BSC with these salient features:
+`StarlinkCoin` is a token with 9 decimals and a fee on trades in its PancakeSwap pool:
 
-- **9-decimal unit** (`decimals() returns 9`, [:1062-1064](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1062-L1064)). Total supply is on the order of ~10^15 (quadrillions of "Starlink" units), so reserve figures look enormous in wei but translate to ~57 billion whole tokens in this pool.
-- **Hard-coded Pancake pair.** The constructor creates the pair via the Pancake V2 factory and stores it immutably in `uniswapV2Pair` ([:1049](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1049)).
-- **Directional transfer fees.** Two rates, picked purely from whether the sender or the recipient is `uniswapV2Pair`:
-  - `sellFeeRate = LPSellFees(7) + marketSellFees(2) + burnSellFees(1) = 10 %` — applied when `recipient == uniswapV2Pair` ([:1027-1030](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1027-L1030), [:1165-1185](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1165-L1185)).
-  - `buyFeeRate = LPBuyFees(5) + marketBuyFees(2) + burnBuyFees(1) = 8 %` — applied when `sender == uniswapV2Pair` ([:1033-1035](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1033-L1035), [:1186-1209](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1186-L1209)).
-  - Fee destinations: `mintContract` (LP accum­ulation), `addressForMarketing`, and the dead address `0x…dEaD` (burn). `mintContract` is initialised to `address(this)` — the token contract itself.
-- **`swapAndLiquify` side-effect**, gated on the contract's own token balance crossing `numTokensSellToAddToLiquidity`. In this attack that threshold is never crossed, so it does not interfere.
+| | Fee | Shares at the start (liquidity / marketing / burn) | Shares at the attack |
+|---|---|---|---|
+| Sell (tokens go to the pool) | 10% | 7 / 2 / 1 | **0 / 100 / 0** |
+| Buy (tokens leave the pool) | 8% | 5 / 2 / 1 | **0 / 100 / 0** |
 
-The on-chain parameters at fork block 25,729,304 (read from the first `getReserves` and `balanceOf` calls in the trace):
+The owner can change the shares with `SetSellValues()` and `SetBuyValues()`.
 
-| Parameter | Value | Note |
-|---|---|---|
-| Starlink `decimals` | **9** | reserve figures are in 1e-9 units |
-| `sellFeeRate` | 10 % | transfer **into** the pair |
-| `buyFeeRate` | 8 % | transfer **out of** the pair |
-| Pair `token0` | Starlink (`0x518281F3…`) | `reserve0` = Starlink |
-| Pair `token1` | WBNB (`0xbb4CdB9C…`) | `reserve1` = WBNB |
-| **Pair `reserve0` (Starlink)** | **57,120,777,503,837,642,765** (~57.12 B Starlink) | [output.txt:59](output.txt) |
-| **Pair `reserve1` (WBNB)** | **38,359,839,689,566,853,695** (~38.36 WBNB) | [output.txt:59](output.txt) — **the prize** |
-| DODO #1 base supply (WBNB) | 877,375,841,828,279,330,315 | [output.txt:17](output.txt) |
-| DODO #2 base supply (WBNB) | 517,364,914,399,096,708,048 | [output.txt:27](output.txt) |
-| DODO #3 base supply (WBNB) | 783,090,851,445,088,813,886 | [output.txt:38](output.txt) |
-| **Total flash-borrowed WBNB** | **2,177,831,607,672,464,852,249** (~2,177.83 WBNB) | sum of the three DODO loans |
+**`skim()` and `sync()`** are public functions of every PancakeSwap pair. `skim()` sends away all tokens that the pair has
+beyond its saved reserves. `sync()` changes the reserves to the current balance.
+
+The pool before the attack ([output.txt:59](output.txt)): 57,120,777,503.84 Starlink and 38.36 WBNB.
 
 ---
 
 ## The vulnerable code
 
-### 1. `StarlinkCoin._transfer` — directional fee charged on `skim`/`sync` paths
-
-When `recipient == uniswapV2Pair`, 10 % of the amount is split off to LP/marketing/burn **before** the net reaches the pair. When `sender == uniswapV2Pair`, 8 % is split off before the net reaches the buyer. The pair itself has no idea this is happening.
+### 1. The sum is calculated only once
 
 ```solidity
-function _transfer(
-    address sender,
-    address recipient,
-    uint256 amount
-) internal virtual override {
-    // ... (anti-bot + swapAndLiquify triggers omitted) ...
+uint256 public sellFeeRate = LPSellFees.add(marketSellFees).add(burnSellFees);   // 10, at deployment
+...
+uint256 public buyFeeRate = LPBuyFees.add(marketBuyFees).add(burnBuyFees);       // 8, at deployment
+```
+([StarlinkCoin.sol:1026-1035](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1026-L1035))
 
-    if(recipient == uniswapV2Pair){
-        if (sender != address(this) && recipient != address(this) && !_isExcludedFromFee[sender]) {
-            // ... swapAndLiquify trigger ...
-            uint256 _fee = amount.mul(sellFeeRate).div(100);                 // 10%
-            super._transfer(sender,mintContract, _fee.mul(LPSellFees).div(sellFeeRate));      // 7%
-            super._transfer(sender, addressForMarketing, _fee.mul(marketSellFees).div(sellFeeRate)); // 2%
-            super._transfer(sender, BurnAddr, _fee.mul(burnSellFees).div(sellFeeRate));      // 1%
-            amount = amount.sub(_fee);                                       // only 90% lands in the pair
-        }
-    } else if(sender == uniswapV2Pair){
-        if (sender != address(this) && recipient != address(this) && !_isExcludedFromFee[sender]) {
-            uint256 _fee = amount.mul(buyFeeRate).div(100);                  // 8%
-            super._transfer(sender,mintContract, _fee.mul(LPBuyFees).div(buyFeeRate));       // 5%
-            super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(buyFeeRate)); // 2%
-            super._transfer(sender, BurnAddr, _fee.mul(burnBuyFees).div(buyFeeRate));        // 1%
-            amount = amount.sub(_fee);                                       // only 92% reaches the buyer
-            buyIndex = buyIndex + 1;
-        }
-    }
-    super._transfer(sender, recipient, amount);
+```solidity
+function SetSellValues(uint lp,uint market, uint burn) external onlyOwner {
+    LPSellFees = lp;
+    marketSellFees = market;
+    burnSellFees = burn;
+    // ⚠️ sellFeeRate isn't calculated again
 }
 ```
-([sources/StarlinkCoin_518281/StarlinkCoin.sol#L1131-L1213](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1131-L1213))
+([StarlinkCoin.sol:1286-1290](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1286-L1290))
 
-The fee rates themselves:
-
-```solidity
-// Transfer fee
-uint256 public LPSellFees = 7;
-uint256 public marketSellFees = 2;
-uint256 public burnSellFees = 1;
-uint256 public sellFeeRate = LPSellFees.add(marketSellFees).add(burnSellFees);   // 10
-
-uint256 public LPBuyFees = 5;
-uint256 public marketBuyFees = 2;
-uint256 public burnBuyFees = 1;
-uint256 public buyFeeRate = LPBuyFees.add(marketBuyFees).add(burnBuyFees);       // 8
-```
-([sources/StarlinkCoin_518281/StarlinkCoin.sol#L1026-L1035](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1026-L1035))
-
-### 2. `PancakePair.skim` / `sync` — trust the live balance, no fee awareness
-
-The pair prices itself off `IERC20(token).balanceOf(address(this))` and a cached `reserve`. `skim` pays out any excess of balance over reserve; `sync` re-bases the reserve on the current balance. Neither knows that a transfer into the pair was net of a 10 % fee.
+### 2. The transfer uses new shares with the old sum
 
 ```solidity
-// force balances to match reserves
-function skim(address to) external lock {
-    address _token0 = token0; // gas savings
-    address _token1 = token1; // gas savings
-    _safeTransfer(_token0, to, IERC20(_token0).balanceOf(address(this)).sub(reserve0));
-    _safeTransfer(_token1, to, IERC20(_token1).balanceOf(address(this)).sub(reserve1));
-}
-
-// force reserves to match balances
-function sync() external lock {
-    _update(IERC20(token0).balanceOf(address(this)), IERC20(token1).balanceOf(address(this)), reserve0, reserve1);
-}
+uint256 _fee = amount.mul(buyFeeRate).div(100);                                       // 8% of the amount
+...
+super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(buyFeeRate)); // ⚠️ _fee * 100 / 8
+...
+amount = amount.sub(_fee);
+super._transfer(sender, recipient, amount);                                           // and 92% to the buyer
 ```
-([sources/PancakePair_425444/PancakePair.sol#L483-L494](sources/PancakePair_425444/PancakePair.sol#L483-L494))
+([StarlinkCoin.sol:1203-1212](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1203-L1212))
 
-And `swap`'s `K`-invariant check uses the same `balanceOf` and a flat 25 bps LP fee — it cannot tell that the inbound Starlink was already taxed by the token:
-
-```solidity
-uint balance0Adjusted = (balance0.mul(10000).sub(amount0In.mul(25)));
-uint balance1Adjusted = (balance1.mul(10000).sub(amount1In.mul(25)));
-require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(10000**2), 'Pancake: K');
-```
-([sources/PancakePair_425444/PancakePair.sol#L472-L476](sources/PancakePair_425444/PancakePair.sol#L472-L476))
-
-### 3. The attacker's loop — `transfer → skim → sync`
-
-```solidity
-WBNBToStarlink();
-while (Starlink.balanceOf(address(Pair)) > 1000) {
-    Starlink.transfer(address(Pair), Starlink.balanceOf(address(Pair)));
-    Pair.skim(address(this));
-    Pair.sync();
-}
-StarlinkToWBNB();
-```
-([test/Starlink_exp.sol#L48-L54](test/Starlink_exp.sol#L48-L54))
-
-with the seed swap that corners the pool:
-
-```solidity
-function WBNBToStarlink() internal {
-    uint256 amountIn = WBNB.balanceOf(address(this));
-    WBNB.transfer(address(Pair), WBNB.balanceOf(address(this)));
-    address[] memory path = new address[](2);
-    path[0] = address(WBNB);
-    path[1] = address(Starlink);
-    uint256[] memory values = Router.getAmountsOut(amountIn, path);
-    values[1] = Starlink.balanceOf(address(Pair)) * 51 / 100;   // over-request 51% of Starlink reserve
-    Pair.swap(values[1], 0, address(this), "");
-}
-```
-([test/Starlink_exp.sol#L59-L68](test/Starlink_exp.sol#L59-L68))
+`_fee × 100 / 8` is the whole amount. So the sender pays 100% to marketing and 92% to the buyer.
 
 ---
 
 ## Root cause — why it was possible
 
-A vanilla Uniswap-V2/Pancake pair assumes the two ERC20s it holds are **non-rebasing, non-fee tokens** whose `balanceOf(this)` changes only through `mint`/`burn`/`swap`/transfers that the pair itself authored. The entire accounting model — `skim`, `sync`, and the `K` check inside `swap` — is built on that assumption.
+**One value was saved in two places, and only one of them was updated.** `sellFeeRate` and `buyFeeRate` should always be the
+sum of the three shares. After `SetSellValues(0, 100, 0)` this was no longer true.
 
-`StarlinkCoin` violates it. Every `Starlink.transfer(pair, x)` actually credits the pair with **`0.9·x`** (10 % is skimmed off to marketing/burn/mintContract), and every `Starlink.transfer(out, x)` credits the recipient with **`0.92·x`**. Three independent things then break at once:
+| Transfer of 100 tokens | Correct | Real |
+|---|---:|---:|
+| Buy: the receiver gets | 92 | 92 |
+| Buy: marketing gets | 8 | **100** |
+| **Buy: the pool pays** | **100** | **192** |
+| **Sell: the seller pays** | **100** | **190** |
 
-1. **`skim()` over-pays the caller.** When the attacker sends `x` Starlink into the pair, the pair's Starlink balance goes up by only `0.9·x`, yet the *cached* `reserve0` has not been updated. `skim` then dutifully sends `balance − reserve` — i.e. the full `0.9·x` of freshly-arrived tokens — back out. Because *that* payout is itself an outbound pair transfer, `buyFeeRate` clips another 8 %, so the attacker nets ~`0.828·x`, but the dust left in the pair after `sync()` is now `reserve0 − (0.9·x − skimmed_out)`, which is far smaller than where it started. The Starlink reserve is force-shrunk with **no WBNB moving at all**.
+The trace shows it directly. The pool sends 26,801,068,804.80 tokens to the attacker and 29,131,596,526.96 to the marketing
+wallet ([output.txt:66-68](output.txt)). The second number is the full size of the trade.
 
-2. **`sync()` ratifies the theft.** After each `skim`, `sync` writes the now-reduced Starlink balance into `reserve0`. The pair permanently forgets it ever had the larger reserve; the constant product `k = reserve0·reserve1` is rewritten downward on the Starlink side while `reserve1` (WBNB) is untouched. The marginal price of Starlink in WBNB therefore skyrockets for whoever still holds Starlink — and the attacker is the only one who does.
+**`skim()` makes this a weapon.** `skim()` should only give away extra tokens. Here, each token that it gives away costs the
+pool almost one more from its reserve. In each round the pool loses about 83% of its tokens.
 
-3. **`swap`'s `K` check cannot catch it.** The check at [PancakePair.sol:473-475](sources/PancakePair_425444/PancakePair.sol#L473-L475) compares `balance·balance` against `reserve·reserve` using `balanceOf` — the *post-fee* balance. Because both the attacker's seed swap and the final dump route WBNB (a non-fee token) in/out and Starlink through the fee, the AMM never sees the fee that the token silently extracted, so it never reverts.
+### What is not the cause
 
-The seed swap pushes the pool into a state where Starlink is already scarce and WBNB is abundant (1.188e18 Starlink vs 2,216.19 WBNB). The 20-iteration `transfer/skim/sync` loop then takes that scarcity to the extreme: Starlink reserve → 613 wei, WBNB reserve unchanged. The final router sell of the attacker's Starlink into that degenerate pool pulls out essentially every WBNB.
+- **The transfer fee as such.** An older version of this page said that a normal fee token can be emptied with `skim()`. This
+  is wrong. If the fee comes out of the amount, `skim()` costs the pool exactly the extra tokens and nothing more.
+- **PancakeSwap.** The pair works as designed. It can't know that a transfer costs more than its amount.
+- **The first purchase.** The attacker asked for 51% of the pool's tokens, which is less than a fair amount for 2,177 WBNB.
+- **The flash loans.** They only pay for the first purchase.
 
 ---
 
 ## Preconditions
 
-- The Pancake pair lists a **fee-on-transfer token** as one of its two reserves. (Here: Starlink with `sellFeeRate = 10%`, `buyFeeRate = 8%`.)
-- `skim()` and `sync()` on the pair are **permissionless** (true for every Uniswap-V2/Pancake-V2 pair by design).
-- Working capital large enough to (a) corner the Starlink side of the pool in a single swap and (b) leave a residual that the loop can grind to dust. Here that is **2,177.83 WBNB**, sourced via three chained DODO flash loans and fully repaid in-tx — so the attack is **flash-loanable and zero-capital**.
+- The owner has changed the shares so that their sum is larger than 10 (sell) or 8 (buy). This was the state of the token at
+  the fork block.
+- The pair and the attacker aren't on the list of accounts without a fee.
+- About 2,178 WBNB for some seconds. Three DODO pools lent them without a fee.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-`token0 = Starlink`, `token1 = WBNB`, so `reserve0 = Starlink`, `reserve1 = WBNB`. All figures are raw wei; Starlink is 9-decimal, WBNB is 18-decimal. Every number is cited to the line of [output.txt](output.txt) where it appears.
+Starlink has 9 decimals.
 
-| # | Step | Starlink reserve (r0, wei) | WBNB reserve (r1, wei) | Effect |
-|---|------|---------------------------:|-----------------------:|--------|
-| 0 | **Initial** getReserves ([output.txt:59](output.txt)) | 57,120,777,503,837,642,765 (~57.12 B Starlink) | 38,359,839,689,566,853,695 (~38.36 WBNB) | Honest pool. |
-| — | Receive 3 DODO flash loans: 877.376 + 517.365 + 783.091 = **2,177.831607672464852249 WBNB** ([output.txt:17](output.txt), [:27](output.txt), [:38](output.txt), attacker balance 2,177.831607672464852249 at [:48-50](output.txt)) | — | — | Stack the working capital. |
-| 1 | **`WBNBToStarlink`** — transfer 2,177.831607672464852249 WBNB into the pair ([output.txt:51](output.txt)), then `Pair.swap(out = balanceOf(Pair)·51/100 = 29,131,596,526,957,197,810 Starlink)` ([output.txt:63](output.txt)). The 8 % buy fee means the attacker actually receives 26,801,068,804,800,621,986 Starlink ([output.txt:68](output.txt)). | 1,188,112,172,079,822,979 (~1.188 B Starlink) | 2,216,191,447,362,031,705,944 (~2,216.19 WBNB) | Pool cornered: Starlink scarce, WBNB bloated. (Sync at [output.txt:79](output.txt)) |
-| 2 | **Drain loop, iteration 1** — `Starlink.transfer(Pair, 1,188,112,172,079,822,979)`: pair receives only ~1.069e18 (10 % sell fee to marketing/LP/burn); `Pair.skim` returns 1,069,300,954,871,840,682 (8 % buy fee on the skim-out → attacker nets 983,756,878,482,093,428 at [output.txt:107](output.txt)); `Pair.sync` resets r0. | 204,355,293,597,729,558 (~204.36 M Starlink) | 2,216,191,447,362,031,705,944 (unchanged; skim sends 0 WBNB, [output.txt:116-118](output.txt)) | r0 drops ~83 %; r1 untouched. (Sync at [output.txt:125](output.txt)) |
-| 3 | **Iteration 2** — same `transfer/skim/sync`. Send 204,355,293,597,729,558 ([output.txt:133](output.txt)); skim returns 183,919,764,237,956,603 ([output.txt:146](output.txt)) → attacker nets 169,206,183,098,920,075 ([output.txt:150](output.txt)). | 35,149,110,498,809,486 (~35.15 M Starlink) | 2,216,191,447,362,031,705,944 (unchanged; [output.txt:159](output.txt) transfers 0 WBNB) | r0 × ~0.172. (Sync at [output.txt:168](output.txt)) |
-| 4–21 | **Iterations 3–20** — identical pattern. r0 marches down the geometric ladder: 6,045,647,005,795,232 → 1,039,851,284,996,788 → 178,854,421,019,456 → 30,762,960,415,356 → 5,291,229,191,449 → 910,091,420,933 → 156,535,724,403 → 26,924,144,598 → 4,630,952,872 → 796,523,903 → 137,002,112 → 23,564,364 → 4,053,073 → 697,132 → 119,913 → 20,634 → 3,557 → 613 (Sync events at [output.txt:211,254,297,340,383,426,469,512,555,598,641,684,727,770,813,856,899,942](output.txt)). | **613 wei** | 2,216,191,447,362,031,705,944 (still unchanged; every WBNB skim is `transfer(to, 0)`) | Starlink side annihilated; WBNB side pristine. |
-| 22 | **`StarlinkToWBNB`** — approve router, `swapExactTokensForTokensSupportingFeeOnTransferTokens(balanceOf(this)/2, …)` ([test/Starlink_exp.sol:75-77](test/Starlink_exp.sol#L75-L77)). The router's `Pair.swap` sends 2,216,191,447,362,031,586,143 WBNB out ([output.txt:974-976](output.txt)); the 10 % sell fee on the inbound Starlink means 11,368,276,479,296,383,380 actually lands in the pair ([output.txt:960](output.txt)). | 11,368,276,479,296,383,993 (~11.37 B Starlink) | 119,801 (~0.00000000000012 WBNB, dust) | WBNB side drained. (Final Sync + Swap at [output.txt:985-986](output.txt)) |
-| — | Repay DODO #3 783.090851445088813886 WBNB ([output.txt:993](output.txt)), DODO #2 517.364914399096708048 WBNB ([output.txt:1010](output.txt)), DODO #1 877.375841828279330315 WBNB ([output.txt:1030](output.txt)). | — | — | All flash loans settled, 1 wei over each. |
-| 23 | **Final attacker WBNB balance** | — | **38,359,839,689,566,733,894** (~38.359839689566733894 WBNB) | [output.txt:1050-1051](output.txt) |
+| # | Step | Starlink in the pool | WBNB in the pool | Trace |
+|---|---|---:|---:|---|
+| 0 | Start | 57,120,777,503.84 | 38.36 | [output.txt:59](output.txt) |
+| 1 | Borrow 877.38 + 517.36 + 783.09 WBNB from three DODO pools | — | — | [output.txt:17](output.txt), [output.txt:27](output.txt), [output.txt:38](output.txt) |
+| 2 | Buy 51% of the pool's Starlink; the pool pays 1.92 times this amount | 1,188,112,172.08 | 2,216.19 | [output.txt:79](output.txt) |
+| 3 | **Round 1: send, `skim()`, `sync()`** | 204,355,293.60 | 2,216.19 | [output.txt:125](output.txt) |
+| 4 | Round 2 | 35,149,110.50 | 2,216.19 | [output.txt:168](output.txt) |
+| 5 | Round 3 | 6,045,647.01 | 2,216.19 | [output.txt:211](output.txt) |
+| 6 | Rounds 4 to 20 | 0.000000613 | 2,216.19 | [output.txt:942](output.txt) |
+| 7 | Sell half of the remaining Starlink | — | about 0 | [output.txt:974-976](output.txt) |
+| 8 | Repay the three loans | — | — | [output.txt:993-1030](output.txt) |
 
-**Why `reserve1` never moves during the loop.** `skim` computes `IERC20(WBNB).balanceOf(pair) − reserve1`. No WBNB is ever transferred into the pair during the loop (only Starlink is), so the WBNB balance stays equal to `reserve1` and `skim` sends exactly `0` WBNB — verified at [output.txt:116-118](output.txt) and [output.txt:159](output.txt) and every subsequent iteration.
+Round 1 in detail: the attacker sends 1,188,112,172 tokens, and 1,069,300,955 arrive. `skim()` sends these to the attacker
+(983,756,878 after the fee) and **1,069,300,955 to marketing** ([output.txt:105-107](output.txt)). So the pool pays
+2,053,057,833 but received only 1,069,300,955.
 
 ### Profit / loss accounting (WBNB)
 
-| Direction | Amount (WBNB, 18-dec) |
+| | WBNB |
 |---|---:|
-| Borrowed from 3 DODO pools | +2,177.831607672464852249 |
-| Sold into the pair (corner swap, `WBNBToStarlink`) | −2,177.831607672464852249 |
-| Pulled out by final router sell (`StarlinkToWBNB`) | +2,216.191447362031586143 |
-| Repay DODO #3 | −783.090851445088813886 |
-| Repay DODO #2 | −517.364914399096708048 |
-| Repay DODO #1 | −877.375841828279330315 |
-| **Net (attacker WBNB balance after exploit)** | **+38.359839689566733894** |
-| Pool WBNB reserve before attack | 38.359839689566853695 |
-| Pool WBNB reserve after attack | 0.000000000000119801 (dust) |
-| **Pool WBNB drained** | **38.359839689566733894** |
-
-The attacker's profit equals, to the 14th significant figure, the pool's original WBNB reserve. The tiny 1.2e-14 WBNB shortfall is rounding dust left in `reserve1` after the final swap — the attacker recovers 99.99999999999997 % of the honest WBNB liquidity.
+| Borrowed and spent | −2,177.831607672464852249 |
+| Received from the last sale | +2,216.191447362031586143 |
+| **Profit** | **+38.359839689566733894** |
+| WBNB in the pool before the attack | 38.359839689566853695 |
 
 ---
 
@@ -255,130 +175,62 @@ The attacker's profit equals, to the 14th significant figure, the pool's origina
 ```mermaid
 sequenceDiagram
     autonumber
-    participant A as Attacker contract
-    participant D as 3× DODO V2 pools
-    participant R as PancakeRouter
-    participant P as Starlink/WBNB Pair
-    participant T as StarlinkCoin (fee token)
+    participant A as Attacker
+    participant P as Starlink/WBNB pool
+    participant M as Marketing wallet
 
-    Note over P: Initial reserves<br/>57.12 B Starlink / 38.36 WBNB
-
-    rect rgb(255,243,224)
-    Note over A,D: Step 0 — stack working capital
-    A->>D: flashLoan ×3 (nested)
-    D-->>A: 2,177.831607672464852249 WBNB
+    A->>P: buy Starlink for 2,177.83 WBNB
+    P-->>A: 26.80 billion tokens
+    P-->>M: 29.13 billion tokens
+    loop 20 rounds
+        A->>P: send as many tokens as the pool has
+        rect rgb(255,235,238)
+        A->>P: skim()
+        P-->>A: 92% of the extra tokens
+        P-->>M: 100% of the extra tokens
+        end
+        A->>P: sync(): accept the lower balance
     end
-
-    rect rgb(227,242,253)
-    Note over A,T: Step 1 — corner the Starlink side
-    A->>P: transfer 2,177.83 WBNB (direct)
-    A->>P: swap(0.51 · Starlink reserve out)
-    T->>T: 8% buyFee ⇒ attacker nets 26.80e18 Starlink
-    Note over P: 1.188e18 Starlink / 2,216.19 WBNB
-    end
-
-    rect rgb(255,235,238)
-    Note over A,T: Steps 2–21 — the skim/sync drain loop (20×)
-    loop 20 iterations
-        A->>T: transfer(Pair, balanceOf Starlink)
-        T->>T: 10% sellFee ⇒ pair receives 0.9×
-        A->>P: skim(this)  →  pair pays out (balance − reserve0) Starlink
-        T->>T: 8% buyFee on the skim-out ⇒ attacker nets ~0.828×
-        A->>P: sync()  →  reserve0 := reduced balance
-        Note over P: r0 shrinks ~83% per iter#59; r1 UNCHANGED (skim sends 0 WBNB)
-    end
-    Note over P: 613 wei Starlink / 2,216.19 WBNB  ⚠️ k collapsed on Starlink side
-    end
-
-    rect rgb(243,229,245)
-    Note over A,T: Step 22 — dump Starlink, drain WBNB
-    A->>R: swapExactTokensForTokensSupportingFee(Starlink → WBNB)
-    R->>P: swap()
-    P-->>A: 2,216.191447362031586143 WBNB out
-    Note over P: 11.37 B Starlink / 119,801 wei WBNB (drained)
-    end
-
-    rect rgb(232,245,233)
-    Note over A,D: Repay flashes
-    A->>D: repay 877.376 + 517.365 + 783.091 WBNB
-    Note over A: Net +38.359839689566733894 WBNB (the pool's honest liquidity)
-    end
+    A->>P: sell Starlink
+    P-->>A: 2,216.19 WBNB
 ```
 
-### Pool state evolution
+### The calculation of the fee
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Initial<br/>Starlink 57.12e18 wei | WBNB 38.36<br/>balanced pool"]
-    S1["Stage 1 - After corner swap<br/>Starlink 1.188e18 | WBNB 2,216.19<br/>(+2,177.83 WBNB, Starlink cornered)"]
-    S2["Stage 2 - After skim/sync iter 1<br/>Starlink 2.043e17 | WBNB 2,216.19<br/>(r0 ×0.17, r1 unchanged)"]
-    S3["Stage 3 - After skim/sync iter 2<br/>Starlink 3.514e16 | WBNB 2,216.19"]
-    S4["Stage 4 - After 20 iterations<br/>Starlink 613 wei | WBNB 2,216.19<br/>⚠️ Starlink side annihilated, k collapsed"]
-    S5["Stage 5 - After final Starlink→WBNB sell<br/>Starlink 11.37e18 | WBNB 119,801 wei (dust)<br/>WBNB side drained"]
+    O["Owner sets the shares<br/>to 0 / 100 / 0"] --> S["The saved sum stays 8"]
+    S --> F["Marketing share = fee x 100 / 8<br/>= the whole amount"]
+    F --> P["The pool pays 192<br/>to send 100"]
+    P --> K["Each skim() takes tokens<br/>out of the reserve"]
 
-    S0 -->|"swap 2,177.83 WBNB in, Starlink out"| S1
-    S1 -->|"transfer/skim/sync ×1"| S2
-    S2 -->|"transfer/skim/sync ×1"| S3
-    S3 -->|"transfer/skim/sync ×18 more"| S4
-    S4 -->|"sell Starlink into dust-Starlink pool"| S5
-
-    style S4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S5 fill:#c8e6c9,stroke:#2e7d32
-```
-
-### The flaw inside the `transfer → skim → sync` loop
-
-```mermaid
-flowchart TD
-    Start(["attacker: Starlink.transfer(Pair, x)"]) --> Fee{"recipient == uniswapV2Pair?<br/>(sellFeeRate = 10%)"}
-    Fee -- "yes" --> Split["10% siphoned to mintContract/marketing/burn<br/>only 0.9·x lands in pair balance"]
-    Split --> Skim["attacker: Pair.skim(this)<br/>pays out (balanceOf_Starlink − reserve0)"]
-    Skim --> Out{"sender == uniswapV2Pair?<br/>(buyFeeRate = 8%)"}
-    Out -- "yes" --> Net["attacker nets ~0.828·x Starlink<br/>pair balance -= 0.9·x"]
-    Net --> Sync["attacker: Pair.sync()<br/>reserve0 := new (much smaller) balance"]
-    Sync --> Done(["reserve0 collapsed geometrically<br/>reserve1 (WBNB) NEVER moved<br/>k rewritten downward on Starlink side"])
-
-    style Split fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Done fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Fee fill:#fff3e0,stroke:#ef6c00
-```
-
-### Why the drain is theft: constant product before vs. after the loop
-
-```mermaid
-flowchart LR
-    subgraph Before["After corner swap (Stage 1)"]
-        B["reserveStarlink = 1.188e18 wei<br/>reserveWBNB = 2,216.19<br/>price ≈ 1.866e3 WBNB per 1e9 Starlink<br/>k ≈ 2.633e39"]
-    end
-    subgraph After["After 20 skim/sync iters (Stage 4)"]
-        Aa["reserveStarlink = 613 wei<br/>reserveWBNB = 2,216.19 (unchanged)<br/>price ≈ 3.6e21 WBNB per 1e9 Starlink<br/>k ≈ 1.36e6 (collapsed)"]
-    end
-    Before -->|"~1.188e18 Starlink removed via<br/>skim/sync fee divergence,<br/>0 WBNB removed"| After
-    Aa -->|"sell accumulated Starlink into<br/>the Starlink-empty pool"| Drain(["Attacker buys essentially<br/>all 2,216.19 WBNB<br/>for ~0 effective Starlink"])
-
-    style Aa fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
+    style O fill:#e3f2fd,stroke:#1565c0
+    style S fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style F fill:#fff3e0,stroke:#ef6c00
+    style K fill:#ffcdd2,stroke:#c62828
 ```
 
 ---
 
 ## Why each magic number
 
-- **`Starlink.balanceOf(Pair) * 51 / 100`** ([test/Starlink_exp.sol:66](test/Starlink_exp.sol#L66)): the corner-swap output. Requesting 51 % (rather than the `getAmountsOut`-correct ~98 %) is a slippage hack — it asks for slightly more than half the pool's Starlink so the swap's `K` check still passes after the 8 % buy fee is taken on the outbound transfer, while still draining the pool from 57.12 B → 1.188 B Starlink in one shot. The exact 29,131,596,526,957,197,810-wei request is what lands `reserve0` at 1,188,112,172,079,822,979 after the fee ([output.txt:63](output.txt), [output.txt:79](output.txt)).
-- **`while (Starlink.balanceOf(Pair) > 1000)`** ([test/Starlink_exp.sol:49](test/Starlink_exp.sol#L49)): loop guard. Each iteration multiplies the residual by ~0.172, so after 20 passes the 1.188e18 starting reserve is ground down to 613 wei (< 1000 ⇒ loop exits). 1000 is just an arbitrary "dust" floor.
-- **The three DODO flash amounts** (877.376 + 517.365 + 783.091 WBNB): not chosen by the attacker — the PoC borrows each pool's *entire* WBNB base supply (`WBNB.balanceOf(dodoN)`, [test/Starlink_exp.sol:32,40,44](test/Starlink_exp.sol#L32-L44)). Their sum, 2,177.83 WBNB, is what is needed to corner the Starlink side and still leave the `K` check satisfiable on the seed swap.
-- **`Starlink.balanceOf(this) / 2`** in `StarlinkToWBNB` ([test/Starlink_exp.sol:76](test/Starlink_exp.sol#L76)): only half the attacker's Starlink is sold because the Starlink-empty pool prices even a tiny input at nearly the entire WBNB reserve — selling half is already enough to pull out 2,216.19 WBNB; the other half is burnable dust.
-- **`> 1000` loop exit + final 613 wei**: 1.188e18 × 0.172^20 ≈ 615, matching the observed 613-wei residual to rounding — confirming the geometric drain rate.
+- **51% of the pool's Starlink** ([test/Starlink_exp.sol:66](test/Starlink_exp.sol#L66)): the pool pays 1.92 times this amount, so
+  98% of its tokens leave. 53% would be more than it has, and the trade would fail.
+- **`> 1000`** ([test/Starlink_exp.sol:49](test/Starlink_exp.sol#L49)): the loop stops when the pool has fewer than 1,000 raw units.
+- **20 rounds**: each round leaves 17.2% of the tokens. `1.188e18 × 0.172^20` is about 613.
+- **Half of the tokens in the last sale** ([test/Starlink_exp.sol:76](test/Starlink_exp.sol#L76)): a sale costs the seller 190%, so
+  the attacker can't sell everything at once.
 
 ---
 
 ## Remediation
 
-1. **Never list an un-wrapped fee-on-transfer token directly in a Uniswap-V2/Pancake-V2 pair.** V2's `skim`, `sync`, and `swap` `K`-check all key off raw `balanceOf` and cannot see token-level fees. Either wrap the FoT token behind a non-fee ERC20 wrapper that the AMM lists, or use a V3-style AMM whose callbacks explicitly account for fee-on-transfer (`swapExactTokensForTokensSupportingFeeOnTransferTokens` is *not* sufficient — it protects router users, but `skim`/`sync` remain wide open).
-2. **Remove or restrict `skim`/`sync` for pairs containing fee tokens.** A custom pair that disables `sync()` (or guards it to a trusted setter) closes the "re-base reserve on a fee-eroded balance" attack surface. `skim` is the actual extraction primitive here — every iteration's WBNB-equivalent leaves via `skim`, not via `swap`.
-3. **Make the token's fee logic invariant-aware.** If fees must be charged on AMM transfers, route them through the pair's own `swap` (so the fee shows up in `amountIn` and the `K` check sees it) instead of silently mutating the pair's balance out of band. The directional `recipient == uniswapV2Pair` / `sender == uniswapV2Pair` branching at [:1165-1209](sources/StarlinkCoin_518281/StarlinkCoin.sol#L1165-L1209) is exactly the pattern that desynchronises balances from reserves.
-4. **Charge fees off-chain or in a separate accumulator**, not by intercepting the transfer amount. A `FeeAccumulator` that the pair can reconcile, or a snapshot-based fee, avoids the `balanceOf`-vs-`reserve` divergence entirely.
-5. **For the token itself: cap or remove the directional AMM-branching fee.** The combination "fee only when the counterparty is the pair" + "permissionless `skim`/`sync`" is the textbook precondition for this class of drain; either side alone is benign, together they are fatal.
+1. **Calculate the sum when you need it**, or update it in every function that changes a share. The Fix section uses the first
+   way.
+2. **Check the result of a fee calculation.** All parts together must equal the amount. One `require` is enough.
+3. **Limit the owner's settings.** `SetSellValues()` should refuse shares whose sum isn't 10.
+4. **Test with changed settings.** A test with the start values never shows this mistake.
+5. **Test the token with a real pair**: send, `skim()`, `sync()`. The reserve must be the same as before.
 
 ---
 
@@ -429,8 +281,8 @@ unchanged.
 was found: DeFiHackLabs lists the incident only as a business-logic flaw (~$12k) and links two X
 posts that cannot be read without login. The cause above was read from the verified source and the
 attack trace (each taxed transfer sends ~100% of the amount to the marketing wallet, e.g.
-1,188,112,172,079,822,970 of a 1,188,112,172,079,822,979 transfer, [output.txt](output.txt)). This
-corrects the sections above: the fee actually charged at the fork block is not a 7/2/1 split of a
+1,188,112,172,079,822,970 of a 1,188,112,172,079,822,979 transfer, [output.txt](output.txt)). The
+fee actually charged at the fork block is not a 7/2/1 split of a
 10% fee, and an ordinary fee-on-transfer token, whose fee comes out of the amount, cannot be drained
 by `skim()` / `sync()`, because each `skim()` then costs the pair exactly the excess it pays out.
 Recomputing the rates inside the two setters would also restore the invariant, but only for future

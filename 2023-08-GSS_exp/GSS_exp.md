@@ -1,6 +1,6 @@
-# GSS Exploit — Fee-on-Transfer / Reflection Token Drained via Cross-Pool `skim()`
+# GSS Exploit — A Transfer Between the Token's Two Pools Runs Twice → Free GSS Drains USDT
 
-> **Vulnerability classes:** vuln/defi/slippage · vuln/logic/state-update
+> **Vulnerability classes:** vuln/logic/wrong-condition · vuln/accounting/double-count · vuln/defi/pair-reserve-desync
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains many
@@ -17,7 +17,7 @@
 | | |
 |---|---|
 | **Loss** | **~$24,883** — 24,883.45 USDT extracted (flash-loaned 30,000 USDT, repaid in full, net profit) |
-| **Vulnerable contract** | `GSS` token — [`0x37e42B961AE37883BAc2fC29207A5F88eFa5db66`](https://bscscan.com/address/0x37e42B961AE37883BAc2fC29207A5F88eFa5db66#code) — a fee-on-transfer / reflection token whose balances drift from the AMM's recorded reserves |
+| **Vulnerable contract** | `GSS` token — [`0x37e42B961AE37883BAc2fC29207A5F88eFa5db66`](https://bscscan.com/address/0x37e42B961AE37883BAc2fC29207A5F88eFa5db66#code) |
 | **Victim pools** | GSS/USDT pair `0x1ad2cB3C2606E6D5e45c339d10f81600bdbf75C0` and GSS/GSSDAO pair `0xB4F4cD1cc2DfF1A14c4Aaa9E9434A92082855C64` (both PancakeSwap V2 pairs) |
 | **Attacker EOA** | `0x84f37f6cc75ccde5fe9ba99093824a11cfdc329d` |
 | **Attacker contract** | `0x69ed5b59d977695650ec4b29e61c0faa8cc0ed5c` |
@@ -25,37 +25,26 @@
 | **Chain / block / date** | BSC / fork at 31,108,558 (`31_108_559 - 1`) / ~Aug 24, 2023 |
 | **Flash-loan source** | DODO DPPOracle pool `0x9ad32e3054268B849b84a8dBcC7c8f7c52E4e69A` (30,000 USDT, fee-free) |
 | **Compiler (GSS)** | Solidity v0.8.18, optimizer 1 run (PoC harness built with 0.8.34) |
-| **Bug class** | Fee-on-transfer / reflection token + PancakePair `skim()` reserve-vs-balance desynchronization |
+| **Bug class** | Two `if` blocks that should be exclusive: a transfer from one GSS pair to the other matches both, and each one moves the full amount |
 
 ---
 
 ## TL;DR
 
-`GSS` is a "reflection / auto-liquidity / dividend" BEP-20 token. Its
-`_transfer` override ([GSS.sol:785-810](sources/GSS_37e42B/GSS.sol#L785-L810))
-intercepts every transfer that touches a registered Pancake pair and reroutes
-it through `processPair0` / `_tokenTransfer0`, which:
+GSS had two trading pools and separate code for transfers that touch each one. A transfer from one pool straight to the other matched both pieces of code, and each moved the full amount. So the tokens were moved twice. The attacker used this to empty the GSS side of the main pool and collect the doubled tokens, then sold them for a profit of 24,883 USDT.
 
-- skims **buy/sell fees**, an **airdrop**, a **burn**, and a **dividend** out of
-  the transferred amount via many extra `super._transfer` hops, and
-- triggers `swapAndDividend0` (a router round-trip) whenever the GSS contract has
-  accumulated enough fee tokens.
+The code in question is in [`_transfer`](sources/GSS_37e42B/GSS.sol#L785-L810). `processPair0` handles the GSS/USDT pair and
+`processPair1` handles the GSS/GSSDAO pair. The second check is a plain `if` where it needed to be an `else if`.
 
-The consequence is that the GSS **balance actually sitting inside a Pancake pair
-no longer equals the pair's recorded `reserve0`**. A Uniswap-V2/PancakeSwap pair
-exposes a permissionless `skim(to)`
-([PancakePair.sol:482-487](sources/PancakePair_1ad2cB/PancakePair.sol#L482-L487))
-that hands `balanceOf(pair) − reserve0` of the surplus token to *any* address.
-Because the GSS fee/airdrop machinery **inflates that surplus** — and re-inflates
-it again every time the surplus is itself transferred through another pair — the
-attacker can repeatedly `skim` GSS out of the two pairs for free.
-
-The attacker flash-loaned 30,000 USDT, bought GSS, pumped a large GSS balance
-into the GSS/USDT pair, then used a **cross-pool `skim → sync → skim`** dance
-between the GSS/USDT pair and the GSS/GSSDAO pair to mint **~507,000 GSS out of
-thin air** into its own wallet. It dumped that GSS back into the GSS/USDT pair
-for 54,883 USDT, repaid the 30,000 USDT loan, and walked away with
-**24,883 USDT**.
+1. The attacker borrows 30,000 USDT in a free flash loan, buys 725,246 GSS and sends 707,162 GSS to the GSS/USDT
+   pair. That GSS is extra from the pair's point of view: 671,804 above its recorded reserve, after fees.
+2. They call `skim(GSS/GSSDAO pair)` on the GSS/USDT pair. `skim()` sends extra tokens to any address, here the other
+   pair. This is the transfer that runs twice: **638,214 GSS** arrives, and then **638,214 GSS** arrives again
+   ([output.txt:1902](output.txt#L1902), [1942](output.txt#L1942)).
+3. The second move came out of the GSS/USDT pair's real reserve. It should hold 708,162 GSS and is left with 36,357.
+   The attacker calls `sync()` so the pair accepts that number. GSS is now about 19 times more expensive there.
+4. They call `skim(attacker)` on the GSS/GSSDAO pair and collect the doubled tokens.
+5. They sell 1,232,737 GSS for 54,883 USDT and repay the loan. Profit: **24,883.45 USDT**.
 
 ---
 
@@ -80,53 +69,62 @@ function processPair0(address from, address to, uint amount) private {
 }
 ```
 
-`_tokenTransfer0` ([GSS.sol:975-1016](sources/GSS_37e42B/GSS.sol#L975-L1016)) is
-the heart of the divergence. On a *taxed* transfer it performs several
-**independent** `super._transfer` movements before finally moving the residual
-amount:
+`_tokenTransfer0` ([GSS.sol:975-1016](sources/GSS_37e42B/GSS.sol#L975-L1016)) takes
+the fees and then moves the rest to the receiver. The important line is the last
+one, because this function completes the transfer by itself:
 
 ```solidity
 function _tokenTransfer0(address sender, address recipient, uint256 amount, bool takeFee) private {
     if (takeFee) {
-        if (enableAirdrop && balanceOf(address(this)) >= 3 * 1e13) {
-            for (uint i = 0; i < 3; i++) {            // (1) airdrop — moves GSS the
-                super._transfer(address(this),         //     CONTRACT holds to pseudo-
-                    address(uint160(uint(keccak256(abi.encodePacked(   //  random addrs
-                        i, balanceOf(address(this)), block.timestamp))))), 1e13);
-            }
-        }
-        ...
-        if (feeToThis > 0)    { super._transfer(sender, address(this), feeAmount);            amount -= feeAmount; } // (2)
-        if (feeToHolders > 0) { super._transfer(sender, address(dividendTracker), feeAmount); amount -= feeAmount; } // (3)
-        if (feeToBurn > 0)    { super._transfer(sender, address(0xdead), feeAmount);          amount -= feeAmount; } // (4)
+        ...  // three tiny airdrops from the token contract's own balance
+        if (feeToThis > 0)    { super._transfer(sender, address(this), feeAmount);            amount -= feeAmount; }
+        if (feeToHolders > 0) { super._transfer(sender, address(dividendTracker), feeAmount); amount -= feeAmount; }
+        if (feeToBurn > 0)    { super._transfer(sender, address(0xdead), feeAmount);          amount -= feeAmount; }
     }
-    super._transfer(sender, recipient, amount);       // (5) residual
+    super._transfer(sender, recipient, amount);       // moves the remaining 95%
 }
 ```
 
-Every one of these `super._transfer` calls changes the **GSS balance of the
-pair address** without the pair's `reserve0` being updated — the pair only
-updates its reserves inside `swap`/`mint`/`burn`/`sync`. The discrepancy is
-exactly what `skim` is designed to forward to a caller-chosen address.
+The fees add up to 5% and come out of the amount sent. They don't create any tokens.
 
-The token is registered against two pairs: `uniswapV2Pair0` = GSS/USDT (the deep
-pool with USDT liquidity) and `uniswapV2Pair1` = GSS/GSSDAO. The exploit moves
-GSS between them.
+GSS has a second pair with its own copy of this logic. `uniswapV2Pair0` is GSS/USDT, the pool with real money in it.
+`uniswapV2Pair1` is GSS/GSSDAO, handled by `processPair1` and `_tokenTransfer1`
+([GSS.sol:1018-1053](sources/GSS_37e42B/GSS.sol#L1018-L1053)). `_tokenTransfer1` also ends by moving the remaining amount.
 
 ---
 
 ## The vulnerable code
 
-### 1. PancakePair `skim()` blindly forwards `balanceOf − reserve`
+### 1. Two checks that both match (the bug)
 
-[PancakePair.sol:481-491](sources/PancakePair_1ad2cB/PancakePair.sol#L481-L491):
+```solidity
+function _transfer(address from, address to, uint256 amount) internal override {
+    ...
+    if (from == uniswapV2Pair0 || to == uniswapV2Pair0) {
+        processPair0(from, to, amount);     // moves the tokens
+    }
+
+    if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {   // ⚠️ should be "else if"
+        processPair1(from, to, amount);     // moves the tokens again
+    }
+    ...
+}
+```
+[GSS.sol:799-805](sources/GSS_37e42B/GSS.sol#L799-L805)
+
+For an ordinary buy or sell, only one of the two conditions is true. For a transfer **from pair 0 to pair 1**, both
+are. Each branch takes its fees and then calls `super._transfer(sender, recipient, amount)`
+([line 1015](sources/GSS_37e42B/GSS.sol#L1015) and [line 1052](sources/GSS_37e42B/GSS.sol#L1052)).
+
+### 2. How to make one pair send tokens to the other: `skim()`
+
+A pair never sends tokens to another pair by itself. PancakeSwap's `skim()` lets anyone choose the receiver
+([PancakePair.sol:481-491](sources/PancakePair_1ad2cB/PancakePair.sol#L481-L491)):
 
 ```solidity
 // force balances to match reserves
 function skim(address to) external lock {
-    address _token0 = token0;
-    address _token1 = token1;
-    _safeTransfer(_token0, to, IERC20(_token0).balanceOf(address(this)).sub(reserve0)); // ⚠️
+    _safeTransfer(_token0, to, IERC20(_token0).balanceOf(address(this)).sub(reserve0));
     _safeTransfer(_token1, to, IERC20(_token1).balanceOf(address(this)).sub(reserve1));
 }
 
@@ -135,73 +133,42 @@ function sync() external lock {
     _update(IERC20(token0).balanceOf(address(this)), IERC20(token1).balanceOf(address(this)), reserve0, reserve1);
 }
 ```
+(shortened)
 
-`skim` is a standard, permissionless V2 primitive. It is *safe* for ordinary
-tokens because `balanceOf(pair) − reserve0` only ever holds genuine "extra"
-tokens donated to the pair. It is **unsafe for a token whose own transfer logic
-mutates the pair's balance behind the pair's back** — the surplus is then an
-artifact of the token's accounting, not real donated value, yet `skim` pays it
-out anyway.
-
-### 2. GSS `_transfer` re-routes pair transfers and de-syncs the balance
-
-[GSS.sol:785-810](sources/GSS_37e42B/GSS.sol#L785-L810):
-
-```solidity
-function _transfer(address from, address to, uint256 amount) internal override {
-    ...
-    if (from == uniswapV2Pair0 || to == uniswapV2Pair0) {
-        processPair0(from, to, amount);     // ⚠️ multi-hop fee/airdrop/burn/dividend
-    }
-    if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {
-        processPair1(from, to, amount);     // ⚠️ same for the second pair
-    }
-    ...
-}
-```
-
-Because both pairs run their own fee logic, transferring the skim surplus from
-pair0 **into** pair1 triggers pair1's buy-fee + airdrop path, which *adds more
-GSS* to pair1's balance from the contract's accumulated fees and the airdrop
-source — re-inflating the surplus a second time. That is why the GSS that landed
-in the GSS/GSSDAO pair (≈638,214 transferred) read back as a **balance of
-2,104,798 GSS** when the next `skim` measured it.
+Both functions are standard and work as designed. `skim()` asked for **one** transfer of 671,804 GSS. The token
+executed two.
 
 ---
 
 ## Root cause — why it was possible
 
-The constant-product AMM model assumes `balanceOf(pair, token) == reserve` except
-for genuine, one-directional donations. PancakeSwap's `skim()` exists precisely
-to refund those donations. GSS violates the assumption:
+**`_transfer` executes a pair-to-pair transfer twice.** The two branches were written as if they could never both
+apply, but nothing made sure of that.
 
-1. **The token mutates pair balances during `transfer`.** Fees, the 3×`1e13`
-   airdrop, the burn, the dividend, and the `swapAndDividend0` router round-trip
-   all run `super._transfer` touching the pair address, so after any GSS transfer
-   involving a pair, `balanceOf(pair) ≠ reserve0`.
-2. **`skim()` is permissionless and pays out the difference.** Anyone can call
-   `pair.skim(any_address)` and collect `balanceOf(pair) − reserve0` GSS. With a
-   reflection token, that difference is not a "donation" — it is freshly
-   conjured imbalance.
-3. **Two registered pairs amplify the leak.** Routing the skimmed surplus from
-   pair0 *through* pair1's fee logic inflates it again before the second
-   `skim`, multiplying the free GSS.
-4. **`sync()` lets the attacker reset reserve0 between skims** so the second
-   measurement of "surplus" starts from a freshly-low reserve, maximizing what
-   the next `skim` pays.
+The numbers in the trace add up exactly:
 
-In short: **a fee-on-transfer / reflection token must never be paired naked with
-a standard V2 pair that exposes `skim`/`sync`, because the token's own accounting
-manufactures a withdrawable reserve surplus.**
+| GSS/USDT pair | GSS |
+|---|---:|
+| Balance before `skim()` ([output.txt:1889](output.txt#L1889)) | 1,379,966.21 |
+| First move, fees included | −671,804.23 |
+| Second move, fees included | −671,804.23 |
+| **Balance after** ([Sync 1976](output.txt#L1976)) | **36,357.74** |
+| Balance if the transfer had run once | 708,161.97, exactly its recorded reserve |
+
+The GSS/GSSDAO pair received 2 × 638,214.02 = **1,276,428.04 GSS**, and that is exactly what the next `skim()` paid
+the attacker ([output.txt:1983](output.txt#L1983)).
+
+So the damage has two parts. The attacker collects tokens that belonged to the GSS/USDT pool, and the pool that lost
+them now quotes a much higher price. The attacker sells the pool's own GSS back to it at that price.
+
+GSS's transfer fees did not cause this. They only make the attack slightly less profitable. The same bug would exist
+with all fees set to zero, because both branches move the amount even when no fee is taken.
 
 ---
 
 ## Preconditions
 
-- GSS is paired against **two** PancakeSwap V2 pairs (GSS/USDT and GSS/GSSDAO),
-  both of which run GSS's fee/airdrop logic on transfer.
-- `enableAirdrop == true` and the GSS contract holds ≥ `3e13` GSS, so the airdrop
-  branch fires and moves contract-held GSS on every taxed transfer.
+- GSS has **two** registered pairs (GSS/USDT and GSS/GSSDAO), each with its own branch in `_transfer`.
 - `skim()` and `sync()` are the unmodified, permissionless PancakeSwap V2
   primitives — no access control.
 - Working capital in USDT to seed the GSS buy. The attacker sourced it from a
@@ -224,27 +191,18 @@ The whole attack runs inside `DPPFlashLoanCall`
 |---|---|---|---|---|
 | 0 | **Flash-loan 30,000 USDT** from DODO ([1588](output.txt#L1588)) | reserve0 ≈ 1,470,579 GSS | 27,719 (reserve1); 57,719 actual | 30k USDT delivered to attacker. |
 | 1 | **swap 30,000 USDT → GSS** via router ([1601](output.txt#L1601)) | bal 707,162 / reserve0 707,162 ([Sync 1690](output.txt#L1690)) | 57,719 | Attacker receives **725,246 GSS** ([1697](output.txt#L1697)). Pool GSS balance now == reserve0. |
-| 2 | **`GSS.transfer(pair0, 707,162 GSS)`** ([1700](output.txt#L1700)) → routes through `processPair0`: `swapAndDividend0` router trip + fees + 3× airdrop | **bal 1,379,966** / reserve0 still 708,161 (stale) | 57,665 | Pool's actual GSS balance balloons far above its recorded reserve0 — the exploitable surplus. |
-| 3 | **`pair0.skim(GSS_GSSDAO_POOL)`** ([1886](output.txt#L1886)) → pays `bal − reserve0` = **671,804 GSS** to the GSSDAO pair; that inbound transfer fires pair1's fee/airdrop logic, minting still more GSS into it | bal drops toward reserve0 | — | GSSDAO pair GSS balance inflates to **2,104,798 GSS** ([1981](output.txt#L1981)). |
-| 4 | **`pair0.sync()`** ([1965](output.txt#L1965)) | reserve0 reset to current bal = **36,357 GSS** ([Sync 1976](output.txt#L1976)) | 57,665 | reserve0 re-anchored low so pair0's books are "clean". |
+| 2 | **`GSS.transfer(pair0, 707,162 GSS)`** ([1700](output.txt#L1700)) → a normal sell-side transfer, 5% fee | **bal 1,379,966** / reserve0 still 708,161 (stale) | 57,665 | The attacker's own GSS now sits above the pair's recorded reserve0, ready to be skimmed. |
+| 3 | **`pair0.skim(GSS_GSSDAO_POOL)`** ([1886](output.txt#L1886)) → asks for one transfer of **671,804 GSS** to the GSSDAO pair. GSS runs it twice, each time delivering 638,214 GSS ([1902](output.txt#L1902), [1942](output.txt#L1942)) | bal drops to **36,357**, far below reserve0 708,161 | — | GSSDAO pair GSS balance inflates to **2,104,798 GSS** ([1981](output.txt#L1981)). |
+| 4 | **`pair0.sync()`** ([1965](output.txt#L1965)) | reserve0 reset to current bal = **36,357 GSS** ([Sync 1976](output.txt#L1976)) | 57,665 | The pair accepts the loss. GSS now costs about 19× more USDT here. |
 | 5 | **`GSS_GSSDAO_POOL.skim(attacker)`** ([1980](output.txt#L1980)) → pays `balanceOf(gssdao) − reserve0(gssdao)` = **1,276,428 GSS** to the attacker ([1983](output.txt#L1983)) | — | — | Attacker GSS balance jumps to **1,232,737 GSS** ([2044](output.txt#L2044)) — a net **+507,491 GSS** vs the 725,246 it started step 1 with. |
 | 6 | **swap 1,232,737 GSS → USDT** via router ([2050](output.txt#L2050), final swap [2222](output.txt#L2222)) | reserve0 1,208,458 / bal 1,208,458 ([Sync 2233](output.txt#L2233)) | drained to **1,755 USDT** | Attacker receives **54,883.44 USDT** ([2238](output.txt#L2238)). |
 | 7 | **Repay 30,000 USDT** to DODO ([2241](output.txt#L2241)) | — | — | Loan closed; **net 24,883.45 USDT** retained ([2247](output.txt#L2247)). |
 
-### How the free GSS appears
+### Where the extra GSS comes from
 
-The attacker never *bought* the ~507k extra GSS. It was synthesized purely by the
-mismatch between the pair's stored `reserve0` and its real GSS `balanceOf`:
-
-- Step 2 pushes the GSS/USDT pair's GSS balance to 1,379,966 while reserve0
-  lagged at 708,161 → a 671,804-GSS surplus.
-- Step 3's `skim` exports that surplus to the GSS/GSSDAO pair, whose **own**
-  fee/airdrop logic on the inbound transfer inflated its balance to 2,104,798.
-- Step 5's `skim` on the GSSDAO pair exports *its* surplus (1,276,428 GSS)
-  straight to the attacker.
-
-The GSS that the attacker dumps in step 6 (1,232,737) is mostly this conjured
-surplus, sold against the still-deep USDT side of the GSS/USDT pair.
+No GSS is created. The extra 638,214 GSS that reaches the GSSDAO pair, plus a second round of fees, is taken from the
+GSS/USDT pool's own reserve. The attacker put 707,162 GSS into that pool in step 2 and has 1,214,653 GSS more after
+step 5. In step 6 they sell it into a pool that has only 36,357 GSS left.
 
 ### Profit accounting (USDT)
 
@@ -288,17 +246,19 @@ sequenceDiagram
     end
 
     rect rgb(232,245,233)
-    Note over A,T: Step 2 - desync pair0 via reflection transfer
+    Note over A,T: Step 2 - put extra GSS in pair0
     A->>T: transfer(pair0, 707,162 GSS)
-    T->>T: processPair0 - fees + airdrop + swapAndDividend
+    T->>T: processPair0 - 5% fee
     Note over P0: bal 1,379,966 GSS<br/>reserve0 stale 708,161 (surplus 671,804)
     end
 
     rect rgb(227,242,253)
-    Note over A,T: Step 3 - skim surplus into pair1
+    Note over A,T: Step 3 - one transfer runs twice
     A->>P0: skim(pair1)
     P0->>T: transfer(pair1, bal - reserve0 = 671,804 GSS)
-    T->>T: processPair1 - re-inflates pair1 balance
+    T->>P1: processPair0 moves 638,214 GSS
+    T->>P1: processPair1 moves 638,214 GSS again
+    Note over P0: bal 36,357 GSS
     Note over P1: GSS bal 2,104,798
     end
 
@@ -308,7 +268,7 @@ sequenceDiagram
     Note over P0: reserve0 reset to 36,357 GSS
     A->>P1: skim(attacker)
     P1->>T: transfer(attacker, bal - reserve0 = 1,276,428 GSS)
-    Note over A: now holds 1,232,737 GSS (+507,491 free)
+    Note over A: now holds 1,232,737 GSS (+507,491)
     end
 
     rect rgb(255,235,238)
@@ -322,70 +282,55 @@ sequenceDiagram
     Note over A: Net +24,883 USDT
 ```
 
-### Pool / balance state evolution
+### Pool and balance changes
 
 ```mermaid
 flowchart TD
     S0["Stage 0 - after buying GSS<br/>pair0: bal 707,162 GSS == reserve0<br/>USDT 57,719<br/>attacker holds 725,246 GSS"]
     S1["Stage 1 - after transfer(pair0)<br/>pair0: bal 1,379,966 GSS<br/>reserve0 stale 708,161<br/>surplus = 671,804 GSS"]
-    S2["Stage 2 - after skim(pair0 -> pair1)<br/>pair1 GSS bal 2,104,798<br/>(671,804 sent + reflection inflation)"]
+    S2["Stage 2 - after skim(pair0 -> pair1)<br/>pair1 GSS bal 2,104,798<br/>(638,214 GSS received twice)<br/>pair0: bal down to 36,357"]
     S3["Stage 3 - after sync(pair0)<br/>pair0 reserve0 reset to 36,357 GSS"]
-    S4["Stage 4 - after skim(pair1 -> attacker)<br/>attacker holds 1,232,737 GSS<br/>(+507,491 conjured)"]
+    S4["Stage 4 - after skim(pair1 -> attacker)<br/>attacker holds 1,232,737 GSS<br/>(+507,491)"]
     S5["Stage 5 - after GSS->USDT dump<br/>attacker +54,883 USDT<br/>pair0 USDT drained to 1,755"]
 
-    S0 -->|"transfer 707,162 GSS to pair0<br/>(reflection de-sync)"| S1
-    S1 -->|"skim surplus to pair1"| S2
+    S0 -->|"transfer 707,162 GSS to pair0<br/>(5% fee)"| S1
+    S1 -->|"skim to pair1:<br/>one transfer, run twice"| S2
     S2 -->|"sync pair0"| S3
     S3 -->|"skim pair1 to attacker"| S4
     S4 -->|"swap GSS -> USDT, repay loan"| S5
 
-    style S1 fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
-    style S4 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style S2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style S3 fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
     style S5 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### Why `skim` is theft on a reflection token
+### The flaw inside `GSS._transfer`
 
 ```mermaid
-flowchart LR
-    subgraph Normal["Standard token"]
-        N["balanceOf(pair) == reserve0<br/>(except genuine donations)<br/>skim pays only true surplus"]
-    end
-    subgraph GSS["GSS reflection token"]
-        G["GSS._transfer mutates pair balance<br/>via fees + airdrop + swapAndDividend<br/>balanceOf(pair) drifts above reserve0"]
-    end
-    G -->|"pair.skim(to)"| Pay(["skim pays out<br/>balanceOf - reserve0<br/>= conjured surplus"])
-    Pay -->|"route through 2nd pair,<br/>sync, skim again"| Amp(["Surplus re-inflated,<br/>attacker mints ~507k GSS free"])
+flowchart TD
+    In(["transfer(from = pair0, to = pair1, amount)"]) --> C0{"touches pair0?"}
+    C0 -- "yes" --> P0["processPair0<br/>takes 5%, moves 95% to pair1"]
+    C0 -- "no" --> C1
+    P0 -->|"no else: keeps going"| C1{"touches pair1?"}
+    C1 -- "yes" --> P1["processPair1<br/>takes 5%, moves 95% to pair1 AGAIN"]
+    C1 -- "no" --> Done
+    P1 --> Done(["pair0 lost the amount twice"])
 
-    style G fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Pay fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
-    style Amp fill:#c8e6c9,stroke:#2e7d32
+    style P1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Done fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Remediation
 
-1. **Never expose a reflection / fee-on-transfer token to a naked V2 pair with
-   `skim`/`sync`.** The AMM invariant `balanceOf(pair) == reserve` is structurally
-   violated by GSS's per-transfer accounting; any pair exposing `skim` will leak.
-   If liquidity is required, wrap GSS in a non-rebasing, non-taxed proxy token and
-   pair *that*.
-2. **Exclude the pair addresses from all fee/airdrop/dividend logic.** GSS already
-   has `_isExcludedFromFees`. Excluding both pair addresses (and the router) so
-   `takeFee == false` for any transfer touching a pair would keep
-   `balanceOf(pair)` aligned with `reserve0` and remove the exploitable surplus.
-   The contract excludes some infrastructure addresses but **not** the pair
-   itself for the airdrop/swapAndDividend side effects.
-3. **Do not move tokens out of arbitrary accounts (the airdrop / dividend hops)
-   during a transfer that involves a pair.** The `swapAndDividend0` router
-   round-trip and the 3×`1e13` airdrop fundamentally desynchronize pair balances.
-4. **If a token genuinely needs reflective mechanics, integrate them through the
-   pair's own `mint`/`burn`** so reserves move atomically with balances, instead
-   of relying on out-of-band balance mutation that `skim` will later monetize.
-5. **Treat permissionless `skim()`/`sync()` as part of the token's threat model.**
-   Any token that can change a pair's balance without a `swap` enables a free
-   `skim` for whoever calls it first.
+1. **Make the branches exclusive.** Use `else if`, or `return` after the first branch has moved the tokens.
+2. **Move tokens in one place.** Let each branch only calculate its fees, and have `_transfer` do the final
+   `super._transfer` once. Then a missing `else` can't move anything twice.
+3. **Test every combination of special addresses.** With two pairs there are four cases: neither, only the first, only
+   the second, and both. The last one was missed. Check that the sender always loses exactly `amount`.
+4. **Remember that anyone can make a pair send tokens anywhere.** `skim(to)` makes the pair the sender and lets the
+   caller pick the receiver. Excluding pairs from fees does not help here, because both branches still move the amount.
 
 ---
 
@@ -424,12 +369,10 @@ USDT.
 
 **Provenance.** No post-mortem with a code fix and no fixed redeploy of GSS was found; the
 DeFiHackLabs entry only tags the incident "skim token balance" and links the alert in the
-reference below. The fix is derived from the trace above. Note that the root-cause and
-Remediation sections of this write-up attribute the free GSS to the fee / airdrop machinery
-re-inflating pair balances; the trace shows the amount moved to the GSSDAO pair is exactly twice
-the single fee-netted transfer (2 × 638,214 = 1,276,428 GSS), so the cause is the double
-execution of one transfer. Excluding the pairs from fees (Remediation item 2) would not remove it:
-`_tokenTransfer0` and `_tokenTransfer1` both move the amount even when `takeFee` is false.
+reference below. The fix is derived from the trace above. The amount moved to the GSSDAO pair is exactly twice
+the single transfer after fees (2 × 638,214 = 1,276,428 GSS), which identifies the double
+execution as the cause. Excluding the pairs from fees would not remove it: `_tokenTransfer0` and
+`_tokenTransfer1` both move the amount even when `takeFee` is false.
 
 **Verified with Foundry.** The patched source ([patch/src/GSS.sol](patch/src/GSS.sol)) is
 compiled with the on-chain contract's exact compiler settings, immutables carried over, and

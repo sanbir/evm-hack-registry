@@ -1,6 +1,6 @@
-# StackMarket graduated-account flash-loan drain — buy path swaps a Uniswap V3 pool with caller-controlled (zero) slippage, then unwinds at the inflated pool price
+# StackMarket Exploit — One Buyer Took Almost All Tokens, and the New Pool Opened With 220 Tokens and 27 ETH
 
-> **Vulnerability classes:** vuln/defi/slippage · vuln/logic/incorrect-order-of-operations · vuln/governance/flash-loan-attack
+> **Vulnerability classes:** vuln/logic/missing-check · vuln/logic/price-calculation · vuln/logic/incorrect-state-transition
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at [this project folder](.). Full verbose trace: [output.txt](output.txt). Vulnerable contract source is verified on Basescan and was fetched into [sources/StackMarket_555555](sources/StackMarket_555555) — `src_StackMarket.sol`, `src_BondingCurve.sol`, `src_StackToken.sol`. **Local fork run status: FAILED** — `output.txt` ends in `[FAIL: call to non-contract address 0x4200000000000000000000000000000000000006]` because the committed `anvil_state.json` snapshot does not carry the Base WETH contract code at the fork block, so the test reverts during token introspection before the exploit body runs. The on-chain attack is confirmed by the cited transaction and is reconstructed below from the PoC source and the verified contract.
 
 ---
@@ -9,218 +9,180 @@
 
 | | |
 |---|---|
-| **Loss** | 0.56 WETH (per @KeyInfo; single-attack tx magnitude) |
+| **Loss** | **0.556 WETH** in this transaction. It comes from the money of earlier buyers |
 | **Vulnerable contract** | StackMarket — [`0x555555555A4161c1C0bA310fc1c993086D3de042`](https://basescan.org/address/0x555555555a4161c1c0ba310fc1c993086d3de042) |
 | **Attacker EOA** | [`0x97d8170e04771826A31C4c9B81E9f9191a1C8613`](https://basescan.org/address/0x97d8170e04771826a31c4c9b81e9f9191a1c8613) |
 | **Attack contract** | [`0xc494dc1fe2c84cf7206562783edeeecd91c37715`](https://basescan.org/address/0xc494dc1fe2c84cf7206562783edeeecd91c37715) |
 | **Attack tx** | [`0x859a266d371188807e317fc214cd0d649575019808eeaee02ae1824a4d2694e2`](https://basescan.org/tx/0x859a266d371188807e317fc214cd0d649575019808eeaee02ae1824a4d2694e2) |
 | **Chain / block / date** | Base / 27,309,556 / 2025-03 |
 | **Compiler** | Solidity `^0.8.23` (verified source) |
-| **Bug class** | For a graduated (bonding-curve-completed) account, `buy()` forwards the caller's `minTokens` straight into a Uniswap V3 swap as `amountOutMinimum`, so a flash-funded attacker can buy with zero slippage protection, push the V3 pool price up, and immediately sell the same tokens back into the same pool at the inflated price. |
+| **Bug class** | Missing limit: one purchase can go far beyond the point where the sale should stop, and the buyer decides the price of the new trading pool |
 
 ## TL;DR
 
-StackMarket is a Base bonding-curve launchpad: every "account" gets its own ERC-20 (`StackToken`) that trades on an internal AMM (`BondingCurve`, `y = A·x²/B`) until 50 % of the public supply is sold, at which point the account **graduates** — the remaining tokens plus the accumulated ETH are seeded into a Uniswap V3 pool (`POOL_FEE = 500`) and all further `buy`/`sell` calls route through that pool.
+StackMarket sells new tokens in two phases. First, buyers buy from the contract itself, and the price rises slowly. When half of
+all tokens are sold, the token **graduates**: the contract puts the remaining tokens and all collected ETH into a new
+Uniswap pool. **But a single purchase could go far beyond this half.** The attacker bought almost everything that was left. So the
+new pool got nearly no tokens, but all the ETH. In such a pool, a token is extremely expensive. The attacker sold their tokens there and
+took all the ETH.
 
-The flaw is in the graduated branch of `_buyFor`. When `accountStates[account].graduated` is true, the contract calls `_executeUniswapSwap(token, netAmount, minTokens, recipient, sqrtPriceLimitX96)`, which performs `swapRouter.exactInputSingle(... amountOutMinimum: minTokens ...)`. The `minTokens` value is **the caller's input** with no floor enforced by the contract — `buy(account, 1, 0)` is a legal call. There is also no on-chain price oracle and no per-call price-impact cap. So an attacker who flash-loans WETH can:
+1. The attacker borrows 26.88 WETH with a flash loan.
+2. They buy **4,607,701 tokens** from a sale that was only 23.9% complete. 220.7 tokens remain.
+3. In the same call, the contract opens a Uniswap pool with **220.7 tokens and 27.44 ETH**.
+4. They sell their 4.6 million tokens in this pool and get **27.436 WETH**.
+5. They repay the loan. **0.556 WETH** remain. Earlier buyers had paid 1.095 ETH into this sale.
 
-1. Borrow 26.88 WETH from Morpho Blue.
-2. Buy the graduated account token through StackMarket with `minTokens = 1` and `sqrtPriceLimitX96 = 0` — i.e. accept any output, no slippage. This is a large market buy into a thin V3 pool, pushing the pool's sqrt-price hard upward.
-3. Immediately sell **all** the just-acquired tokens back into the **same** V3 pool via the public Base Uniswap V3 router (`exactInputSingle` token→WETH). Because step 2 moved the price up, the sell executes at a much better (inflated) price than the attacker would otherwise get.
-4. Repay Morpho (principal, flash fee in-window) and forward the residual WETH to the attacker — **0.56 WETH profit**.
+> The saved trace only says that the test passes. The numbers on this page come from our tests of the original contract. See the Fix
+> section.
 
-The buy and the sell happen inside one transaction (the sell is even inside the same `onMorphoFlashLoan` callback), so no external arb bot can race it. The mechanism is a self-sandwich: the attacker is both the victim-of-the-spread and the beneficiary, netting the pool's mispricing created by StackMarket's slippage-less routing.
+---
 
 ## Background — what StackMarket does
 
-StackMarket lets any address "claim" an account (e.g. an ENS name) and mints a dedicated `StackToken` for it. That token is sold out of an internal bonding-curve AMM priced `y = A·x²/B` (`A = 8`, `B = 1e38 ether`). ETH paid to `buy()` accrues to `accountStates[account].ethLiquidity`; tokens come out of the market balance (`TOTAL_SUPPLY - OWNER_ALLOCATION - progression`).
+On StackMarket every account can have its own token, with a total supply of 10 million.
 
-Two functions govern the curve:
+- **Phase 1, the bonding curve.** The contract sells the tokens. The price depends on how many are already sold. Anyone can also
+  sell back to it.
+- **Graduation.** When 50% of the supply is sold (`GRADUATION_THRESHOLD = 50`), the contract creates the liquidity for a Uniswap V3
+  pool from everything that remains.
+- **Phase 2.** Everybody trades in the pool.
 
-- `_executeBondingCurveSwap` (pre-graduation buy): computes `quote = BondingCurve.getEthBuyQuote(progression, netAmount)`, caps output at `marketBalance`, refunds any unused ETH via `_handleRefund`, and emits `TokensPurchased(... , _checkAndExecuteGraduation(account))` — so a buy can itself trigger graduation.
-- `_executeGraduation`: when `getBondingCurveProgressionPercent(account) >= GRADUATION_THRESHOLD` (50 %), it wraps the accumulated `ethLiquidity` into WETH, seeds a Uniswap V3 pool (`createAndInitializePoolIfNecessary` with `POOL_FEE = 500`), mints a concentrated position (`TICK_LOWER`…`TICK_UPPER`), and sets `info.graduated = true` and `info.ethLiquidity = 0`.
+For a fair start, the pool needs enough tokens. With exactly 50% sold, there are 2 million tokens and 10 ETH in it.
 
-Once graduated, the bonding curve is dead and **all** trading routes through Uniswap V3:
-
-- `_buyFor` → `_executeUniswapSwap` (WETH in, account token out, recipient = caller).
-- `_sellTo` → `_executeUniswapSell` (account token in, WETH out, unwrapped to ETH for the seller).
-
-The TARGET_ACCOUNT (`0x96a3…3490`) in this attack had already graduated — its token `getAccountToken(TARGET_ACCOUNT)` lives in a 0.05 %-fee V3 pool paired with WETH.
+---
 
 ## The vulnerable code
 
-### Graduated buy path forwards caller `minTokens` as Uniswap `amountOutMinimum` with no floor
+### 1. A purchase may take everything that is left
 
 ```solidity
-// src/StackMarket.sol — _buyFor (graduated branch)
-function _buyFor(address account, uint256 minTokens, address recipient, uint160 sqrtPriceLimitX96, address referrer)
-    internal
-{
-    if (msg.value < MIN_TRADE_SIZE) return;            // MIN_TRADE_SIZE = 0.0000001 ether
-    if (recipient == address(0)) revert StackMarket__RecipientIsNull();
-
-    (uint256 protocolFee, uint256 ownerFee, uint256 referralFee) = calculateFees(msg.value, referrer);
-    uint256 netAmount = msg.value - protocolFee - ownerFee - referralFee;
-
-    if (accountStates[account].graduated) {
-        // BUG: netAmount (the full flash-funded buy) is swapped with the caller's
-        // minTokens used verbatim as amountOutMinimum. Caller passes minTokens = 1.
-        _executeUniswapSwap(getAccountToken(account), netAmount, minTokens, recipient, sqrtPriceLimitX96);
-    } else {
-        _executeBondingCurveSwap(account, netAmount, minTokens, recipient);
-    }
-    _distributeFees(account, protocolFee, ownerFee, referrer, referralFee);
-    _distributeOwnerTokens(account);
+uint256 marketBal = this.marketBalance(account);     // all tokens that the contract still has
+if (quote <= marketBal) {
+    tokensReceived = quote;                          // ⚠️ no stop at 50%
+    ethUsed = netAmount;
 }
 ```
+([src_StackMarket.sol:537-541](sources/StackMarket_555555/src_StackMarket.sol#L537-L541))
+
+### 2. The rest decides the price of the pool
 
 ```solidity
-// src/StackMarket.sol — _executeUniswapSwap
-function _executeUniswapSwap(
-    address tokenAddress, uint256 netAmount, uint256 minTokens, address recipient, uint160 sqrtPriceLimitX96
-) internal returns (uint256 tokensReceived) {
-    IWETH(WETH).deposit{value: netAmount}();
-    IWETH(WETH).approve(address(swapRouter), netAmount);
-
-    ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
-        tokenIn: WETH,
-        tokenOut: tokenAddress,
-        fee: POOL_FEE,
-        recipient: recipient,
-        amountIn: netAmount,
-        amountOutMinimum: minTokens,          // <-- caller-controlled, no floor; attacker sets 1
-        sqrtPriceLimitX96: sqrtPriceLimitX96  // <-- caller-controlled, attacker sets 0 (no limit)
-    });
-    tokensReceived = swapRouter.exactInputSingle(params);
-    IWETH(WETH).approve(address(swapRouter), 0);
-    emit TokensPurchased(recipient, tokenAddress, netAmount, tokensReceived, true);
-}
+uint256 marketTokens = this.marketBalance(account);  // ⚠️ 220.7 tokens
+uint256 marketEth = info.ethLiquidity;               // ⚠️ 27.44 ETH
+...
+return _createUniswapPosition(account, isWethToken0, token0, token1, amount0, amount1);
 ```
-
-### `buy()` is `payable` and exposes both knobs to any caller
+([src_StackMarket.sol:692-707](sources/StackMarket_555555/src_StackMarket.sol#L692-L707))
 
 ```solidity
-// src/StackMarket.sol
-function buy(address account, uint256 minTokens, uint160 sqrtPriceLimitX96) external payable nonReentrant {
-    _buyFor(account, minTokens, msg.sender, sqrtPriceLimitX96, address(0));
-}
+_adjustPoolPrice(pool, amount0, amount1);            // price = ratio of these two amounts
 ```
+([src_StackMarket.sol:739](sources/StackMarket_555555/src_StackMarket.sol#L739))
 
-`nonReentrant` is the only guard. There is no allowlist, no per-block volume cap, no TWAP check, no minimum-`minTokens` enforcement, and no `sqrtPriceLimitX96` clamping. The attacker's `buy(account, 1, 0)` is fully permissionless.
-
-### The sell side is symmetric and just as exposed — but the attacker skips it
-
-```solidity
-// src/StackMarket.sol — _executeUniswapSell routes token->WETH through the SAME pool
-ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
-    tokenIn: address(token),
-    tokenOut: WETH,
-    fee: POOL_FEE,
-    recipient: address(this),
-    amountIn: tokenAmount,
-    amountOutMinimum: minEth,
-    sqrtPriceLimitX96: sqrtPriceLimitX96
-});
-ethReceived = swapRouter.exactInputSingle(params);
-```
-
-Crucially, the attacker does **not** sell back through StackMarket (which would re-wrap and apply fees). They sell directly through the Base Uniswap V3 router at `0x2626…e481`, hitting the **same** V3 pool that `_executeUniswapSwap` just pumped. Because the pool is the single price source for the graduated token, the buy leg and the sell leg are perfectly coupled — the price the attacker pays on entry is lower than the price they receive on exit purely because their own entry moved the curve.
+---
 
 ## Root cause — why it was possible
 
-1. **Caller-controlled `amountOutMinimum` with no protocol-enforced floor.** `_executeUniswapSwap` passes the user's `minTokens` straight into `amountOutMinimum`. The contract never clamps it (e.g. to a TWAP-derived quote, or to `netAmount · 99 %`). `buy(account, 1, 0)` is a valid call that disables slippage protection entirely.
-2. **Caller-controlled `sqrtPriceLimitX96` with no clamping.** Passing `0` means "no price limit", so the swap will walk the V3 ticks as far as the input amount pushes it. A legitimate front-end would set a tight limit derived from a recent pool `slot0`; the contract does not enforce one.
-3. **Single price source (the V3 pool) for both legs, with no oracle / circuit breaker.** Once graduated, the account token's only market is the seeded Uniswap V3 pool. There is no TWAP, no spot-vs-TWAP divergence check, and no max-single-trade-size guard. So a same-transaction buy-then-sell into the same pool is mechanically an arbitrage against the pool's own price impact.
-4. **Flash-loan amplification.** Morpho Blue's `flashLoan` gives the attacker ~27 WETH of dry powder with zero collateral and (during the free flash window) zero cost. The 0.05 % pool fee and StackMarket's buy-side fees (`calculateFees`) are small relative to the price impact of a 27-WETH buy into a thin pool, so the round trip is net positive.
-5. **Ordering: buy moves price, then the attacker sells at the moved price inside the same callback.** There is no commit/reveal, no batch auction, no per-block price update — the sell reads the same `slot0` the buy just wrote.
+**The contract checks "are 50% sold?" only after the purchase.** It doesn't check whether this purchase went far beyond this point. So
+the last buyer decides how many tokens are left for the pool, and this decides the price.
+
+| | Purchase stops at 50% | The attack |
+|---|---:|---:|
+| Tokens for the buyer | 2,607,922 | **4,607,701** |
+| Tokens in the pool | about 2,000,000 | **220.7** |
+| ETH in the pool | 10.0 | **27.44** |
+| Price of one token in the pool | 0.000005 ETH | **0.124 ETH** |
+| The buyer sells everything and gets | 5.658 WETH | **27.436 WETH** |
+
+Where does the profit come from? The attacker's own 26.88 ETH come back, without the fee of about 0.54 ETH. In addition they get
+the 1.095 ETH of the earlier buyers: `1.095 − 0.54 = 0.556`.
+
+### What is not the cause
+
+- **The missing price limit in the Uniswap branch of `buy()`.** An older version of this page said that the attacker traded
+  twice in an existing pool. But this token hadn't graduated yet. The pool was filled during the attacker's own purchase.
+  And someone who buys and sells in the same pool only loses the fees.
+- **`minTokens = 1`.** This hurts nobody but the buyer.
+- **The flash loan.** With 27 ETH of their own, the attacker could do the same.
+
+---
 
 ## Preconditions
 
-- The target account must be **graduated** (`accountStates[account].graduated == true`), so `buy()` routes through Uniswap V3 instead of the bonding curve. Permissionless to check via the public `getAccountInfo` view.
-- The account's V3 pool must be **thin enough** that a flash-loan-sized buy produces a price move larger than `2 × poolFee + StackMarket buy fees`. The attacker selected `TARGET_ACCOUNT` (`0x96a3…3490`) accordingly.
-- A flash-loan source on Base (Morpho Blue `0xBBBB…FFCb`). The attack needs no capital of its own — the 0.56 WETH residual is pure profit after repaying principal.
-- No privileged role required. The attack is fully permissionless; the attacker EOA is unrelated to the account owner.
+- The token is still in phase 1, and earlier buyers have already paid ETH.
+- Their ETH is worth more than the fee for the large purchase.
+- Enough ETH to buy nearly everything. The flash loan from Morpho gives it without a fee.
+
+---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-The local Foundry run of this PoC reverts because the committed `anvil_state.json` does not have the Base WETH contract code at the fork state the harness loads (the trace ends with `call to non-contract address 0x4200…0006` — see [output.txt](output.txt)). The on-chain transaction succeeded; the steps below are reconstructed from the PoC source (`test/StackMarket_exp.sol`) and the @KeyInfo figures. All amounts are the attacker's chosen constants.
+| # | Step | Amount |
+|---|---|---|
+| 1 | Flash loan from Morpho Blue | +26.88 WETH |
+| 2 | Change WETH into ETH | 26.88 ETH |
+| 3 | **`StackMarket.buy{value: 26.88}(account, 1, 0)`** | +4,607,701 tokens |
+| 4 | Inside this call: more than 50% are sold, so the token graduates | — |
+| 5 | Inside this call: the pool gets everything that is left | 220.7 tokens and 27.44 ETH |
+| 6 | **Sell all tokens in the new pool** | +27.436 WETH |
+| 7 | Repay Morpho | −26.88 WETH |
+| | **Profit** | **0.556089771698476335 WETH** |
 
-| # | Action | Amount | Effect |
-|---|--------|--------|--------|
-| 1 | `StackMarketAttack.start(TARGET_ACCOUNT, 26.88 ether)` from the attacker EOA. | — | Deploys the helper, approves Morpho for max WETH. |
-| 2 | `MorphoBlue.flashLoan(WETH, 26.88 ether, abi.encode(TARGET_ACCOUNT))`. | +26.88 WETH to helper | Morpho calls back `onMorphoFlashLoan`. |
-| 3 | `getAccountToken(TARGET_ACCOUNT)` → account token; approve it to StackMarket. | — | Resolve the graduated token address. |
-| 4 | `IWETH.withdraw(26.88 ether)` → 26.88 ETH. | 26.88 WETH → 26.88 ETH | StackMarket's `buy` is `payable` in ETH. |
-| 5 | `StackMarket.buy{value: 26.88}(TARGET_ACCOUNT, minTokens=1, sqrtPriceLimitX96=0)`. | −26.88 ETH (net of `calculateFees`), +N account tokens to helper | `_executeUniswapSwap` swaps WETH→token in the V3 pool with **no slippage / no price limit**. Pool `slot0` sqrt-price pushed sharply up. |
-| 6 | `exactInputSingle(token→WETH, fee=500, amountIn=N, amountOutMinimum=0)` via the Base router. | −N tokens, +M WETH to helper | Same V3 pool, now at the inflated price. `M > 26.88` by construction. |
-| 7 | Re-deposit any residual ETH → WETH. | — | Normalize to WETH for repayment. |
-| 8 | Morpho pulls 26.88 WETH principal (flash fee = 0 in-window). | −26.88 WETH | Loan repaid. |
-| 9 | `transfer(attacker, balanceOf(this))`. | **+0.56 WETH** to attacker EOA | Residual profit. |
+After the attack, the pool has 0.0013 WETH left. The tokens of the earlier buyers are worth nothing.
 
-Profit/loss accounting (per @KeyInfo / PoC constants):
-
-```
-Flash-borrowed:        +26.88 WETH
-Buy (entry):           −26.88 WETH  (plus StackMarket protocol/owner fees on the buy leg)
-Sell (exit):           +27.44 WETH  (approx, at the self-inflated pool price)
-Repay Morpho:          −26.88 WETH
-─────────────────────────────────
-Net to attacker:       +0.56 WETH
-```
-
-The 0.56 WETH is the spread between the price impact the attacker created on entry and the (higher) price they captured on exit, minus the 0.05 % pool fee paid on each leg and StackMarket's buy-side fees.
+---
 
 ## Diagrams
 
-### Sequence of the attack (single transaction)
+### Sequence of the attack
 
 ```mermaid
 sequenceDiagram
-    participant A as Attacker EOA
-    participant H as StackMarketAttack helper
-    participant M as Morpho Blue
+    autonumber
+    participant A as Attacker
     participant S as StackMarket
-    participant P as Uniswap V3 pool token-WETH
-    participant R as Base Swap Router
+    participant U as New Uniswap pool
 
-    A->>H: start(TARGET_ACCOUNT, 26.88 ether)
-    H->>M: flashLoan(WETH, 26.88, TARGET_ACCOUNT)
-    M->>H: send 26.88 WETH, call onMorphoFlashLoan
-    H->>H: withdraw WETH to 26.88 ETH
-    H->>S: buy value=26.88 ETH, minTokens=1, priceLimit=0
-    S->>P: exactInputSingle WETH to token, amountOutMinimum=1
-    Note over P: slot0 sqrt-price pushed UP
-    P-->>H: N account tokens
-    H->>R: exactInputSingle token to WETH, amountIn=N
-    R->>P: swap at the now-inflated price
-    P-->>H: 27.44 WETH approx
-    H->>M: repay 26.88 WETH principal
-    H->>A: transfer 0.56 WETH profit
+    Note over S: 23.9% sold, 1.095 ETH of earlier buyers
+    A->>S: buy for 26.88 ETH
+    S-->>A: 4,607,701 tokens
+    rect rgb(255,235,238)
+    Note over S: far beyond 50%, only 220.7 tokens left
+    S->>U: 220.7 tokens and 27.44 ETH
+    end
+    A->>U: sell 4,607,701 tokens
+    U-->>A: 27.436 WETH
+    Note over U: 0.0013 WETH left
 ```
 
-### Why the round trip is profitable (the flaw)
+### Two possible starts for the pool
 
 ```mermaid
 flowchart TD
-    A["Flash-loan 26.88 WETH"] --> B["buy via StackMarket<br/>minTokens=1, priceLimit=0"]
-    B --> C["V3 pool: large WETH in<br/>token out - slot0 price UP"]
-    C --> D["Helper holds N tokens<br/>pool price is inflated"]
-    D --> E["sell N tokens via public router<br/>into the SAME pool"]
-    E --> F["Receive more WETH than spent<br/>exit price greater than entry price"]
-    F --> G["Repay flash loan<br/>keep 0.56 WETH residual"]
+    B["A buyer sends 26.88 ETH<br/>at 23.9%"] --> Q{"Does the purchase<br/>stop at 50%?"}
+    Q -- "No (original)" --> X["Pool: 220.7 tokens, 27.44 ETH<br/>1 token = 0.124 ETH"]
+    X --> X2["The buyer takes all ETH"]
+    Q -- "Yes (fixed)" --> G["17.4 ETH go back to the buyer<br/>Pool: 2,000,000 tokens, 10 ETH"]
+    G --> G2["A fast sale loses money"]
 
-    style B fill:#fdd
-    style E fill:#fdd
+    style Q fill:#fff3e0,stroke:#ef6c00
+    style X fill:#ffcdd2,stroke:#c62828
+    style X2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style G fill:#c8e6c9,stroke:#2e7d32
+    style G2 fill:#c8e6c9,stroke:#2e7d32
 ```
+
+---
 
 ## Remediation
 
-1. **Enforce a protocol-side slippage floor on the graduated buy path.** Compute a fair quote independently of the live pool (e.g. from a short TWAP of the V3 pool, or from the graduation-seed price plus a bounded deviation) and require `amountOutMinimum >= fairQuote · (1000 - SLIPPAGE_BPS) / 1000`. Reject `minTokens` below that floor regardless of the caller's input.
-2. **Clamp `sqrtPriceLimitX96` to a tight band around the current pool `slot0`.** Do not accept `0`. Reject any limit that would let the swap move the price more than, say, 2 % in a single call.
-3. **Add a per-call and per-block volume cap relative to pool liquidity** (e.g. reject buys where `netAmount > 1 % of pool TVL`), or route large graduated trades through a TWAP-over-time mechanism.
-4. **De-couple entry and exit within one transaction.** Either (a) make graduated buys settle against a TWAP oracle rather than the instantaneous `slot0`, so a same-tx self-sandwich cannot capture the moved price, or (b) add a `block.timestamp`-locked cooldown between buying and selling the same account token from the same address.
-5. **Reconsider fee routing.** The fact that the attacker sells *outside* StackMarket (via the public router) to avoid `_executeUniswapSell`'s re-wrap and fees is itself a signal that the sell path is over-priced relative to direct pool access. A protocol fee taken at the pool level (e.g. a higher `POOL_FEE` or a fee-on-transfer token) would erode the round-trip margin.
-6. **Circuit breaker on graduation.** If the bonding curve / pool price diverges from the seed price beyond a threshold, pause graduated trading until re-seeding.
+1. **Stop the last purchase at the threshold** and give the rest of the ETH back. See the Fix section.
+2. **Check the numbers before you open the pool.** The number of tokens and the price must be close to the planned values.
+   Otherwise stop.
+3. **Don't let a buyer trade in the same transaction in which the pool opens**, for example by opening it in a second step.
+4. **Test the largest possible purchase**, not only small ones.
+
+---
 
 ## Fix
 
@@ -284,8 +246,7 @@ its own capital loses 3.78 WETH on the round trip.
 public record is the [Defimon alert](https://t.me/defimon_alerts/575). The fix is derived: a
 curve buy that crosses the graduation threshold is filled only up to it and the rest refunded
 (the usual launchpad design), so a buyer can no longer choose the token/ETH ratio the pool is
-seeded at. Note that the root cause described above (the graduated-branch `_executeUniswapSwap`
-slippage) does not match the PoC's trace: the account had not graduated, `buy()` took the
+seeded at. The account had not graduated: `buy()` took the
 bonding-curve branch, and graduation (`_executeGraduation` → `_createUniswapPosition`) ran inside
 the attacker's own call. Removing the caller-controlled slippage on the graduated branch would not
 stop this attack, so the patch fixes the bonding-curve fill instead.
@@ -314,19 +275,12 @@ the walkthrough follows the attack to the refund, the 2M-token pool and the fail
 
 ## How to reproduce
 
-The PoC is designed to run **fully offline** via the shared anvil harness from the committed `anvil_state.json`, but the **current committed state does not contain the Base WETH contract code at the block the PoC forks**, so the local Foundry run reverts:
-
-```
-[FAIL: call to non-contract address 0x4200000000000000000000000000000000000006] testExploit()
-Suite result: FAILED. 0 passed; 1 failed; 0 skipped
-```
-
-(see the tail of [output.txt](output.txt)). The intended command, once the fork state is regenerated against a live Base RPC at block `27309556`, is:
+The PoC runs **fully offline** from the committed `anvil_state.json`:
 
 ```bash
 _shared/run_poc.sh 2025-03-StackMarket_exp -vvvvv
 ```
 
-Fork: **Base**, block **27,309,556**. Expected outcome on a correct fork: `[PASS]` with the attacker WETH balance going from `before` to `before + 0.56 WETH`. Because the local run currently reverts for a state-availability reason (not a logic reason), the exploit's correctness is established from the verified contract source in [sources/StackMarket_555555](sources/StackMarket_555555) and the on-chain attack transaction linked in Key info.
+Fork: **Base**, block **27,309,556**. The saved run in [output.txt](output.txt) shows `[PASS] testExploit()`, but no trace of the calls.
 
 *Reference: [defimon_alerts (Telegram)](https://t.me/defimon_alerts/575).*

@@ -1,6 +1,6 @@
-# Impermax V3 Exploit — Self-Liquidation Debt Wipe via `restructureBadDebt`
+# Impermax V3 Exploit — The Attacker Paid Trading Fees to Themselves and Used Them as Collateral
 
-> **Vulnerability classes:** vuln/logic/liquidation-logic · vuln/arithmetic/precision-loss
+> **Vulnerability classes:** vuln/oracle/missing-validation · vuln/logic/incorrect-accounting · vuln/defi/flash-loan-attack
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo does not whole-compile,
@@ -17,243 +17,166 @@
 | | |
 |---|---|
 | **Loss** | ~$300k total (per QuillAudits / SlowMist). This single reproduced run nets **34.60 WETH ≈ $62.6k** from the WETH pool (the live attack repeated/scaled the same primitive across pools). |
-| **Vulnerable contracts** | `ImpermaxV3Collateral` — [`0xc1D49fa32d150B31C4a5bf1Cbf23Cf7Ac99eaF7d`](https://basescan.org/address/0xc1D49fa32d150B31C4a5bf1Cbf23Cf7Ac99eaF7d#code) (`restructureBadDebt`) and `ImpermaxV3Borrowable` — [`0x5d93f216f17c225a8B5fFA34e74B7133436281eE`](https://basescan.org/address/0x5d93f216f17c225a8B5fFA34e74B7133436281eE#code) (`exchangeRate`/`restructureDebt`) |
+| **Vulnerable contract** | `TokenizedUniswapV3Position` — [`0xa68F6075ae62eBD514d1600cb5035fa0E2210ef8`](https://basescan.org/address/0xa68F6075ae62eBD514d1600cb5035fa0E2210ef8) (`getPositionData`) |
 | **Victim pool** | Impermax V3 WETH/USDC lending market on Uniswap V3 WETH/USDC 0.002% pool ([`0x1C450D7d1FD98A0b04E30deCFc83497b33A4F608`](https://basescan.org/address/0x1C450D7d1FD98A0b04E30deCFc83497b33A4F608)) |
-| **Position tokenizer** | `TokenizedUniswapV3Position` — [`0xa68F6075ae62eBD514d1600cb5035fa0E2210ef8`](https://basescan.org/address/0xa68F6075ae62eBD514d1600cb5035fa0E2210ef8) |
+| **Other contracts** | `ImpermaxV3Collateral` — [`0xc1D49fa32d150B31C4a5bf1Cbf23Cf7Ac99eaF7d`](https://basescan.org/address/0xc1D49fa32d150B31C4a5bf1Cbf23Cf7Ac99eaF7d#code); WETH lending pool `ImpermaxV3Borrowable` — [`0x5d93f216f17c225a8B5fFA34e74B7133436281eE`](https://basescan.org/address/0x5d93f216f17c225a8B5fFA34e74B7133436281eE#code) |
 | **Attacker EOA** | [`0xe3223f7e3343c2c8079f261d59ee1e513086c7c3`](https://basescan.org/address/0xe3223f7e3343c2c8079f261d59ee1e513086c7c3) |
 | **Attack contract** | [`0x98e938899902217465f17cf0b76d12b3dca8ce1b`](https://basescan.org/address/0x98e938899902217465f17cf0b76d12b3dca8ce1b) |
 | **Attack tx** | [`0xde903046b5cdf27a5391b771f41e645e9cc670b649f7b87b1524fc4076f45983`](https://basescan.org/tx/0xde903046b5cdf27a5391b771f41e645e9cc670b649f7b87b1524fc4076f45983) |
 | **Chain / block / date** | Base / 29,437,439 / 26 April 2025, 10:43 UTC |
 | **Compiler** | Solidity v0.5.16, optimizer 999,999 runs |
-| **Bug class** | Self-induced bad-debt restructuring + share/debt accounting asymmetry (lender == borrower) |
+| **Bug class** | Collateral that the borrower can create for free: uncollected Uniswap V3 fees are counted at their full value |
 
 ---
 
 ## TL;DR
 
-Impermax V3 lets you deposit ERC-20s into a `Borrowable` pool (you get pool shares whose value
-is `(cash + outstandingDebt) / totalSupply`) and borrow against a tokenized Uniswap V3 LP NFT held
-in a `Collateral` contract. The protocol has a `restructureBadDebt(tokenId)`
-([ImpermaxV3Collateral.sol:982](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol#L982))
-function that, for any *underwater* position, **forgives the borrower's debt down to its collateral
-ratio** — meant to socialise losses on genuinely insolvent loans.
+Impermax accepted Uniswap V3 positions as collateral and counted their uncollected trading fees as money. The attacker owned almost all liquidity of a small Uniswap pool. They traded there 200 times, so they paid the fees to themselves. On paper their collateral grew by 388,058 USDC, but they lost almost nothing. They borrowed 201.6 WETH against it, then made this fee money nearly worthless as collateral, and the protocol erased most of their debt.
 
-The attacker became **both the only meaningful lender and the only borrower** in the same WETH
-market, in one flash-loan-funded transaction:
-
-1. **Pre-deposit** 166.99 WETH into the `Borrowable` via `mint()`, receiving 164.75 WETH of pool
-   shares — the attacker now owns essentially the entire lending pool.
-2. **Open a self-owned LP position** and **inflate its collateral valuation** by running 100+ wash
-   swaps through the underlying Uniswap V3 pool. The position's reported collateral counts *accrued,
-   un-reinvested Uni-V3 fees at full weight*, so the wash-traded fees pumped the position's apparent
-   value enough to borrow against.
-3. **Borrow the entire pool** — `borrow(255, …, 201.59 WETH)` drains all cash out of the `Borrowable`
-   (cash → 0), but the loan still counts toward `exchangeRate` as `outstandingDebt`, so shares keep
-   their value.
-4. **`restructureBadDebt(255)`** — the position is now underwater, so the protocol **writes the
-   attacker's own 201.59 WETH debt down to 60.09 WETH** (a ~70% haircut) — and **only `totalBorrows`
-   is decremented; no cash is repaid**.
-5. **Repay the reduced 60.09 WETH debt, redeem the LP, then redeem the pool shares.** The shares
-   redeem for 60.09 WETH at the still-inflated exchange rate. Net of the round-trip, the attacker
-   keeps the **difference between what they borrowed and what they had to repay after the haircut**.
-
-Because the debt write-off and the share redemption both draw on the *same* pool cash but the
-haircut never removed real assets from the lender side, the attacker walks off with ≈ 34.60 WETH of
-honest depositors' liquidity. Everything is funded by Morpho flash loans (WETH + USDC) repaid in the
-same tx, so the attacker risks ~zero capital.
+1. The attacker puts a position into an almost empty WETH/USDC pool. It is worth about **60 WETH** at the real price
+   ([output.txt:138](output.txt)).
+2. They swap 19.4M USDC back and forth 100 times. The fees go to the only liquidity provider: the attacker. The position now
+   shows **388,058.87 USDC** of uncollected fees, worth about 214 WETH ([output.txt:6048](output.txt)).
+3. They deposit 167 WETH as a lender and borrow all **201.6 WETH** of the lending pool
+   ([output.txt:6063](output.txt), [output.txt:6080](output.txt)).
+4. They call `reinvest()`. The fees become a part of the position. At the real price this part is worth only about
+   **1.2 WETH** ([output.txt:6229](output.txt)). The loan is now bad debt.
+5. They call `restructureBadDebt()`. The debt falls from 201.6 to **60.09 WETH** ([output.txt:6318-6323](output.txt)).
+6. They repay 60.09 WETH, take back the position with all fees, and withdraw what they can as a lender. The lending pool has lost
+   its 34.6 WETH.
 
 ---
 
 ## Background — what Impermax V3 does
 
-Impermax V3 is a leveraged-LP / lending protocol. Each market has three core contracts:
+Impermax lets you borrow against a Uniswap V3 position. Three contracts matter here:
 
-- **`TokenizedUniswapV3Position`** ([source](sources/TokenizedUniswapV3Position_a68F60/TokenizedUniswapV3Position.sol)) —
-  wraps a Uniswap V3 LP range into an ERC-721. `getPositionData()` returns the position's
-  `realX`/`realY` token amounts at lowest/current/highest price **plus the accrued Uni-V3 fees**.
-- **`ImpermaxV3Borrowable`** ([source](sources/ImpermaxV3Borrowable_5d93f2/ImpermaxV3Borrowable.sol)) —
-  an ERC-20 lending pool ("PoolToken"). Lenders `mint()` shares; the share price is
-  `exchangeRate = (totalBalance + totalBorrows) * 1e18 / totalSupply`
-  ([:1009-1015](sources/ImpermaxV3Borrowable_5d93f2/ImpermaxV3Borrowable.sol#L1009-L1015)) — i.e. **outstanding
-  debt counts as if fully recoverable**. Borrowers `borrow()` against a collateral NFT.
-- **`ImpermaxV3Collateral`** ([source](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol)) —
-  custodies the LP NFT, decides `canBorrow()`/`isLiquidatable()` from a Chainlink-backed V3 oracle
-  price, and exposes `restructureBadDebt()`.
+- **`TokenizedUniswapV3Position`** holds the position and says what it is worth. It uses a Chainlink price, not the price of
+  the Uniswap pool. This part is good.
+- **`ImpermaxV3Collateral`** decides if you may borrow, and what happens to bad debt.
+- **`ImpermaxV3Borrowable`** is the lending pool. Lenders deposit WETH here.
 
-The prices used for collateral valuation come from a **Chainlink oracle**, not a spot price
-(`oraclePriceSqrtX96` → `IV3Oracle(oracle)`,
-[TokenizedUniswapV3Position.sol:1361-1363](sources/TokenizedUniswapV3Position_a68F60/TokenizedUniswapV3Position.sol#L1361-L1363));
-the trace shows `latestAnswer()` reads of 1809.69 for WETH and 1.00001 for USDC). So this is **not an
-oracle-manipulation attack** — the price was honest. The exploit lives entirely in the
-share/debt accounting and the fee-weighted collateral valuation.
+Two public functions are important:
+
+- **`reinvest()`** takes the uncollected fees and adds them to the position.
+- **`restructureBadDebt()`** is for loans that can never be repaid in full. It cuts the debt to the value of the collateral.
+  The lenders carry the loss.
+
+A Uniswap V3 position works only in a price range. Outside this range it holds only one of the two tokens. The attacker's range
+was far above the real price. At the real price the position was 100% WETH.
 
 ---
 
 ## The vulnerable code
 
-### 1. `restructureBadDebt` — forgive an underwater position's debt (callable by anyone)
+### 1. Uncollected fees are counted as collateral
 
 ```solidity
-// ImpermaxV3Collateral.sol
+(uint256 feeCollectedX, uint256 feeCollectedY) = _getFeeCollected(position, pool);
+...
+uint256 feeCollectedWeightedX = feeCollectedX.mul(FEE_COLLECTED_WEIGHT).div(1e18);   // 95%
+uint256 feeCollectedWeightedY = feeCollectedY.mul(FEE_COLLECTED_WEIGHT).div(1e18);
+
+realXYs.lowestPrice.realX += feeCollectedWeightedX;     // ⚠️ the borrower can create these fees
+realXYs.lowestPrice.realY += feeCollectedWeightedY;
+```
+([TokenizedUniswapV3Position.sol:1391-1418](sources/TokenizedUniswapV3Position_a68F60/TokenizedUniswapV3Position.sol#L1391-L1418))
+
+### 2. `canBorrow` trusts these numbers
+
+```solidity
+CollateralMath.PositionObject memory positionObject = _getPositionObjectAmounts(tokenId, debtX, debtY);
+return !positionObject.isLiquidatable();
+```
+([ImpermaxV3Collateral.sol:969-980](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol#L969-L980))
+
+### 3. Bad debt is erased
+
+```solidity
 function restructureBadDebt(uint tokenId) external nonReentrant {
-    CollateralMath.PositionObject memory positionObject = _getPositionObject(tokenId);
     uint postLiquidationCollateralRatio = positionObject.getPostLiquidationCollateralRatio();
     require(postLiquidationCollateralRatio < 1e18, "ImpermaxV3Collateral: NOT_UNDERWATER");
     IBorrowable(borrowable0).restructureDebt(tokenId, postLiquidationCollateralRatio);
-    IBorrowable(borrowable1).restructureDebt(tokenId, postLiquidationCollateralRatio);
-
-    blockOfLastRestructureOrLiquidation[tokenId] = block.number;
-    emit RestructureBadDebt(tokenId, postLiquidationCollateralRatio);
-}
 ```
-[ImpermaxV3Collateral.sol:982-992](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol#L982-L992)
-
-`getPostLiquidationCollateralRatio = collateralValue / (debtValue * liquidationPenalty)`
-([:866-870](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol#L866-L870)). Once the
-attacker borrowed the whole pool, the debt value exceeded the position's penalty-adjusted collateral,
-so the ratio fell below `1e18` and `restructureBadDebt` became callable on the attacker's *own* loan.
-
-### 2. `restructureDebt` — decrements debt accounting only, never moves cash
-
-```solidity
-// ImpermaxV3Borrowable.sol
-function restructureDebt(uint tokenId, uint reduceToRatio) public nonReentrant update accrue {
-    require(msg.sender == collateral, "ImpermaxV3Borrowable: UNAUTHORIZED");
-    require(reduceToRatio < 1e18, "ImpermaxV3Borrowable: NOT_UNDERWATER");
-
-    uint _borrowBalance = borrowBalance(tokenId);
-    if (_borrowBalance == 0) return;
-    uint repayAmount = _borrowBalance.sub(_borrowBalance.mul(reduceToRatio).div(1e18));
-    (uint accountBorrowsPrior, uint accountBorrows, uint _totalBorrows) =
-        _updateBorrow(tokenId, 0, repayAmount);   // ⚠️ decreases principal + totalBorrows; no token transfer
-    ...
-}
-```
-[ImpermaxV3Borrowable.sol:1103-1113](sources/ImpermaxV3Borrowable_5d93f2/ImpermaxV3Borrowable.sol#L1103-L1113)
-
-The haircut reduces both the position's `principal` and the global `totalBorrows`
-([:1046-1060](sources/ImpermaxV3Borrowable_5d93f2/ImpermaxV3Borrowable.sol#L1046-L1060)) — but the
-forgiven WETH is *never reclaimed from the borrower*. It is simply written off the books.
-
-### 3. Share price treats outstanding debt as fully recoverable
-
-```solidity
-// ImpermaxV3Borrowable.sol
-function exchangeRate() public accrue returns (uint) {
-    uint _totalSupply = totalSupply;
-    uint _actualBalance = totalBalance.add(totalBorrows);   // ⚠️ cash + debt
-    if (_totalSupply == 0 || _actualBalance == 0) return initialExchangeRate;
-    uint _exchangeRate = _actualBalance.mul(1e18).div(_totalSupply);
-    return _mintReserves(_exchangeRate, _totalSupply);
-}
-```
-[ImpermaxV3Borrowable.sol:1009-1015](sources/ImpermaxV3Borrowable_5d93f2/ImpermaxV3Borrowable.sol#L1009-L1015)
-
-### 4. Collateral valuation counts un-reinvested Uniswap V3 fees at full weight
-
-```solidity
-// TokenizedUniswapV3Position.sol — getPositionData()
-(uint256 feeCollectedX, uint256 feeCollectedY) = _getFeeCollected(position, pool);
-...
-realXYs.currentPrice.realX += feeCollectedX;   // ⚠️ full (un-weighted) fee added to current-price collateral
-realXYs.currentPrice.realY += feeCollectedY;
-```
-[TokenizedUniswapV3Position.sol:1391-1414](sources/TokenizedUniswapV3Position_a68F60/TokenizedUniswapV3Position.sol#L1391-L1414)
-
-`feeCollected` is `(feeGrowthInsideNow - feeGrowthInsideSnapshot) * liquidity / 2^128`
-([:1368-1377](sources/TokenizedUniswapV3Position_a68F60/TokenizedUniswapV3Position.sol#L1368-L1377)). By
-wash-trading through the pool the attacker pumps `feeGrowthInside`, inflating the position's
-*current-price* collateral value (used by `canBorrow`) so the loan passes the borrow check.
+([ImpermaxV3Collateral.sol:982-992](sources/ImpermaxV3Collateral_c1D49f/ImpermaxV3Collateral.sol#L982-L992))
 
 ---
 
 ## Root cause — why it was possible
 
-The protocol assumed `restructureBadDebt` would only ever be used on **third-party** insolvent loans,
-socialising the loss across lenders who are *different actors* than the borrower. Two design facts
-break that assumption:
+**The borrower could create collateral for free.** In a normal pool, trading fees go to many liquidity providers, so it is
+expensive to create them. In this pool the attacker owned more than 99.99% of the liquidity
+([output.txt:138](output.txt), [output.txt:5779](output.txt)). Each trade cost 0.02%, and the attacker received it back.
 
-1. **Lender and borrower are not separated, and `restructureBadDebt` is permissionless.** Nothing
-   stops one actor from being the dominant lender (owning most of `totalSupply`) *and* the borrower of
-   a self-crafted position. By forgiving its own debt, the attacker shifts value from the lender pool
-   (which it owns the shares of) into its own pocket as the borrower — but because it owns the shares,
-   it captures the "socialised loss" itself, twice.
+**The same fees had two different values.**
 
-2. **The debt write-off is purely an accounting decrement, while shares still redeem at
-   `(cash + debt)/supply`.** When the attacker borrows the whole pool, `totalBalance → 0` and
-   `totalBorrows → 201.59 WETH`, so shares keep their value. After `restructureDebt` writes
-   `totalBorrows` down by ~141 WETH *without any cash leaving the borrower*, the only thing the
-   attacker has to repay to clear the loan is the reduced 60.09 WETH. It then redeems its shares for
-   60.09 WETH of real cash. The net effect: the attacker borrowed 201.59 WETH, kept the forgiven
-   ~141 WETH on the books as gone, repaid only 60.09 WETH, and still redeemed 60.09 WETH of pool
-   cash — pocketing the gap.
+| | Fees not collected | After `reinvest()` |
+|---|---:|---:|
+| What it is | 388,058.87 USDC | a slightly bigger position |
+| Value for Impermax, at the real price | about 214 WETH | about **1.2 WETH** |
 
-The Uni-V3 fee inflation (item 4 above) is the *enabler* that lets a thinly-funded LP position borrow
-the whole pool in the first place; the **value extraction** is the self-restructure + share-redeem
-asymmetry.
+`reinvest()` works with the price of the Uniswap pool. The attacker had moved this price extremely far away. At this
+price, 388,058 USDC buy only a very small addition to the position. Impermax values it at the real price and sees almost
+nothing.
 
-In short: **`restructureBadDebt` lets a borrower who is also a lender mint a "loss" out of thin air
-and then collect that loss as a lender** — a closed-loop, self-liquidation debt wipe.
+So the loan looked safe, and one call later it was bad debt. The money wasn't lost: at the end the attacker closed the
+position in the same strange pool and got their USDC back.
+
+### What is not the cause
+
+- **`restructureBadDebt()` is public.** It does what it was built for: it recognizes a loss that already exists. Without the
+  fee collateral, the attacker could never borrow so much.
+- **The attacker was both a lender and a borrower.** They deposited 167 WETH only to make the loan big enough to become bad debt.
+  As a lender they lost about 107 WETH, as a borrower they won 141.5 WETH. The difference, 34.6 WETH, came from the other lenders.
+- **The price oracle.** The Chainlink price was correct during the whole attack.
 
 ---
 
 ## Preconditions
 
-- A flash-loan source for the deposit + borrow working capital. The attacker used **Morpho**
-  flash loans for both 10,544.81 WETH and 22,539,727.99 USDC, repaid in the same tx (0 fee).
-- The market's `restructureBadDebt` is reachable and the position can be pushed underwater
-  (`postLiquidationCollateralRatio < 1e18`). Borrowing the entire pool against a fee-inflated position
-  achieves this.
-- A Uniswap V3 pool with non-trivial liquidity to wash-trade through so the LP position accrues enough
-  fees to pass `canBorrow`. (Fees paid on wash trades are tiny relative to the pool drained.)
-- The attacker owns the bulk of the lending pool shares (achieved by pre-depositing 166.99 WETH).
-
-No special privileges, no oracle manipulation, no admin keys.
+- A Uniswap V3 pool that Impermax accepts and where one person can own almost all liquidity. The 0.002% pool was nearly empty.
+- A flash loan. The attacker used 10,545 WETH and 22.5M USDC from Morpho, without a fee.
+- WETH in the lending pool.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures are taken directly from [output.txt](output.txt). WETH = 18 dec, USDC = 6 dec.
-`tokenId = 255`. The Borrowable WETH market is `0x5d93…`; the underlying Uni-V3 pool is `0x1C45…`.
-
-| # | Step | Trace evidence | Effect |
-|---|------|----------------|--------|
-| 0 | **Flash-loan WETH** 10,544.81 WETH from Morpho; re-enter `onMorphoFlashLoan` and **flash-loan USDC** 22,539,727.99 USDC | [output.txt:21-47](output.txt#L21) | Working capital, repaid at the very end. |
-| 1 | **Seed the Uni-V3 pool & build the LP**: `swap` 1,000 USDC→WETH; `pool.mint(-196216,-102028, 3.315e15 liq)`; `Position.mint()` → tokenId 255; `transferFrom` NFT → Collateral; `Collateral.mint(255)` | [output.txt:48-190](output.txt#L48) | Attacker now owns a self-crafted LP collateral position. |
-| 2 | **Wash-trade 100+ times** through `0x1C45…` (`swap` true ↔ false, ±19.4k–400k units each), plus `Position.reinvest(255)` | [ImpermaxV3_exp.sol:69-114](test/ImpermaxV3_exp.sol#L69-L114) | Inflates the position's accrued Uni-V3 fees → inflated `getPositionData` collateral value. |
-| 3 | **Pre-deposit as a lender**: `WETH.transfer(0x5d93…, 166.988 WETH)` then `Borrowable.mint()` → **164.75 WETH of pool shares** | [output.txt:6049-6077](output.txt#L6049) | Attacker owns essentially the whole WETH lending pool. `AccrueInterest` shows `totalBorrows = 76.01 WETH`, pool cash `= 201.59 WETH`. |
-| 4 | **Borrow the entire pool**: `Borrowable.borrow(255, attacker, 201.595 WETH)` | [output.txt:6080-6147](output.txt#L6080) | Pool cash → **0**; `canBorrow` passes thanks to the fee-inflated collateral. Loan recorded as `totalBorrows`. |
-| 5 | **`Collateral.restructureBadDebt(255)`** → `Borrowable.restructureDebt(255, 0.298e18)` | [output.txt:6257-6321](output.txt#L6257) | `postLiquidationCollateralRatio = 0.298…` (< 1e18). Debt **written down from 201.595 → 60.090 WETH** (≈70% haircut). **No cash returned.** |
-| 6 | **Repay reduced debt**: `WETH.transfer(0x5d93…, 60.090 WETH)`, then `borrow(255, …, 0)` to settle | [output.txt:6322-6347](output.txt#L6322) | Loan principal cleared by repaying only the haircut amount. |
-| 7 | **Redeem the LP**: `Collateral.redeem(…,255,1e18)` + `Position.redeem(…,255)` | [output.txt:6348-6396](output.txt#L6348) | Burns the LP, returns the underlying liquidity back to the attacker. |
-| 8 | **Redeem the lender shares**: `Borrowable.transfer(self, 120.92 shares)` then `Borrowable.redeem()` → **60.090 WETH** | [output.txt:6487-6512](output.txt#L6487) | Shares redeem at the inflated exchange rate; `redeemAmount = 60.090323368960112162 WETH`. |
-| 9 | **Final clean-up swap** on the 0.05% pool (`0xd0b5…`), then **repay both Morpho flash loans** | [output.txt:6514-6566](output.txt#L6514) | USDC flash loan repaid in full (only 20,000 wei USDC dust left); WETH flash loan repaid; attacker keeps the WETH surplus. |
+| # | Step | Amount | Trace |
+|---|---|---:|---|
+| 1 | Two flash loans | 10,544.81 WETH, 22,539,727.99 USDC | [output.txt:21](output.txt), [output.txt:37](output.txt) |
+| 2 | Move the price of the empty pool far away | 1,000 USDC | [output.txt:73](output.txt) |
+| 3 | Create the position and give it to Impermax as collateral | number 255 | [output.txt:138-192](output.txt) |
+| 4 | Swap 100 times in both directions | 19.4M USDC each time | [output.txt:5779-5809](output.txt) |
+| 5 | The value of the position with 95% of the fees | 60.12 WETH + 368,655.93 USDC | [output.txt:6048](output.txt) |
+| 6 | Deposit WETH as a lender | 166.988 WETH | [output.txt:6063](output.txt) |
+| 7 | Borrow everything | 201.595 WETH | [output.txt:6080-6147](output.txt) |
+| 8 | `reinvest()`: the fees go into the position | 388,058.87 USDC | [output.txt:6187-6229](output.txt) |
+| 9 | `restructureBadDebt()`: only 29.8% of the debt stays | 201.595 → 60.090 WETH | [output.txt:6257-6323](output.txt) |
+| 10 | Repay the rest | 60.090 WETH | [output.txt:6324](output.txt) |
+| 11 | Close the position | 0.27 WETH + 20,388,137 USDC | [output.txt:6412](output.txt) |
+| 12 | Withdraw as a lender: all WETH that is there | 60.090 WETH | [output.txt:6501](output.txt) |
 
 ### Borrowable WETH accounting (the core of the theft)
 
-| Quantity | WETH |
+| Lending pool | WETH |
 |---|---:|
-| Pre-deposited (mint)        | 166.988030575033714385 |
-| Borrowed (whole pool)       | 201.595425653150513986 |
-| Debt after `restructureBadDebt` | 60.090323578407036263 |
-| Repaid to clear loan        | 60.090323578407036263 |
-| Redeemed for shares         | 60.090323368960112162 |
-| **Net out of Borrowable** = borrowed − predeposit − repaid + redeemed | **≈ +34.61** |
-
-The ~70% debt haircut (≈ 141.5 WETH forgiven) is the value the attacker created; the share redemption
-lets it collect the pool's residual cash on top, netting roughly the difference.
+| Before the attack | 34.607 |
+| Deposit of the attacker | +166.988 |
+| Loan | −201.595 |
+| Repayment | +60.090 |
+| Withdrawal | −60.090 |
+| **After the attack** | **0.000** |
 
 ### Profit accounting
 
-| Asset | Net to attacker |
+| Asset | Profit |
 |---|---:|
-| WETH (final balance, after repaying both flash loans) | **34.596457749437561713 WETH** |
-| USDC | +0.020000 USDC (dust) |
+| WETH | **34.5965** |
+| USDC | 0.02 |
 
-At the trace's Chainlink WETH price of **$1,809.69**, that is **≈ $62.6k** from this WETH-pool run.
-QuillAudits/SlowMist report the full incident at **~$300k** — the live attack applied the same
-self-restructure primitive at larger size / across the paired pools.
+At $1,809.69 per WETH this is about **$62,600**. The whole incident cost about $300K, because the attacker used the same trick
+on more pools.
 
 ---
 
@@ -264,136 +187,63 @@ self-restructure primitive at larger size / across the paired pools.
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Attacker contract
-    participant M as Morpho
-    participant U as UniV3 pool 0x1C45
-    participant P as TokenizedPosition
-    participant C as ImpermaxV3Collateral
-    participant B as ImpermaxV3Borrowable WETH
+    participant A as Attacker
+    participant U as Uniswap pool (0.002%)
+    participant N as Position contract
+    participant I as Impermax
 
-    A->>M: flashLoan 10,544.81 WETH
-    M-->>A: WETH
-    A->>M: flashLoan 22,539,727.99 USDC (nested)
-    M-->>A: USDC
-
-    rect rgb(255,243,224)
-    Note over A,P: Step 1-2 build & inflate self-owned LP
-    A->>U: mint LP range + 100x wash swaps
-    A->>P: Position.mint() -> tokenId 255
-    A->>C: transfer NFT + Collateral.mint(255)
-    Note over P: accrued Uni-V3 fees inflate getPositionData value
+    A->>U: add almost all liquidity
+    A->>I: position as collateral
+    loop 100 times
+        A->>U: swap 19.4M USDC there and back
+        U-->>N: fees for the attacker's position
     end
-
-    rect rgb(232,245,233)
-    Note over A,B: Step 3 become the dominant lender
-    A->>B: transfer 166.99 WETH + mint()
-    B-->>A: 164.75 WETH of pool shares
-    Note over B: cash 201.59 WETH / totalBorrows 76.01
-    end
-
-    rect rgb(227,242,253)
-    Note over A,B: Step 4 borrow the whole pool
-    A->>B: borrow(255, 201.595 WETH)
-    B->>C: canBorrow(255) -> true (fee-inflated collateral)
-    B-->>A: 201.595 WETH
-    Note over B: cash -> 0#59; debt = 201.595 WETH
-    end
-
     rect rgb(255,235,238)
-    Note over A,C: Step 5 the exploit - forgive own debt
-    A->>C: restructureBadDebt(255)
-    C->>B: restructureDebt(255, 0.298e18)
-    Note over B: debt 201.595 -> 60.090 WETH (no cash returned)
+    I->>N: what is the position worth?
+    N-->>I: 60 WETH + 368,656 USDC of fees
+    I-->>A: lend 201.6 WETH
     end
-
-    rect rgb(243,229,245)
-    Note over A,B: Step 6-8 settle cheap, redeem everything
-    A->>B: repay 60.090 WETH + borrow(255,0) to clear
-    A->>C: redeem(255) + Position.redeem(255)
-    A->>B: redeem() shares -> 60.090 WETH
-    end
-
-    A->>M: repay USDC + WETH flash loans
-    Note over A: keeps +34.60 WETH (honest depositors' liquidity)
+    A->>N: reinvest(): the fees count as 1.2 WETH now
+    A->>I: restructureBadDebt()
+    I->>I: debt 201.6 → 60.09 WETH
+    A->>I: repay 60.09 WETH
+    I-->>A: position with all fees
 ```
 
-### Borrowable state evolution (WETH market)
-
-```mermaid
-flowchart TD
-    S0["Stage 0 - before<br/>cash 201.59 WETH | debt(255) 0 | attacker shares 0"]
-    S1["Stage 1 - after mint deposit<br/>cash 201.59 WETH | attacker shares 164.75<br/>(attacker owns ~all of pool)"]
-    S2["Stage 2 - after borrow(255, 201.59)<br/>cash 0 | debt(255) 201.59 WETH<br/>exchangeRate kept high (debt counts as recoverable)"]
-    S3["Stage 3 - after restructureBadDebt<br/>debt(255) 60.09 WETH | totalBorrows -141.5<br/>no cash moved - pure write-off"]
-    S4["Stage 4 - after repay 60.09 + clear loan<br/>cash 60.09 WETH | debt(255) 0"]
-    S5["Stage 5 - after share redeem<br/>cash ~0 | attacker +60.09 WETH<br/>net +34.60 WETH vs all inflows"]
-
-    S0 -->|"deposit 166.99 WETH, mint shares"| S1
-    S1 -->|"borrow entire pool"| S2
-    S2 -->|"restructureBadDebt: 70% haircut"| S3
-    S3 -->|"repay only the reduced debt"| S4
-    S4 -->|"redeem shares at inflated rate"| S5
-
-    style S3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S5 fill:#c8e6c9,stroke:#2e7d32
-```
-
-### Where the value leaks (debt-vs-cash asymmetry)
+### The value of the collateral
 
 ```mermaid
 flowchart LR
-    subgraph Borrow["After borrow"]
-        D1["totalBorrows = 201.59 WETH<br/>pool cash = 0<br/>shares still priced on (cash+debt)"]
-    end
-    subgraph Restr["After restructureBadDebt"]
-        D2["totalBorrows = 60.09 WETH<br/>141.5 WETH forgiven<br/>NO cash reclaimed from borrower"]
-    end
-    Borrow -->|"self-forgive own debt"| Restr
-    D2 -->|"repay 60.09 (cheap) and<br/>redeem shares for 60.09 cash"| Leak(["Attacker keeps the<br/>forgiven WETH<br/>(honest LPs' liquidity)"])
+    S["Position<br/>60 WETH"] --> F["After 200 swaps<br/>60 WETH + 214 WETH of fees"]
+    F --> L["Loan: 201.6 WETH"]
+    L --> R["After reinvest()<br/>61 WETH"]
+    R --> D["Bad debt<br/>141.5 WETH erased"]
 
-    style D2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Leak fill:#c8e6c9,stroke:#2e7d32
+    style F fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style D fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Why each magic number
 
-- **`borrowWETH_amount = 10,544.81 WETH` / `borrowUSDC_amount = 22,539,727.99 USDC`** — Morpho flash-loan
-  sizes chosen to cover (a) the 166.99 WETH lender pre-deposit, (b) the WETH used to seed/wash-trade the
-  Uni-V3 LP and pay swap fees, and (c) the USDC used in the wash trades. Both are repaid in full at the end.
-- **100-iteration wash-swap loop (`±19.4k` units)** — enough cumulative Uni-V3 fee accrual to inflate the
-  position's `getPositionData` value above the borrow threshold for the whole pool, while the fees actually
-  paid stay tiny.
-- **`safetyMarginSqrt = 1.18321596e18`** — the market's safety margin used by `getPositionData`/`canBorrow`.
-- **`reduceToRatio = 0.298073…e18`** — *computed by the protocol* as `getPostLiquidationCollateralRatio`,
-  not chosen by the attacker; it is what determines the 70% haircut (`repay = debt·(1 − ratio)`).
-- **`166.988 WETH` pre-deposit** — sized so the attacker owns the dominant share of the WETH pool, so the
-  forgiven debt is recaptured through its own shares.
+- **19.4M USDC per swap, 100 pairs.** The fee is 0.02%. 19.4M × 100 × 0.02% = 388,000 USDC of fees.
+- **Range −196216 to −102028.** The real price is at about −201,300, below this range. So the position is pure WETH for
+  Impermax. The first swap moves the pool to −102035, the other end of the range ([output.txt:73](output.txt)).
+- **166.988 WETH as a lender.** With this deposit the pool has 201.6 WETH to lend. The pool's own 34.6 WETH would not be
+  enough: such a loan is smaller than the 60 WETH of real collateral and never becomes bad debt.
+- **0.298.** The protocol calculates this number: the collateral divided by the debt.
 
 ---
 
 ## Remediation
 
-1. **Never allow a borrower to restructure their own debt, and gate the price-of-loss.** Disallow
-   `restructureBadDebt` when the caller (or the position's beneficiary) is also a material lender in the
-   same market, or require a meaningful time delay / different actor between borrow and restructure.
-   The `blockOfLastRestructureOrLiquidation` flag already exists — extend it so a position cannot be
-   borrowed-against and restructured in the **same block/transaction**.
-2. **Make debt write-offs symmetric with cash.** A bad-debt restructure socialises a loss; it must only be
-   reachable for *genuinely* under-collateralised loans and must not be exploitable by a lender capturing
-   that socialised loss via their own shares. Consider charging the restructured shortfall to a reserve /
-   insurance fund rather than silently reducing `totalBorrows` against live depositor cash.
-3. **Do not let transient Uniswap V3 fees inflate borrow power.** `getPositionData` adds *un-reinvested*
-   accrued fees to the current-price collateral at full weight, which wash trading can pump. Apply the
-   `FEE_COLLECTED_WEIGHT` discount to the current-price branch too, or exclude un-claimed fees from
-   borrow-capacity entirely (count them only on redemption).
-4. **Add a same-block borrow→restructure→redeem guard.** The whole attack happens in one transaction by
-   composing borrow + restructure + redeem; a per-position cooldown across these state transitions removes
-   the closed-loop primitive.
-5. **Separate share value from outstanding debt during stress.** Pricing shares at `(cash + debt)/supply`
-   means a debt write-off must immediately and proportionally reduce share value; ensure `restructureDebt`
-   updates the redemption price so a self-restructuring lender cannot redeem at the pre-haircut rate.
+1. **Don't count uncollected fees as collateral.** Impermax did this after the attack.
+2. **Never accept value that the borrower can create.** Fees, rewards and donations in a small pool belong to this group.
+3. **Accept only pools with enough liquidity from other people.** In an empty pool, one user controls the price and the fees.
+4. **Check the loan again after `reinvest()`.** A public function should not turn a safe loan into bad debt.
+5. **Don't allow borrowing and `restructureBadDebt()` in one block.** Real bad debt doesn't appear in the same transaction as the
+   loan.
 
 ---
 
@@ -452,9 +302,8 @@ its 34.61 WETH and its debt book.
 **Provenance.** Impermax's own changes to `TokenizedUniswapV3Position` after the incident (links
 above). The same commit series also removed `reinvest()` and the stored unclaimed fees and added a
 manual `claim()`; those are not needed to remove this cause and are left out. Third-party analyses
-(Verichains, QuillAudits) name the same cause, uncollected fees valued as collateral. Remediation
-item 3 above suggests applying the 95% weight to the current-price amounts as well; that alone
-would not have stopped this run, because `canBorrow()` already checks the lowest and highest prices,
+(Verichains, QuillAudits) name the same cause, uncollected fees valued as collateral. Applying the 95% weight to the current-price
+amounts as well would not have stopped this run, because `canBorrow()` already checks the lowest and highest prices,
 which carried the 95%-weighted fees. Impermax removed the fees at every price.
 
 **Verified with Foundry.** The patched source ([patch/src/TokenizedUniswapV3Position.sol](patch/src/TokenizedUniswapV3Position.sol))

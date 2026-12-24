@@ -1,12 +1,14 @@
-# Rari Capital / Fei Protocol Fuse Exploit — Mis-Configured Collateral Oracle (USDC Priced Off the ETH/USD Chainlink Feed)
+# Rari Capital / Fei Protocol Fuse Exploit — Reentrancy in `borrow()`: ETH Sent Before the Debt Is Recorded
 
-> **Vulnerability classes:** vuln/oracle/wrong-feed
+> **Vulnerability classes:** vuln/reentrancy/cross-contract · vuln/logic/incorrect-order-of-operations
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at [this project folder](.).
-> Full verbose trace: [output.txt](output.txt). Verified vulnerable source (the Fuse Pool 127
-> Comptroller that prices collateral): [sources/Comptroller_E16DB3/Comptroller.sol](sources/Comptroller_E16DB3/Comptroller.sol),
-> with the cToken mint/borrow plumbing in
+> Full verbose trace: [output.txt](output.txt). Vulnerable source: `CToken.borrowFresh()` and
+> `CEther.doTransferOut()`, both bundled in
 > [sources/CEtherDelegator_26267e/CEtherDelegator.sol](sources/CEtherDelegator_26267e/CEtherDelegator.sol).
+> The function re-entered is `exitMarket()` in
+> [sources/Comptroller_E16DB3/Comptroller.sol](sources/Comptroller_E16DB3/Comptroller.sol).
+> Both files are verified-source JSON bundles; line numbers below refer to the Solidity file inside.
 
 ---
 
@@ -14,225 +16,199 @@
 
 | | |
 |---|---|
-| **Loss** | ~**$80M** total across the exploited Fuse pools (documented industry figure for the Apr 30 2022 Rari/Fei incident). This PoC isolates the **Pool 127** leg, in which **1,977 ETH** (~**$6.97M** at the trace's ETH/USD of \$3,526.06) is borrowed out of the fETH market against mis-priced USDC collateral. |
-| **Vulnerable contract** | Rari Fuse **Pool 127** Comptroller (Unitroller) — [`0x3f2D1BC6D02522dbcdb216b2e75eDDdAFE04B16F`](https://etherscan.io/address/0x3f2D1BC6D02522dbcdb216b2e75eDDdAFE04B16F#code); its `MasterPriceOracle` (`0xe10242…1493`) priced the pool's **USDC** market off the **ETH/USD** Chainlink feed. |
-| **Victim markets** | fETH-127 [`0x26267e41CeCa7C8E0f143554Af707336f27Fa051`](https://etherscan.io/address/0x26267e41CeCa7C8E0f143554Af707336f27Fa051) (drained of all 1,977 ETH) and fUSDC-127 [`0xEbE0d1cb6A0b8569929e062d67bfbC07608f0A47`](https://etherscan.io/address/0xEbE0d1cb6A0b8569929e062d67bfbC07608f0A47) (collateral minted into). |
+| **Loss** | ~**$80M** total across the exploited Fuse pools (documented industry figure for the Apr 30 2022 Rari/Fei incident). This PoC isolates the **Pool 127** leg, in which **1,977 ETH** (~**$5.6M** at the ~\$2,836 per ETH implied by the pool's own oracle) is borrowed and the collateral behind it is taken back. |
+| **Vulnerable contract** | `CEtherDelegate`, the implementation behind the fETH-127 market — [`0xd77E28a1b9a9cFe1fc2EEE70E391C05d25853cbF`](https://etherscan.io/address/0xd77E28a1b9a9cFe1fc2EEE70E391C05d25853cbF#code). `borrowFresh()` sends the ETH before it writes the borrower's debt. |
+| **Function re-entered** | `exitMarket()` on the Pool 127 Comptroller (Unitroller) — [`0x3f2D1BC6D02522dbcdb216b2e75eDDdAFE04B16F`](https://etherscan.io/address/0x3f2D1BC6D02522dbcdb216b2e75eDDdAFE04B16F#code). It has no reentrancy guard. |
+| **Markets** | fETH-127 [`0x26267e41CeCa7C8E0f143554Af707336f27Fa051`](https://etherscan.io/address/0x26267e41CeCa7C8E0f143554Af707336f27Fa051) (drained of 1,977 of its 1,977.58 ETH) and fUSDC-127 [`0xEbE0d1cb6A0b8569929e062d67bfbC07608f0A47`](https://etherscan.io/address/0xEbE0d1cb6A0b8569929e062d67bfbC07608f0A47) (holds the collateral, then gives it back). |
 | **Flash-loan source** | Balancer Vault — [`0xBA12222222228d8Ba445958a75a0704d566BF2C8`](https://etherscan.io/address/0xBA12222222228d8Ba445958a75a0704d566BF2C8) (150,000,000 USDC, zero-fee). |
 | **Attacker (PoC)** | Attack contract (the Foundry test) [`0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496`](https://etherscan.io/address/0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496) — see [output.txt:1585](output.txt). The original on-chain attacker EOA/tx for the Apr 30 2022 incident is documented publicly; this PoC is a self-contained reproduction and does not embed it. |
 | **Attack tx / block / date** | Ethereum mainnet / block **14,684,813** / **Apr 30, 2022** ([output.txt:1576](output.txt)). |
-| **Chain** | Ethereum mainnet (Chainlink ETH/USD feed timestamp `1651284587` = Apr 30 2022 — [output.txt:2098](output.txt)). |
+| **Chain** | Ethereum mainnet. |
 | **Compiler / optimizer** | Verified sources compiled with **Solidity v0.5.17** (`+commit.d19bba13`), **optimizer enabled, 200 runs**, deployed as delegate-call proxies (Unitroller → Comptroller impl `0xe16db3…`; fUSDC → CErc20Delegate `0x67Db14…`; fETH → CEtherDelegate `0xd77E28…`). The PoC itself is compiled with **solc 0.8.34** ([output.txt:1](output.txt)). |
-| **Bug class** | **Oracle mis-configuration** — a Fuse money-market collateral oracle that returned the **wrong asset's** Chainlink price (USDC priced off the ETH/USD feed), letting a borrower over-collateralise with cheap stablecoins and borrow the pool's real ETH. |
+| **Bug class** | **Cross-contract reentrancy** — an ETH transfer hands control to the borrower while the debt is still unrecorded, and the borrower uses that moment to release its collateral through a different contract. |
 
 ---
 
 ## TL;DR
 
-Rari **Fuse** was a permissionless Compound fork: anyone could spin up an isolated lending "pool", and each pool's `Comptroller` priced every listed cToken's underlying through a pluggable `PriceOracle` (`oracle.getUnderlyingPrice(cToken)`). Pool 127's `MasterPriceOracle` was wired so that the **fUSDC-127 market read its price from the ETH/USD Chainlink aggregator** instead of a USDC/USD source. The trace shows this directly: when the Comptroller asks for USDC's price, the call chain descends into a Chainlink `EACAggregatorProxy` that returns the **ETH/USD** answer `352606520000000` (\$3,526.065), and `MasterPriceOracle.getUnderlyingPrice(fUSDC)` returns `352606520000000000000000000` ([output.txt:2098-2107](output.txt)). ETH, by contrast, is honestly priced at `1000000000000000000` (1e18 = \$1 in this pool's normalized units) ([output.txt:1949-1951](output.txt)).
-
-That single mis-configuration makes 1 USDC worth ~3,526× what it should be as collateral, so the attacker can manufacture enormous borrowing power from almost nothing:
+Rari **Fuse**, a fork of Compound, sent borrowed ETH to the borrower before it recorded the debt. During that transfer the borrower's contract got control, called `exitMarket()` to release its collateral, and kept both the ETH and the collateral.
 
 1. **Flash-borrow 150,000,000 USDC** from the Balancer Vault at **zero fee** ([output.txt:1585](output.txt), `getFlashLoanFeePercentage() → 0` at [output.txt:1590-1591](output.txt)).
-2. **Supply 15,000,000 USDC** (15e12 micro-USDC) into fUSDC-127 via `fusdc_127.mint(15_000_000_000_000)` and `enterMarkets([fUSDC])` to post it as collateral ([output.txt:1649](output.txt), [output.txt:1840](output.txt)). Mint receives `73,052,983,984,028` fUSDC and leaves 135M USDC idle in the attacker's balance ([output.txt:1768](output.txt), [output.txt:1830](output.txt)).
-3. **Borrow 1,977 ETH** from fETH-127 with `fETH_127.borrow(1977 ether)`. Because the USDC collateral is priced ~3,526× too high, the hypothetical-liquidity check in `getHypotheticalAccountLiquidityInternal` ([sources/Comptroller_E16DB3/Comptroller.sol#L834-L890](sources/Comptroller_E16DB3/Comptroller.sol#L834-L890)) sees a huge surplus and `borrowAllowed` returns `NO_ERROR` ([output.txt:1900](output.txt)). The `Borrow` event confirms `borrowAmount = 1,977 ETH` ([output.txt:2522](output.txt)).
-4. The ETH transfer into the attacker contract triggers its `receive()` → **`exitMarket(fUSDC)`** ([output.txt:2252-2262](output.txt)), removing the now-borrowed-against collateral from the liquidity picture so it can be redeemed.
-5. **Redeem the 15M USDC back** with `redeemUnderlying(15_000_000_000_000)` ([output.txt:2596](output.txt)), then **transfer 150,000,000 USDC back to the Balancer Vault** to close the flash loan ([output.txt:2716](output.txt), `USDC balance after repayying: 0`).
+2. **Supply 15,000,000 USDC** to fUSDC-127 and call `enterMarkets([fUSDC])` to post it as collateral ([output.txt:1649](output.txt), [output.txt:1840](output.txt)). This is real collateral, priced correctly at about 5,289 ETH before the collateral factor.
+3. **Borrow 1,977 ETH** from fETH-127 ([output.txt:1871](output.txt)). `borrowAllowed` approves it, and rightly so: at this point the loan is well covered.
+4. **`borrowFresh()` sends the ETH first.** `doTransferOut()` uses `call` with all remaining gas, so the attacker's `receive()` runs before the debt is written ([output.txt:2252](output.txt)).
+5. **Inside `receive()`, call `exitMarket(fUSDC)`** ([output.txt:2262](output.txt)). The Comptroller asks fETH-127 what the attacker owes and gets **0** ([output.txt:2460-2461](output.txt)). With no visible debt it removes the USDC from the collateral set and returns success ([output.txt:2513-2519](output.txt)).
+6. **Only now is the debt written.** `borrowFresh()` resumes, stores 1,977 ETH of debt and emits `Borrow` ([output.txt:2522](output.txt)). Nothing backs it any more.
+7. **Redeem the 15M USDC** ([output.txt:2596](output.txt)). fUSDC is no longer collateral, so `redeemAllowed` skips the liquidity check ([output.txt:2624](output.txt)). Then **repay the 150M USDC flash loan** ([output.txt:2705](output.txt)).
 
-Net result of this single pool: the attacker walks away with **1,977 ETH** while the flash loan is repaid in full and the fETH-127 pool is left with **0 ETH** ([output.txt:1569](output.txt)). At the trace's ETH/USD of \$3,526.06, that is **~$6.97M** from Pool 127 alone; the wider incident drained ~$80M across several similarly mis-configured pools.
+The attacker walks away with **1,977 ETH**, about **$5.6M**, and leaves behind a debt of the same size with no collateral. The same technique was used against several other Fuse pools that day, for ~$80M in total.
 
 ---
 
 ## Background — what Rari Fuse does
 
-Rari Capital (later merged into **Fei Protocol**) ran **Fuse**: a set of isolated, user-creatable lending pools built on the Compound v2 codebase. Each pool is a `Comptroller` (behind a `Unitroller` transparent proxy) plus a set of **cToken** markets (`CErc20Delegate` for ERC20s, `CEtherDelegate` for native ETH). Users `mint` cTokens by supplying an underlying asset (collateral), then `borrow` other underlyings against that collateral subject to a per-market `collateralFactorMantissa` and a global liquidity check.
+Rari Capital (later merged into **Fei Protocol**) ran **Fuse**: a set of isolated, user-creatable lending pools built on the Compound v2 codebase. Each pool is a `Comptroller` (behind a `Unitroller` proxy) plus a set of **cToken** markets (`CErc20Delegate` for ERC20s, `CEtherDelegate` for native ETH).
 
-The borrowing-power calculation lives in `Comptroller.getHypotheticalAccountLiquidityInternal`: for every market the account is in, it multiplies `(collateralFactor × exchangeRate × oraclePrice) × cTokenBalance` to get collateral value, and `oraclePrice × (borrows + effects)` to get liabilities; collateral must exceed liabilities or the borrow reverts with `INSUFFICIENT_LIQUIDITY`. **Every term is honest except `oraclePrice`** — which the Comptroller blindly trusts from the pool's configured `PriceOracle`. That trust is the entire attack surface.
+The two kinds of contract split the bookkeeping:
 
-On-chain parameters observed in the trace for Pool 127 (block 14,684,813):
+- **Each market stores its own debts.** What an account owes in ETH is `accountBorrows[account]` inside fETH-127.
+- **The Comptroller stores which markets count as collateral** for an account. To decide whether an action is safe, it calls `getAccountSnapshot(account)` on every market the account has entered and compares total collateral with total debt.
+
+So the Comptroller's decision is only as good as what each market reports at that moment. If a market has paid out a loan but not yet written it down, the Comptroller sees an account with no debt.
+
+Fuse already had some protection. After an earlier attack on another Compound fork, Rari added a pool-wide lock: every market function marked `nonReentrant(false)` also locks the Comptroller, so a borrower cannot enter *another market* during a transfer. The source comment says it "prevents pool-wide/cross-asset reentrancy exploits like AMP on Cream". The lock is only checked by market functions. `exitMarket()` belongs to the Comptroller, is called directly by users, and never looks at it.
+
+On-chain values observed in the trace for Pool 127 (block 14,684,813):
 
 | Parameter | Value | Source |
 |---|---|---|
-| fETH-127 ETH cash (before) | **1,977 ETH** (the whole reserve) | [output.txt:1564](output.txt) |
-| fETH-127 ETH cash (after) | **0 ETH** | [output.txt:1569](output.txt) |
-| Borrow amount | `19,770,000,000,000,000,000,000` wei = **1,977 ETH** | [output.txt:2522](output.txt) |
+| fETH-127 ETH cash (before) | `1,977,579,153,781,557,429,247` wei = **1,977.58 ETH** | [output.txt:1888](output.txt) |
+| fETH-127 ETH cash (after) | **0.58 ETH** (logged as `0`, whole ETH only) | [output.txt:1569](output.txt) |
+| Borrow amount | `1,977,000,000,000,000,000,000` wei = **1,977 ETH** | [output.txt:2522](output.txt) |
 | Mint into fUSDC-127 | `15,000,000,000,000` = **15,000,000 USDC** (6 dp) | [output.txt:1649](output.txt) |
 | fUSDC minted (`mintTokens`) | `73,052,983,984,028` | [output.txt:1768](output.txt) |
-| Balancer flash-loan amount | `150,000,000,000,000` = **150,000,000 USDC** | [output.txt:1585](output.txt) |
-| Balancer flash-loan fee | **0** (`getFlashLoanFeePercentage → 0`) | [output.txt:1590-1591](output.txt) |
-| Chainlink answer read for "USDC" | `352606520000000` (8 dp) = **\$3,526.065** — this is the **ETH/USD** feed | [output.txt:2098](output.txt) |
-| `MasterPriceOracle.getUnderlyingPrice(fUSDC-127)` | `352,606,520,000,000,000,000,000,000` | [output.txt:2104-2107](output.txt) |
-| `MasterPriceOracle.getUnderlyingPrice(fETH-127)` | `1,000,000,000,000,000,000` (1e18) | [output.txt:1949-1951](output.txt) |
-| USDC `decimals()` | **6** | [output.txt:2101-2103](output.txt) |
-| Chainlink round timestamp | `1651284587` = **Apr 30 2022** | [output.txt:2098](output.txt) |
+| Balancer flash loan / fee | **150,000,000 USDC** / **0** | [output.txt:1585-1591](output.txt) |
+| Chainlink USDC/ETH answer | `352,606,520,000,000` (18 dp) = **0.0003526 ETH per USDC**, so ETH ≈ \$2,836 | [output.txt:2098](output.txt) |
+| Oracle price of USDC | `352,606,520,000,000,000,000,000,000` (scaled by 1e30, because USDC has 6 decimals) | [output.txt:2104-2107](output.txt) |
+| Oracle price of ETH | `1,000,000,000,000,000,000` = **1 ETH** | [output.txt:1949-1951](output.txt) |
+| Attacker's ETH debt, as reported **inside** `receive()` | **0** | [output.txt:2460-2461](output.txt) |
+| Attacker's ETH debt after `borrow()` finishes | **1,977 ETH** | [output.txt:2522](output.txt) |
 
-The smoking gun is rows 8-9: the same Chainlink answer (`352606520000000`, the ETH/USD price) is what the pool returns as USDC's underlying price. USDC — a dollar stablecoin — is being valued at the price of one whole ether.
+Fuse prices everything in ETH, not dollars. The collateral is worth 15,000,000 × 0.0003526 ≈ **5,289 ETH**, so any collateral factor above about 37.4% covers a 1,977 ETH loan. The oracle worked correctly throughout.
 
 ---
 
 ## The vulnerable code
 
-### 1. The collateral-liquidity check blindly trusts `oracle.getUnderlyingPrice`
+### 1. `borrowFresh()` pays out before it records the debt (the root cause)
 
 ```solidity
-function getHypotheticalAccountLiquidityInternal(
-    address account,
-    CToken cTokenModify,
-    uint redeemTokens,
-    uint borrowAmount
-) internal view returns (Error, uint, uint) {
-    AccountLiquidityLocalVars memory vars;
-    uint oErr;
-
-    CToken[] memory assets = accountAssets[account];
-    for (uint i = 0; i < assets.length; i++) {
-        CToken asset = assets[i];
-        (oErr, vars.cTokenBalance, vars.borrowBalance, vars.exchangeRateMantissa) = asset.getAccountSnapshot(account);
-        if (oErr != 0) { return (Error.SNAPSHOT_ERROR, 0, 0); }
-        vars.collateralFactor = Exp({mantissa: markets[address(asset)].collateralFactorMantissa});
-        vars.exchangeRate    = Exp({mantissa: vars.exchangeRateMantissa});
-
-        // Get the normalized price of the asset
-        vars.oraclePriceMantissa = oracle.getUnderlyingPrice(asset);   // ← trusts the oracle, no sanity bound
-        if (vars.oraclePriceMantissa == 0) { return (Error.PRICE_ERROR, 0, 0); }
-        vars.oraclePrice = Exp({mantissa: vars.oraclePriceMantissa});
-
-        // Pre-compute a conversion factor from tokens -> ether (normalized price value)
-        vars.tokensToDenom = mul_(mul_(vars.collateralFactor, vars.exchangeRate), vars.oraclePrice);
-
-        vars.sumCollateral = mul_ScalarTruncateAddUInt(vars.tokensToDenom, vars.cTokenBalance, vars.sumCollateral);
-        vars.sumBorrowPlusEffects = mul_ScalarTruncateAddUInt(vars.oraclePrice, vars.borrowBalance, vars.sumBorrowPlusEffects);
-
-        if (asset == cTokenModify) {
-            vars.sumBorrowPlusEffects = mul_ScalarTruncateAddUInt(vars.tokensToDenom, redeemTokens, vars.sumBorrowPlusEffects);
-            vars.sumBorrowPlusEffects = mul_ScalarTruncateAddUInt(vars.oraclePrice, borrowAmount, vars.sumBorrowPlusEffects);
-        }
-    }
-
-    if (vars.sumCollateral > vars.sumBorrowPlusEffects) {
-        return (Error.NO_ERROR, vars.sumCollateral - vars.sumBorrowPlusEffects, 0);
-    } else {
-        return (Error.NO_ERROR, 0, vars.sumBorrowPlusEffects - vars.sumCollateral);
-    }
-}
-```
-([sources/Comptroller_E16DB3/Comptroller.sol#L834-L890](sources/Comptroller_E16DB3/Comptroller.sol#L834-L890))
-
-There is **no bound, no cross-check, and no staleness guard** on the value the oracle returns. `sumCollateral` scales linearly with `oraclePriceMantissa`, so an oracle that over-reports by ~3,526× inflates borrowing power by the same factor.
-
-### 2. `borrowAllowed` only checks "price is non-zero" — not that the price is *sane*
-
-```solidity
-function borrowAllowed(address cToken, address borrower, uint borrowAmount) external returns (uint) {
-    require(!borrowGuardianPaused[cToken], "borrow is paused");
-    if (!markets[cToken].isListed) { return uint(Error.MARKET_NOT_LISTED); }
+function borrowFresh(address payable borrower, uint borrowAmount) internal returns (uint) {
+    /* Fail if borrow not allowed */
+    uint allowed = comptroller.borrowAllowed(address(this), borrower, borrowAmount);
     ...
-    // Make sure oracle price is available
-    if (oracle.getUnderlyingPrice(CToken(cToken)) == 0) {
-        return uint(Error.PRICE_ERROR);
-    }
-    ...
-    // Perform a hypothetical liquidity check to guard against shortfall
-    (Error err, , uint shortfall) = getHypotheticalAccountLiquidityInternal(borrower, CToken(cToken), 0, borrowAmount);
-    if (err != Error.NO_ERROR) { return uint(err); }
-    if (shortfall > 0) { return uint(Error.INSUFFICIENT_LIQUIDITY); }
+    /////////////////////////
+    // EFFECTS & INTERACTIONS
+    // (No safe failures beyond this point)
+
+    doTransferOut(borrower, borrowAmount);                          // ← the borrower's code runs here
+
+    /* We write the previously calculated values into storage */
+    accountBorrows[borrower].principal = vars.accountBorrowsNew;    // ← the debt is recorded only now
+    accountBorrows[borrower].interestIndex = borrowIndex;
+    totalBorrows = vars.totalBorrowsNew;
+
+    emit Borrow(borrower, borrowAmount, vars.accountBorrowsNew, vars.totalBorrowsNew);
     return uint(Error.NO_ERROR);
 }
 ```
-([sources/Comptroller_E16DB3/Comptroller.sol#L376-L432](sources/Comptroller_E16DB3/Comptroller.sol#L376-L432))
+([CToken.sol#L755-L827](sources/CEtherDelegator_26267e/CEtherDelegator.sol): transfer at L812, debt at L815-L817)
 
-The only oracle gate is a non-zero check. Any positive number — even one three orders of magnitude wrong — passes.
+The order is inherited from Compound v2. There it is harmless for most assets, because a plain ERC-20 transfer does not call the recipient.
 
-### 3. The `oracle` is a single trusted field, set once per pool
-
-```solidity
-PriceOracle public oracle;          // ComptrollerStorage — one oracle per pool, trusted blindly
-...
-function _setPriceOracle(PriceOracle newOracle) public returns (uint) { ... }
-```
-([sources/Comptroller_E16DB3/Comptroller.sol → ComptrollerStorage.sol#L55](sources/Comptroller_E16DB3/Comptroller.sol); setter at L1022)
-
-Pool 127 pointed this field at a `MasterPriceOracle` whose configuration mapped the **fUSDC-127 market to the ETH/USD Chainlink aggregator**. The Compound-style architecture contains no defence against a pool admin simply wiring the wrong feed.
-
-### 4. The mint → borrow path that turns fake collateral into real ETH
+### 2. The ETH transfer gives the borrower full control
 
 ```solidity
-// CToken.mintFresh — supply USDC, receive fUSDC, post as collateral
-function mintFresh(address minter, uint mintAmount) internal returns (uint, uint) {
-    uint allowed = comptroller.mintAllowed(address(this), minter, mintAmount);
-    if (allowed != 0) { return (failOpaque(...), 0); }
-    ...
+function doTransferOut(address payable to, uint amount) internal {
+    // Send the Ether and revert on failure
+    (bool success, ) = to.call.value(amount)("");
+    require(success, "doTransferOut failed");
 }
 ```
-([sources/CEtherDelegator_26267e/CEtherDelegator.sol → CToken.sol#L511-L520](sources/CEtherDelegator_26267e/CEtherDelegator.sol))
+([CEther.sol#L136-L140](sources/CEtherDelegator_26267e/CEtherDelegator.sol))
+
+Compound's original `CEther` uses `to.transfer(amount)`, which passes 2,300 gas: enough to receive ETH, not enough to call the Comptroller. Fuse replaced it with `call`, which passes everything. That turned an unusual ordering into an exploitable one.
+
+### 3. `exitMarket()` is open during the transfer
 
 ```solidity
-// CToken.borrowFresh — the liquidity check at L757 is the only thing standing between
-// the attacker and the pool's cash; it calls borrowAllowed (section 2 above).
-function borrowFresh(address payable borrower, uint borrowAmount) internal returns (uint) {
-    uint allowed = comptroller.borrowAllowed(address(this), borrower, borrowAmount);
-    if (allowed != 0) { return failOpaque(...); }
+function exitMarket(address cTokenAddress) external returns (uint) {      // ← no reentrancy guard
+    CToken cToken = CToken(cTokenAddress);
+    (uint oErr, uint tokensHeld, uint amountOwed, ) = cToken.getAccountSnapshot(msg.sender);
+    require(oErr == 0, "exitMarket: getAccountSnapshot failed");
+
+    /* Fail if the sender has a borrow balance */
+    if (amountOwed != 0) { ... }          // debt in fUSDC only: 0
+
+    /* Fail if the sender is not permitted to redeem all of their tokens */
+    uint allowed = redeemAllowedInternal(cTokenAddress, msg.sender, tokensHeld);
+    if (allowed != 0) { ... }             // total debt across markets: also reads 0
+
     ...
-    uint cashPrior = getCashPrior();
-    if (cashPrior < borrowAmount) { return fail(Error.TOKEN_INSUFFICIENT_CASH, ...); }
-    ...
+    delete marketToExit.accountMembership[msg.sender];                    // ← the collateral is released
+```
+([Comptroller.sol#L172-L230](sources/Comptroller_E16DB3/Comptroller.sol))
+
+`redeemAllowedInternal` adds up what the account owes in every market it has entered. fETH-127 is one of them, and it reports the old value: zero.
+
+### 4. After that, redeeming needs no check at all
+
+```solidity
+/* If the redeemer is not 'in' the market, then we can bypass the liquidity check */
+if (!markets[cToken].accountMembership[redeemer]) {
+    return uint(Error.NO_ERROR);
 }
 ```
-([sources/CEtherDelegator_26267e/CEtherDelegator.sol → CToken.sol#L755-L772](sources/CEtherDelegator_26267e/CEtherDelegator.sol))
+([Comptroller.sol#L334-L337](sources/Comptroller_E16DB3/Comptroller.sol))
 
-Once the inflated collateral posts, `borrowAllowed` clears and `borrowFresh` happily hands over the pool's entire ETH reserve — `cashPrior` (1,977 ETH) ≥ `borrowAmount` (1,977 ETH) by construction.
+This shortcut is correct on its own: tokens that are not collateral may leave freely. It means that once `exitMarket()` has been fooled, the later redemption goes through even though the 1,977 ETH debt is on the books by then.
 
 ---
 
 ## Root cause — why it was possible
 
-A **money market that prices collateral from a single, admin-configurable oracle and performs no sanity/cross-oracle bound on the returned price.** Pool 127's oracle was misconfigured to read the **ETH/USD** Chainlink feed for the **USDC** market, so 1 USDC was valued at ~\$3,526 — i.e. ~1 ether — instead of ~\$1. The Compound-style liquidity math then mechanically translated that 3,526× collateral over-valuation into a 3,526× borrowing-power over-allowance, and `borrowFresh` drained the pool's genuine ETH. No re-entrancy, no flash-loan price manipulation of an AMM, and no code exploit of the cToken itself was required — the attacker simply called the ordinary `mint` → `enterMarkets` → `borrow` → `redeemUnderlying` flow against an oracle that lied.
+`borrowFresh()` breaks the Checks-Effects-Interactions rule. It checks the borrower, **interacts** by sending ETH, and only then writes the **effect**, the debt. Between those two steps the pool has paid out 1,977 ETH and has no record of it.
 
-Three factors compounded it:
+Three things had to be true together:
 
-1. **Permissionless pool creation.** Fuse let anyone stand up a pool and choose its `PriceOracle`. A wrong mapping (USDC → ETH/USD feed) survived into production with no review gate.
-2. **No price bound / deviation check.** `getHypotheticalAccountLiquidityInternal` and `borrowAllowed` accept any non-zero oracle answer. A dollar stablecoin returning a four-digit price raises no alarm.
-3. **Free flash capital.** Balancer's zero-fee flash loan let the attacker borrow 150M USDC to manufacture the collateral base, then repay it in the same transaction once the real asset (ETH) had been extracted — zero net capital at risk.
+1. **The debt is written after the transfer.** This is the bug. With the writes above `doTransferOut()`, everything below fails.
+2. **The transfer runs the borrower's code.** ETH sent with `call` and full gas does this. A `transfer()` with 2,300 gas would not.
+3. **A function that trusts the debt record stays open.** Fuse's locks covered the markets but not `exitMarket()` on the Comptroller. [CertiK's analysis](https://www.certik.com/resources/blog/revisiting-fei-protocol-incident) makes the same point about the earlier reentrancy fix.
+
+Each contract looks reasonable alone. The Comptroller asks the right question and the market answers it honestly from storage. The flaw is that storage is out of date for the length of one external call, and the attacker chooses what happens during that call.
 
 ---
 
 ## Preconditions
 
-- A Fuse pool whose `MasterPriceOracle` mis-maps a collateral market to the wrong Chainlink feed (here fUSDC-127 → ETH/USD). This is the sole root cause.
-- The pool must list a borrowable market with real, valuable reserves (fETH-127 held 1,977 ETH).
-- A deep, zero-/low-fee flash-loan source large enough to fund the collateral deposit. Balancer Vault supplied 150M USDC at 0 fee ([output.txt:1590-1591](output.txt)).
-- The attacker contract must accept ETH in `receive()`/`fallback()` so the borrowed ETH lands in a callback where it can `exitMarket` before redemption — the PoC's `receive()` calls `rari_Comptroller.exitMarket(address(fusdc_127))` ([Rari_exp.sol `receive()`](test/Rari_exp.sol)).
+- A Fuse pool whose ETH market runs this version of `CEtherDelegate`, with ETH available to borrow. fETH-127 held 1,977.58 ETH.
+- A second market in the same pool whose asset can serve as collateral (USDC here).
+- Enough collateral for a properly covered loan, for the length of one transaction. A flash loan supplies it: Balancer lent 150M USDC at 0 fee ([output.txt:1590-1591](output.txt)).
+- A borrower that is a contract, with a `receive()` function that calls `exitMarket()` ([Rari_exp.sol](test/Rari_exp.sol)).
+
+No price manipulation and no special permission are needed.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All amounts are raw wei as printed by the trace; human approximations in parentheses. USDC is 6 decimals, ETH is 18 decimals.
+USDC has 6 decimals, ETH has 18. "Debt on the books" is what fETH-127 reports for the attacker at that moment.
 
-| # | Step | Attacker USDC (6dp) | fUSDC-127 collateral | fETH-127 ETH (18dp) | Attacker ETH | Trace ref |
-|---|------|--------------------:|---------------------:|--------------------:|-------------:|-----------|
-| 0 | **Initial state.** PoC sends its own test ETH to the burn address so it starts with 0 ETH. fETH-127 holds its full reserve. | 0 | 0 | **1,977** (1.977e21) | 0 | [output.txt:1564-1565](output.txt) |
-| 1 | **Balancer flash-loan 150,000,000 USDC** (`Vault.flashLoan`, fee 0). | **150,000,000** (1.5e14) | 0 | 1,977 | 0 | [output.txt:1585](output.txt), [output.txt:1590-1591](output.txt), [output.txt:1605](output.txt) |
-| 2 | **`fusdc_127.accrueInterest()`** then **`fusdc_127.mint(15,000,000 USDC)`**. Pool receives 15M USDC; minter credited `73,052,983,984,028` fUSDC (`mintTokens`). | 135,000,000 (1.35e14) | 15,000,000 USDC | 1,977 | 0 | [output.txt:1649](output.txt), [output.txt:1768](output.txt), [output.txt:1830](output.txt) |
-| 3 | **`enterMarkets([fUSDC-127])`** — fUSDC now counts as collateral. | 135,000,000 | 15,000,000 (collateral) | 1,977 | 0 | [output.txt:1840](output.txt) |
-| 4 | **Oracle consulted during `borrowAllowed(fETH-127, 1977 ether)`.** `getUnderlyingPrice(fUSDC)` → Chainlink ETH/USD answer `352606520000000` → returned as `352606520000000000000000000`. ETH price = `1e18`. The (collateralFactor × exchangeRate × price) math shows a vast surplus → `shortfall == 0` → `NO_ERROR`. | 135,000,000 | 15,000,000 | 1,977 | 0 | [output.txt:1900](output.txt), [output.txt:2098-2107](output.txt), [output.txt:1949-1951](output.txt) |
-| 5 | **`fETH_127.borrow(1,977 ether)`** — `borrowFresh` sees `cashPrior 1,977 ETH ≥ borrowAmount 1,977 ETH` and emits `Borrow(borrowAmount 1977000000000000000000)`. The 1,977 ETH is sent to the attacker. | 135,000,000 | 15,000,000 | **0** | **1,977** | [output.txt:1871](output.txt), [output.txt:2522](output.txt), [output.txt:2546-2547](output.txt) |
-| 6 | **`receive()` callback fires** on the incoming ETH → **`exitMarket(fUSDC-127)`**, removing the collateral from the liquidity picture so it can be redeemed cleanly. | 135,000,000 | 15,000,000 (no longer "in market") | 0 | 1,977 | [output.txt:2252-2262](output.txt) |
-| 7 | **`fusdc_127.redeemUnderlying(15,000,000 USDC)`** — pulls the supplied USDC back. | **150,000,000** | 0 | 0 | 1,977 | [output.txt:2596](output.txt), [output.txt:2703](output.txt) |
-| 8 | **Transfer 150,000,000 USDC back to the Balancer Vault** to close the flash loan. | **0** | 0 | 0 | 1,977 | [output.txt:2716](output.txt) |
+| # | Step | Attacker USDC | USDC posted as collateral | Attacker ETH | Debt on the books | Trace ref |
+|---|------|--------------:|--------------------------:|-------------:|------------------:|-----------|
+| 0 | **Initial state.** The PoC sends its own test ETH to a burn address so it starts with 0. | 0 | 0 | 0 | 0 | [output.txt:1564-1565](output.txt) |
+| 1 | **Flash-loan 150,000,000 USDC** from Balancer, fee 0. | 150,000,000 | 0 | 0 | 0 | [output.txt:1585](output.txt), [output.txt:1605](output.txt) |
+| 2 | **`fusdc_127.mint(15,000,000 USDC)`**, then **`enterMarkets([fUSDC])`**. The attacker receives `73,052,983,984,028` fUSDC. | 135,000,000 | 15,000,000 | 0 | 0 | [output.txt:1649](output.txt), [output.txt:1768](output.txt), [output.txt:1840](output.txt) |
+| 3 | **`fETH_127.borrow(1,977 ether)`** calls `borrowAllowed`. Collateral of ~5,289 ETH before the collateral factor covers 1,977 ETH, so it returns 0 (allowed). | 135,000,000 | 15,000,000 | 0 | 0 | [output.txt:1871](output.txt), [output.txt:1900](output.txt) |
+| 4 | **`doTransferOut` sends 1,977 ETH** and the attacker's `receive()` starts. | 135,000,000 | 15,000,000 | **1,977** | **0** ⚠️ | [output.txt:2252](output.txt) |
+| 5 | **`exitMarket(fUSDC)` from inside `receive()`.** The Comptroller reads the fETH debt, gets 0, emits `MarketExited` and returns 0 (success). | 135,000,000 | **0** (still deposited, no longer collateral) | 1,977 | **0** ⚠️ | [output.txt:2262](output.txt), [output.txt:2460-2461](output.txt), [output.txt:2513-2519](output.txt) |
+| 6 | **`borrowFresh` resumes**, writes the debt and emits `Borrow`. | 135,000,000 | 0 | 1,977 | **1,977 ETH**, unbacked | [output.txt:2522](output.txt) |
+| 7 | **`fusdc_127.redeemUnderlying(15,000,000 USDC)`**. `redeemAllowed` returns early because fUSDC is not collateral. | 150,000,000 | 0 | 1,977 | 1,977 ETH | [output.txt:2596](output.txt), [output.txt:2624](output.txt), [output.txt:2667](output.txt) |
+| 8 | **Return 150,000,000 USDC** to Balancer. | 0 | 0 | 1,977 | 1,977 ETH | [output.txt:2705](output.txt) |
 
-**Final state:** fETH-127 is empty (0 ETH), the flash loan is repaid in full, and the attacker contract holds **1,977 ETH** — the pool's entire honest reserve — while posting and then withdrawing only 15M USDC of flash-borrowed capital that was never really at risk.
+The redemption happens after `borrow()` has finished, not inside `receive()`. It has to: `redeemUnderlying` is a market function, so the pool-wide lock would reject it during the borrow. `exitMarket()` is the one step that needs the stale debt, and the one step the lock does not cover.
 
 ### Profit / loss accounting (Pool 127 leg)
 
 | Item | Amount |
 |---|---:|
-| ETH gained (from fETH-127 borrow) | **+1,977.000 ETH** ([output.txt:2522](output.txt)) |
-| ETH cost (own capital spent) | 0 (test ETH was burned in step 0; flash loan repaid) |
-| USDC net (flash-borrowed = repaid) | 0 ([output.txt:2716](output.txt)) |
-| **Net profit (this PoC)** | **+1,977 ETH ≈ \$6.97M** at ETH/USD \$3,526.06 ([output.txt:2098](output.txt)) |
-| fETH-127 ETH balance after | **0** ([output.txt:1569](output.txt)) |
+| ETH gained | **+1,977 ETH** ([output.txt:2522](output.txt)) |
+| Own capital spent | 0 (flash loan repaid, fee 0) |
+| USDC net | 0 ([output.txt:2705](output.txt)) |
+| **Net profit** | **+1,977 ETH ≈ \$5.6M** at ~\$2,836 per ETH ([output.txt:2098](output.txt)) |
+| Left behind | 1,977 ETH of debt with no collateral |
 
-The PoC does not emit a single numeric "profit" assertion; its profitability is demonstrated by the post-attack balances it logs: `ETH Balance of fETH_127_Pool after borrowing: 0` and `ETH Balance of me after borrowing: 1977` ([output.txt:1569-1570](output.txt)). The documented total loss across all exploited Fuse pools that day was ~\$80M.
+The PoC shows the result through the balances it logs: `ETH Balance of fETH_127_Pool after borrowing: 0` and `ETH Balance of me after borrowing: 1977` ([output.txt:1569-1570](output.txt)). The documented total loss across all exploited Fuse pools that day was ~\$80M.
 
 ---
 
@@ -243,126 +219,95 @@ The PoC does not emit a single numeric "profit" assertion; its profitability is 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant A as Attacker (PoC contract)
     participant V as Balancer Vault
-    participant FU as fUSDC-127 (cToken)
-    participant C as Pool 127 Comptroller
-    participant O as MasterPriceOracle / Chainlink
-    participant FE as fETH-127 (cETH)
+    participant A as Attacker contract
+    participant FU as fUSDC-127
+    participant C as Comptroller
+    participant FE as fETH-127
 
-    Note over FE: Holds 1,977 ETH reserve
-    A->>V: flashLoan(USDC, 150,000,000)
-    V-->>A: 150M USDC (fee = 0)
+    V->>A: flash loan 150,000,000 USDC, fee 0
+    A->>FU: mint 15,000,000 USDC
+    A->>C: enterMarkets fUSDC
+    Note over A,C: 15M USDC is real collateral, worth about 5,289 ETH
 
-    rect rgb(227,242,253)
-    Note over A,O: Step 1 — mint mis-priced collateral
-    A->>FU: mint(15,000,000 USDC)
-    FU-->>A: 73,052,983,984,028 fUSDC
-    A->>C: enterMarkets([fUSDC-127])
+    A->>FE: borrow 1,977 ETH
+    FE->>C: borrowAllowed?
+    C-->>FE: yes, the loan is covered
+
+    rect rgba(255, 55, 85, 0.16)
+    Note over A,FE: The ETH has left, the debt is not written yet
+    FE->>A: call with 1,977 ETH, receive runs
+    A->>C: exitMarket fUSDC
+    C->>FE: what does the attacker owe?
+    FE-->>C: 0
+    C-->>A: ok, fUSDC is no longer collateral
     end
 
-    rect rgb(255,235,238)
-    Note over A,O: Step 2 — borrow against inflated collateral
-    A->>FE: borrow(1,977 ether)
-    FE->>C: borrowAllowed(fETH, 1977 ETH)
-    C->>O: getUnderlyingPrice(fUSDC)  ⚠️ wired to ETH/USD feed
-    O-->>C: 352606520000000 (= $3,526.06, the ETH price)
-    C->>O: getUnderlyingPrice(fETH)
-    O-->>C: 1e18
-    Note over C: sumCollateral >> sumBorrow → shortfall 0 → NO_ERROR
-    C-->>FE: allowed
-    FE-->>A: transfer 1,977 ETH
-    end
-
-    rect rgb(232,245,233)
-    Note over A,FU: Step 3 — unwind collateral, repay flash loan
-    A->>A: receive() ⇒ exitMarket(fUSDC-127)
-    A->>FU: redeemUnderlying(15,000,000 USDC)
-    FU-->>A: 15M USDC
-    A->>V: transfer 150,000,000 USDC (close flash)
-    end
-
-    Note over A: Net +1,977 ETH · fETH-127 = 0 ETH
+    FE->>FE: accountBorrows = 1,977 ETH, too late
+    A->>FU: redeemUnderlying 15,000,000 USDC
+    FU->>C: redeemAllowed?
+    C-->>FU: yes, fUSDC is not collateral
+    FU-->>A: 15,000,000 USDC
+    A->>V: repay 150,000,000 USDC
+    Note over A: Keeps 1,977 ETH, owes 1,977 ETH with nothing behind it
 ```
 
-### Pool / collateral state evolution
+### What the Comptroller sees, step by step
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 · Initial<br/>attacker: 0 USDC, 0 ETH<br/>fETH-127: 1,977 ETH<br/>fUSDC-127 collateral: 0"]
-    S1["Stage 1 · After Balancer flash<br/>attacker: 150M USDC, 0 ETH<br/>fETH-127: 1,977 ETH"]
-    S2["Stage 2 · After mint(15M USDC) + enterMarkets<br/>attacker: 135M USDC, 73.05e12 fUSDC<br/>fUSDC collateral: 15M USDC (priced as ~52.9B)"]
-    S3["Stage 3 · After borrow(1,977 ETH)<br/>attacker: 135M USDC, 1,977 ETH<br/>fETH-127: 0 ETH  ⚠️ reserve drained"]
-    S4["Stage 4 · After exitMarket + redeemUnderlying + repay<br/>attacker: 0 USDC, 1,977 ETH<br/>flash loan closed"]
+    S0["Before borrow<br/>collateral: 15M USDC<br/>debt on the books: 0"]
+    S1["ETH sent, receive running<br/>attacker holds 1,977 ETH<br/>debt on the books: still 0"]
+    S2["exitMarket accepted<br/>collateral: none<br/>debt on the books: still 0"]
+    S3["borrow finishes<br/>collateral: none<br/>debt on the books: 1,977 ETH"]
+    S4["USDC redeemed, flash loan repaid<br/>attacker keeps 1,977 ETH<br/>the pool keeps an unbacked debt"]
 
-    S0 -->|"flash 150M USDC (fee 0)"| S1
-    S1 -->|"mint 15M USDC, enterMarkets"| S2
-    S2 -->|"borrow 1,977 ETH (collateral mis-priced)"| S3
-    S3 -->|"exitMarket, redeem 15M USDC, repay 150M"| S4
+    S0 -->|"doTransferOut"| S1
+    S1 -->|"re-enter: exitMarket(fUSDC)"| S2
+    S2 -->|"accountBorrows written"| S3
+    S3 -->|"redeemUnderlying, repay"| S4
 
-    style S3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S4 fill:#c8e6c9,stroke:#2e7d32
+    style S1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style S2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style S4 fill:#fff3e0,stroke:#ef6c00,color:#1a1a1a
 ```
 
-### The flaw inside `borrowAllowed` → `getHypotheticalAccountLiquidityInternal`
+### The order inside `borrowFresh()`: vulnerable and fixed
 
 ```mermaid
 flowchart TD
-    Start(["borrow(fETH, 1977 ETH)"]) --> BA["Comptroller.borrowAllowed"]
-    BA --> P0{"oracle.getUnderlyingPrice(fETH) != 0?"}
-    P0 -- "no" --> Rev0["PRICE_ERROR"]
-    P0 -- "yes (1e18)" --> HYP["getHypotheticalAccountLiquidityInternal"]
-    HYP --> Loop["for each collateral asset (fUSDC):<br/>price = oracle.getUnderlyingPrice(fUSDC)"]
-    Loop --> Mis["⚠️ oracle returns 352606520000000000000000000<br/>(the ETH/USD answer, ~3,526× too high)"]
-    Mis --> Coll["sumCollateral += collateralFactor × exchangeRate × price × bal<br/>⇒ inflated ~3,526×"]
-    Coll --> Liab["sumBorrowPlusEffects += price_ETH × 1,977 ETH"]
-    Liab --> Cmp{"sumCollateral > sumBorrowPlusEffects?"}
-    Cmp -- "yes (huge surplus)" --> OK["NO_ERROR → borrow allowed"]
-    Cmp -- "no" --> Reject["INSUFFICIENT_LIQUIDITY"]
-    OK --> Drain(["1,977 ETH leaves the pool"])
+    A["1. check: borrowAllowed passes"]
+    A -->|"vulnerable"| V1["2. send the ETH<br/>receive() runs, books show debt 0"]
+    V1 --> V2["exitMarket releases the collateral"]
+    V2 --> V3["3. write the debt<br/>nothing backs it"]
+    A -->|"fixed"| F1["2. write the debt"]
+    F1 --> F2["3. send the ETH<br/>receive() runs, books show debt 1,977 ETH"]
+    F2 --> F3["exitMarket is refused"]
 
-    style Mis fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Cmp fill:#fff3e0,stroke:#ef6c00
-```
-
-### Why the mis-price is theft: collateral value vs. real value
-
-```mermaid
-flowchart LR
-    subgraph Real["Honest pricing (what should happen)"]
-        R["15,000,000 USDC × $1.00<br/>= $15,000,000 collateral<br/>max borrow << 1,977 ETH"]
-    end
-    subgraph Bug["Pool 127 pricing (what did happen)"]
-        B["15,000,000 USDC × $3,526.06<br/>≈ $52.89B 'collateral'<br/>⇒ 1,977 ETH borrow cleared"]
-    end
-    Real -->|"oracle mis-wired to ETH/USD feed"| Bug
-    Bug -->|"borrowFresh: cashPrior 1,977 ≥ borrow 1,977"| Drain(["pool ETH reserve<br/>fully drained"])
-
-    style B fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Drain fill:#c8e6c9,stroke:#2e7d32
+    style V1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style V3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style F1 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
+    style F3 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
 ```
 
 ---
 
 ## Why each magic number
 
-- **`150_000_000 * 10**6` (150M USDC flash loan):** sized well above the 15M USDC actually minted as collateral, so the same flash-borrowed pool also covers the Balancer repayment. Anything ≥ 15M USDC works; 150M is headroom. Balancer charged **0 fee** ([output.txt:1590-1591](output.txt)), so the repay amount equals the borrow amount exactly.
-- **`15_000_000_000_000` (15M USDC mint into fUSDC-127):** the collateral deposit. With USDC mis-priced at ~\$3,526, even 15M USDC yields ~\$52.9B of borrowing power — far more than the 1,977 ETH (\$6.97M) the pool actually holds, so the `shortfall == 0` check passes comfortably.
-- **`1977 ether` (the borrow amount):** exactly the fETH-127 pool's cash reserve ([output.txt:1564](output.txt)). `borrowFresh` requires `cashPrior >= borrowAmount` ([sources/CEtherDelegator_26267e/CEtherDelegator.sol → CToken.sol#L768-L772](sources/CEtherDelegator_26267e/CEtherDelegator.sol)), so 1,977 ETH is the maximum extractable; the PoC borrows all of it.
-- **`address(0)` ETH burn at the start:** the PoC zeroes its own ETH balance so that the only ETH it ends the transaction with is the 1,977 ETH it stole — making the profit unambiguous in the logs ([output.txt:1564-1565](output.txt)).
-- **`receive() → exitMarket(fUSDC)`:** when `borrowFresh` delivers the 1,977 ETH, the attacker contract's `receive()` fires. Calling `exitMarket` there removes fUSDC from the account's collateral set *before* `redeemUnderlying`, so the subsequent redeem does not trip a shortfall from the freshly-created ETH borrow.
+- **`1977 ether` (the borrow):** the pool's ETH cash rounded down to a whole number, 1,977.58 ETH ([output.txt:1888](output.txt)). `borrowFresh` refuses to lend more than the market holds.
+- **`15_000_000_000_000` (15M USDC of collateral):** worth ~5,289 ETH before the collateral factor, comfortably more than the loan needs. The loan must pass an honest solvency check, so the collateral has to be real. It only has to stay for a moment.
+- **`150_000_000 * 10**6` (150M USDC flash loan):** ten times what this leg uses. 15M would be enough for Pool 127, and with a zero fee the extra costs nothing.
+- **ETH burn at the start:** the PoC empties its own ETH balance so that the 1,977 ETH at the end is clearly the stolen amount ([output.txt:1564-1565](output.txt)).
 
 ---
 
 ## Remediation
 
-1. **Never trust a single admin-configured oracle answer without bounds.** In `getHypotheticalAccountLiquidityInternal` (and `borrowAllowed`), clamp each market's price to a sane min/max (e.g. a dollar stablecoin must price within \$0.99–\$1.05) and revert on deviation larger than a configurable threshold. A USDC price of \$3,526 must trip a hard circuit-breaker, not silently inflate collateral.
-2. **Cross-check feeds.** For every collateral, query a second independent source (a different Chainlink feed, a TWAP, or an on-chain index) and take the minimum; reject if the two disagree beyond a band. The bug would have been caught the moment "USDC = ETH/USD price" was compared against a USDC/USD feed.
-3. **Validate oracle wiring at pool creation.** The Fuse pool-deployment flow should sanity-check that `MasterPriceOracle`'s per-market feed matches the market's underlying symbol (USDC market → a feed whose description contains "USDC"). A static config-lint at `_setPriceOracle` / market-listing time would have prevented the mis-mapping entirely.
-4. **Add per-asset and per-pool borrow caps tied to real (oracle-independent) reserves.** Cap any single borrow at a fraction of the market's cash so that even a fully broken oracle cannot drain a pool in one transaction — `borrowCaps[cToken]` already exists in the Comptroller but was unset here.
-5. **Staleness and round-checks on Chainlink reads.** `latestRoundData` returns `updatedAt` and `answeredInRound`; revert if `answeredInRound < roundId` or if the answer is stale beyond a market-specific TTL. (This would not have stopped the mis-mapping itself, but it hardens the oracle layer generally.)
-6. **Permissionless-pool review gate.** Require new Fuse pools to pass an automated oracle-configuration audit (feed symbol vs. market underlying, decimals alignment, bound checks) before they can list borrowable markets.
+1. **Write the debt before sending the funds.** Move the three storage writes in `borrowFresh()` above `doTransferOut()`. This is the actual fix, shown below. Apply the same order in `redeemFresh()`.
+2. **Extend the reentrancy lock to the Comptroller.** `exitMarket()` changes what counts as collateral, so it should refuse to run while any market in the pool is in the middle of an action. Checking the existing `_notEntered` flag at the top of `exitMarket()` would have stopped this attack too.
+3. **List every function that reads the unfinished state, not only the ones that write it.** A lock on one contract does not protect another contract that trusts its numbers. When adding a lock, search for each caller of `getAccountSnapshot()`.
+4. **Treat a native ETH transfer as a call to untrusted code.** Replacing `transfer()` with `call` is reasonable, since `transfer()` breaks some contract wallets. It removes a protection the original code relied on, so the ordering has to be reviewed at the same time.
+5. **Test with a hostile receiver.** A borrower contract whose `receive()` calls each public function of the pool finds this bug in one run.
 
 ---
 
@@ -420,12 +365,7 @@ is adopted: it is the step this attack re-enters through. The `redeemFresh()` re
 path this PoC does not use, and `transfer()` would also cut off contract wallets that need more than
 2,300 gas. The root cause is this ordering, as
 [CertiK's analysis](https://www.certik.com/resources/blog/revisiting-fei-protocol-incident) describes
-(it also notes that Rari's earlier reentrancy locks did not cover `exitMarket()`). Note that the
-sections above misread the bug as an oracle mis-configuration. It is not a mis-wired oracle:
-the trace's Chainlink answer `352606520000000` is the 18-decimal USDC/ETH feed (1 USDC ≈ 0.000353
-ETH, ETH ≈ \$2,836), which gives the honest USDC price `3.526e26` for a 6-decimal token. 15M USDC is
-genuinely enough collateral for the 1,977 ETH borrow; the theft is in redeeming it while the borrow
-is in flight.
+(it also notes that Rari's earlier reentrancy locks did not cover `exitMarket()`).
 
 **Verified with Foundry.** The patched source ([patch/src/CToken.sol](patch/src/CToken.sol)) compiles
 with the on-chain `CEtherDelegate`'s exact settings (solc 0.5.17, optimizer 200 runs; the original
@@ -482,8 +422,8 @@ Logs:
 Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 29.42s (27.75s CPU time)
 ```
 
-The two load-bearing log lines — `ETH Balance of fETH_127_Pool after borrowing: 0` and `ETH Balance of me after borrowing: 1977` — prove the pool was drained of its entire 1,977 ETH reserve by the mis-priced-collateral borrow.
+The two load-bearing log lines — `ETH Balance of fETH_127_Pool after borrowing: 0` and `ETH Balance of me after borrowing: 1977` — show that the ETH left the pool and stayed with the attacker. The balances are logged in whole ETH, so the pool's remaining 0.58 ETH prints as `0`.
 
 ---
 
-*Reference: Rari Capital / Fei Protocol Fuse exploit — Apr 30, 2022 (~$80M total drained). Background and impact figure documented in public incident reports (e.g. the rekt.news and Rari/Fei post-mortems). This PoC reproduces the Pool 127 oracle-mis-configuration leg from the verified on-chain state at block 14,684,813; the verbose Foundry trace is in [output.txt](output.txt).*
+*Reference: Rari Capital / Fei Protocol Fuse exploit — Apr 30, 2022 (~$80M total drained). Background and impact figure documented in public incident reports. The root cause is described in [CertiK's analysis](https://www.certik.com/resources/blog/revisiting-fei-protocol-incident) and in Rari's own fix, [compound-protocol PR #9](https://github.com/Rari-Capital/compound-protocol/pull/9). This PoC reproduces the Pool 127 leg from the verified on-chain state at block 14,684,813; the verbose Foundry trace is in [output.txt](output.txt).*

@@ -1,11 +1,11 @@
-# DBW Finance Exploit — Dividend Reward Double-Claimed via 18 Proxy Clones Each Holding ~100% of the LP
+# DBW Finance Exploit — LP Pledged One Second Ago Is Paid for the Last Two Days
 
-> **Vulnerability classes:** vuln/logic/reward-calculation · vuln/access-control/missing-auth
+> **Vulnerability classes:** vuln/logic/reward-calculation · vuln/logic/missing-state-update
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the main DeFiHackLabs repo contains several unrelated PoCs that do not compile, so this one was extracted).
 > Full verbose trace: [output.txt](output.txt).
-> Verified vulnerable source: [TransparentUpgradeableProxy](sources/TransparentUpgradeableProxy_BF5BAe/) (the DBW token proxy at `0xBF5BAe…`) and [PancakePair](sources/PancakePair_69D415/). The DBW implementation `0xb9EA86…5C629` is behind the proxy (delegatecall); its dividend logic is reconstructed from the trace.
+> Verified vulnerable source: [TransparentUpgradeableProxy](sources/TransparentUpgradeableProxy_BF5BAe/) (the DBW token proxy at `0xBF5BAe…`) and [PancakePair](sources/PancakePair_69D415/). The proxy runs the DBW implementation [`0xb9EA86…5C629`](https://bscscan.com/address/0xb9EA86Ca6EE0b2f4030c26aB54b6C5eb62d5C629#code), which is verified. A copy with the fix is in [patch/src/DBW.sol](patch/src/DBW.sol).
 
 ---
 
@@ -14,12 +14,12 @@
 | | |
 |---|---|
 | **Loss** | **+21,699.52 USDT** attacker profit (the PoC logs the full ending USDT balance; the attacker keeps 21,699.52 USDT after repaying all flash-loans). |
-| **Vulnerable contract** | DBW token (proxy) — [`0xBF5BAea5113e9EB7009a6680747F2c7569dfC2D6`](https://bscscan.com/address/0xBF5BAea5113e9EB7009a6680747F2c7569dfC2D6) (impl `0xb9EA86Ca6EE0b2f4030c26aB54b6C5eb62d5C629` via delegatecall) — its `getStaticIncome()` / `pledge_lp()` / `redemption_lp()` dividend accounting. |
+| **Vulnerable contract** | DBW token (proxy) — [`0xBF5BAea5113e9EB7009a6680747F2c7569dfC2D6`](https://bscscan.com/address/0xBF5BAea5113e9EB7009a6680747F2c7569dfC2D6), implementation [`0xb9EA86Ca6EE0b2f4030c26aB54b6C5eb62d5C629`](https://bscscan.com/address/0xb9EA86Ca6EE0b2f4030c26aB54b6C5eb62d5C629#code), function `pledge_lp()` |
 | **Victim pool** | DBW/USDT PancakeSwap pair — [`0x69D415FBdcD962D96257056f7fE382e432A3b540`](https://bscscan.com/address/0x69D415FBdcD962D96257056f7fE382e432A3b540); the protocol's dividend reserve (DBW payouts). |
 | **Attack tx** | [`0x3b472f87…18525607`](https://bscscan.com/tx/0x3b472f87431a52082bae7d8524b4e0af3cf930a105646259e1249f2218525607) |
 | **Chain / block / date** | BSC / fork block **26,745,691** / March 24, 2023 |
-| **Compiler** | DBW proxy: Solidity v0.8.x (TransparentUpgradeableProxy). Implementation logic observed via delegatecall. |
-| **Bug class** | Business-logic flaw — dividend rewards computed from the pledgor's **LP-share percentage** without preventing repeated claiming after transferring the same LP to fresh identities (reward-calculation error). |
+| **Compiler** | Implementation: Solidity v0.8.17. Proxy: Solidity v0.8.x (`TransparentUpgradeableProxy`). |
+| **Bug class** | Missing checkpoint: `pledge_lp()` raises the balance that earns income, but doesn't first pay for the past and restart the clock |
 
 References: [BeosinAlert](https://twitter.com/BeosinAlert/status/1639655134232969216) · [AnciliaInc](https://twitter.com/AnciliaInc/status/1639289686937210880). Similar flaws: [GDS (2023-01)](https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main#20230103---gds---business-logic-flaw), [RL Token (2022-10)](https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main#20221001-rl-token---incorrect-reward-calculation).
 
@@ -27,182 +27,193 @@ References: [BeosinAlert](https://twitter.com/BeosinAlert/status/163965513423296
 
 ## TL;DR
 
-DBW pays "static income" (dividends) to users who pledge PancakeSwap DBW/USDT LP tokens. The payout of `getStaticIncome()` is sized by **the pledgor's share of total pledged LP** — and the accounting does **not** stop a pledgor from claiming, redeeming, and re-pledging the *same* LP under a *new* identity. Combined with the fact that a lone pledgor holding ~100% of LP receives ~100% of the dividend pool on each claim, an attacker can claim the dividend pool **repeatedly** by cycling the LP through many throwaway identities.
+DBW paid income on pledged LP tokens. The formula was: your balance now × the time since your last claim. When a user pledged more LP, DBW raised the balance but didn't restart the clock. So the attacker let the clock run for two days with nothing pledged, then pledged a huge amount and claimed at once. DBW paid for two days that never happened. They did this 18 times with the same LP.
 
-The exploit:
-
-1. **Flash-loan USDT** from 4 DODO pools + a PancakeSwap pair (nested flash-loans) to amass a large war chest.
-2. **Buy DBW + add liquidity**, obtaining a large DBW/USDT LP position.
-3. **Loop 18 times**: for each iteration, CREATE2-deploy a `miniProxy` clone, transfer the **entire** LP balance to it, and the clone (via `delegatecall` to `claimRewardImpl`) runs `getStaticIncome` → `pledge_lp` → `vm.warp(+2 days)` (bypass the lock) → `getStaticIncome` → `redemption_lp` → return LP. Each clone looks like a fresh pledgor holding ~100% of the LP, so each `getStaticIncome` drains the dividend pool. Between iterations the attacker donates USDT + `mint`s to grow the pool slightly (keeping their LP ≈ 100% of supply).
-4. **Remove liquidity, sell the accumulated DBW reward** → USDT, repay flash-loans.
-
-Net: **+21,699.52 USDT**. The 18 clones executed 36 `getStaticIncome` claims and 18 `pledge_lp`s ([output.txt](output.txt)), each harvesting the dividend that should only have been payable once per unit of LP.
+1. The attacker borrows USDT with five flash loans, buys DBW and creates **2,110,989 LP**
+   ([output.txt:207](output.txt#L207)).
+2. A new helper contract calls `getStaticIncome()`. It owns nothing, so it is paid nothing, but its clock starts
+   ([output.txt:224-227](output.txt#L224)).
+3. Two days pass. The helper then pledges all the LP and claims right away
+   ([output.txt:234](output.txt#L234), [output.txt:259](output.txt#L259)). It receives **25,619 DBW**
+   ([output.txt:261](output.txt#L261)).
+4. It takes the LP back and returns it. The next helper does the same. Eighteen helpers receive **523,679 DBW**.
+5. The attacker sells the DBW, repays the loans and keeps **21,699.52 USDT** ([output.txt:6](output.txt#L6)).
 
 ---
 
-## Background — the DBW/USDT pair and dividend model
+## Background — how DBW pays income
 
-From the trace's first `Sync` ([output.txt:144](output.txt#L144)) and the pledge sequence:
+A user can pledge DBW/USDT LP tokens in the DBW token contract. DBW stores the value of the pledged LP, measured in DBW,
+and pays "static income" on it.
 
-| Parameter | Value |
-|---|---|
-| `token0` (reserve0) | DBW |
-| `token1` (reserve1) | USDT |
-| Initial DBW reserve | **1,086,839.16 DBW** (`1.086e24`) |
-| Initial USDT reserve | **645,228.12 USDT** (`6.452e23`) |
-| DODO1 flash-loan (USDT) | 939,443.17 USDT (`9.394e23`) |
-| PancakeSwap flash-loan (USDT) | 3,037,214.23 USDT (`PairFlashLoanAmount`, line [85](test/DBW_exp.sol#L85)) |
-| Dividend payout token | DBW (paid from the protocol dividend reserve) |
-| Reward basis | pledgor's LP shares as a fraction of total pledged LP |
-| Claim cadence observed | **2× `getStaticIncome` per clone × 18 clones = 36 claims** |
+For each user the contract saves the time of the last claim, `_staticsTime`. The income is:
 
-The dividend pool is denominated in DBW; each claim transfers DBW to the pledgor, who then dumps it into the pair for USDT.
+> balance now × seconds since the last claim × rate
+
+This is correct only if the balance didn't change during that time. If it does change, the contract must first pay for
+the past at the old balance and restart the clock. That step is called a **checkpoint**.
+
+| Item | Value | Source |
+|---|---:|---|
+| Pair after the attacker's first purchase (800,000 USDT) | 1,086,839 USDT / 645,228 DBW | [output.txt:144](output.txt#L144) |
+| Pair after the attacker adds liquidity | 4,019,768 USDT / 2,334,195 DBW | [output.txt:199](output.txt#L199) |
+| LP of the attacker / all LP | 2,110,989 / 2,917,440 (72%) | [output.txt:207](output.txt#L207), [output.txt:247](output.txt#L247) |
+| Income for a user with pledged LP | 22% of the balance per 29 days | `staticIncome()` |
 
 ---
 
 ## The vulnerable code
 
-DBW's implementation is behind an upgradeable proxy (`TransparentUpgradeableProxy` at `0xBF5BAe…`, impl `0xb9EA86…5C629`); the trace shows every DBW call is a `delegatecall` to the impl (e.g. [output.txt:225](output.txt#L225)). The reconstructed dividend logic (from the PoC header + trace behavior):
-
 ```solidity
-// DBW impl (0xb9EA86...), reconstructed
-function getStaticIncome() external {
-    // ⚠️ payout scaled by msg.sender's share of total pledged LP,
-    //    with NO per-LP "already claimed" guard
-    uint256 pledgorShare = userPledgedLP[msg.sender] * 1e18 / totalPledgedLP;
-    uint256 reward = dividendPool * pledgorShare / 1e18;
-    DBW.transfer(msg.sender, reward);     // trace: DBW mint/transfer to caller
-}
-
-function pledge_lp(uint256 count) external {
-    pair.transferFrom(msg.sender, address(this), count);
-    userPledgedLP[msg.sender] += count;
-    totalPledgedLP += count;
-    lastPledgeTime[msg.sender] = block.timestamp;
-}
-
-function redemption_lp(uint256 count) external {
-    require(block.timestamp >= lastPledgeTime[msg.sender] + LOCKTIME);  // PoC warps +2 days
-    userPledgedLP[msg.sender] -= count;
-    totalPledgedLP -= count;
-    pair.transfer(msg.sender, count);
+function pledge_lp (uint256 count) public{
+    require(!Address.isContract(msg.sender),"the address is contract");
+    require(count > 0,"count > 0");
+    // ⚠️ missing here: pay income for the past at the old balance, and restart the clock
+    ...
+    bool _isTransfer =IERC20(_lp).transferFrom(msg.sender,address(this),count);
+    require(_isTransfer,"lp transfer err");
+    _balances_lp[msg.sender]+=count;
+    _user_convertLPToDBW[msg.sender]=convertLPToDBW(_balances_lp[msg.sender]);   // the balance goes up
+    ...
 }
 ```
 
-The flaw: nothing links a dividend claim to the *specific LP tokens* that earned it. After `redemption_lp`, the same LP can be sent to a new address and re-pledged, and `getStaticIncome` pays out again as if it were fresh, never-before-rewarded LP.
+The claim then multiplies this new balance by the old time:
+
+```solidity
+function _staticIncome_(address useraddr_)internal virtual{
+    uint256 count;
+    uint256 countLP;
+    (count,countLP) = staticIncome(useraddr_);        // balance now × (now − _staticsTime)
+     _staticsTime[useraddr_]=block.timestamp;
+     if(!_is_static_dynamic&&count+countLP>0&& !Address.isContract(useraddr_)){
+        _transfer(address(this), useraddr_, count+countLP);
+        ...
+```
+
+The same contract does it right in `transfer()`. Before it adds tokens to a recipient, it calls
+`_staticIncome_(recipient)`. `pledge_lp()` doesn't.
 
 ---
 
-## Root cause — why it's exploitable
+## Root cause — why it was possible
 
-1. **Reward basis is a *fraction* of pledged LP, not a per-share accrual.** A pledgor holding ~100% of pledged LP captures ~100% of the dividend pool on *every* claim. There is no snapshot, no reward-debt/per-share accounting (à la MasterChef), and no "last-claim" checkpoint that depletes as rewards are taken.
-2. **No re-pledging / transfer guard.** `redemption_lp` freely returns LP; nothing stops re-pledging under a new identity. The PoC exploits exactly this by cycling LP through 18 CREATE2 `miniProxy` clones, each a fresh `msg.sender` with ~100% of the LP.
-3. **Identity is cheap.** Because each clone is a brand-new address, its `userPledgedLP`/claim history starts clean, so `getStaticIncome` pays it the full dividend share — even though the underlying LP was already rewarded moments before.
-4. **Claim is gated only by the lock time, not by reward availability.** `vm.warp(+2 days)` clears the lock; the dividend pool is treated as inexhaustible per pledgor.
+**The balance changes, but the clock doesn't restart.** The new LP is paid for time before it was pledged.
+
+The trace shows it for the first helper (the formula rounds part of the balance down to 1,688,000):
+
+| | Value |
+|---|---:|
+| Pledged for the last two days | 0 |
+| Value of the LP pledged just now | 1,688,967 DBW |
+| Time since the clock started | 172,800 seconds (2 days) |
+| Income by the formula | 25,619.04 DBW |
+| Income really paid | 25,619.04 DBW ([output.txt:261](output.txt#L261)) |
+| Correct income | **0** |
+
+### Why use 18 helpers
+
+One helper could be paid only once, because the claim restarts its clock. A new address has its own clock. The LP can
+be taken back at once, so the same LP works for every helper. New addresses make the loss bigger, but they aren't the
+bug. With a checkpoint in `pledge_lp()`, each of them would get 0.
 
 ---
 
 ## Preconditions
 
-- Flash-loanable USDT liquidity (here 4 DODO pools + a PancakeSwap pair, nested).
-- A working DBW/USDT pair to build LP and to dump reward DBW into.
-- The dividend pool must hold DBW (it does — funded by protocol taxes/fees).
-- Ability to `vm.warp` (PoC) / wait the lock time (live) between pledge and redemption — 2 days here.
+- The helper's clock must start some time before the pledge. The test moves time forward by two days for each helper
+  ([output.txt:230](output.txt#L230)).
+- The DBW contract must hold DBW to pay with.
+- Enough money to create a large LP position for one transaction. Flash loans provide it.
+
+`pledge_lp()` and the claim refuse contracts. They check whether the caller has code, and a contract has none while its
+constructor runs. So each helper does everything in its constructor.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures from [output.txt](output.txt). The loop runs **18 clone iterations**; each row below is per-clone (representative values; reserves drift upward as the pool is grown each iteration):
+| # | Step | Amount | Trace |
+|---|---|---:|---|
+| 1 | Borrow USDT from four DODO pools and one PancakeSwap-style pair | 5,000,000 USDT | [output.txt:40](output.txt#L40) … |
+| 2 | Swap 800,000 USDT to DBW and add liquidity | 2,110,988.90 LP | [output.txt:207](output.txt#L207) |
+| 3 | Send all LP to helper 1 | 2,110,988.90 LP | [output.txt:211](output.txt#L211) |
+| 4 | Helper 1 claims with nothing pledged; the clock starts | 0 DBW | [output.txt:224-227](output.txt#L224) |
+| 5 | Two days pass | 172,800 s | [output.txt:230](output.txt#L230) |
+| 6 | Helper 1 pledges all the LP | 2,110,988.90 LP | [output.txt:234](output.txt#L234) |
+| 7 | Helper 1 claims at once | **25,619.04 DBW** | [output.txt:261](output.txt#L261) |
+| 8 | Helper 1 takes the LP back and returns it. Its DBW goes to the pair | 2,110,988.90 LP | [output.txt:273](output.txt#L273) |
+| 9 | The attacker adds USDT, so the DBW in the pair becomes new LP | — | — |
+| 10 | Steps 3–9 with helpers 2–18; the LP grows each time | up to 32,848.87 DBW per helper | [output.txt:397](output.txt#L397) … [output.txt:2573](output.txt#L2573) |
+| 11 | Remove the liquidity and sell the DBW for USDT | — | — |
+| 12 | Repay all five loans | — | — |
+| 13 | **Profit** | **21,699.52 USDT** | [output.txt:6](output.txt#L6) |
 
-| # | Step (per clone) | DBW reserve | USDT reserve | Effect |
-|---|------|------------:|-------------:|--------|
-| 0 | **Flash-loan** ~3.9M USDT total (nested: 4× DODO + PancakeSwap pair); `swap 800k USDT → DBW`, add DBW/USDT liquidity | 1,086,839 → ~4,019,768 | 645,228 → ~2,334,195 | Attacker holds a large LP position (~100% of minted supply). |
-| 1 | **Donate USDT + `Pair.mint`** to grow reserves, then transfer all LP to a fresh CREATE2 `miniProxy` clone | grows each iter | grows each iter | Clone now holds ≈100% of LP; `miniProxy.exploit()` runs via `delegatecall`. |
-| 2 | Clone: `getStaticIncome()` → `pledge_lp(LPAmount)` | — | — | Clone pledges ~all LP ⇒ its share ≈ 100%. (e.g. `pledge_lp(2.11e24)` [234](output.txt#L234)) |
-| 3 | Clone: `vm.warp(+2 days)` then **`getStaticIncome()`** | drains DBW to clone | — | Second claim harvests the dividend pool (paid in DBW). (line [259](output.txt#L259)) |
-| 4 | Clone: `redemption_lp(LPAmount)` → return LP to attacker; donate its reward DBW to the pair | — | — | LP recycled to the next clone; DBW reward accumulates in the pair. (line [273](output.txt#L273)) |
-| 5 | **Repeat 18×** with new clones; reserves climb each iter (4.02M→4.06M→4.10M→4.15M… DBW, [335](output.txt#L335)/[471](output.txt#L471)/[607](output.txt#L607)) | up to ~ final | up to ~ final | 18 dividend pools drained; LP cycled each time. |
-| 6 | **Remove liquidity + sell all DBW → USDT** | — | — | Convert accumulated DBW reward to USDT. |
-| 7 | **Repay all flash-loans** (DODO1…4 + PancakeSwap) | — | — | Net remainder = profit. |
-
-### Profit/loss accounting (USDT)
-
-| Direction | Amount |
-|---|---:|
-| Flash-loaned (DODO1…4 + PancakeSwap, nested) | ~3.9M USDT (borrowed, repaid) |
-| USDT spent adding liquidity (net, recovered on remove) | ≈ 0 (round-trips) |
-| DBW dividend drained across 18 clones | large DBW amount (sold for USDT) |
-| Flash-loan fees | small |
-| **Net profit (logged)** | **+21,699.52 USDT** |
-
-The trace confirms: `Attacker USDT balance after exploit: 21699.523733005334387364` ([output.txt:6](output.txt#L6)).
+In total, **523,678.97 DBW** left the DBW contract.
 
 ---
 
 ## Diagrams
 
-### Sequence of one clone iteration (repeated 18×)
+### Sequence of one helper (repeated 18 times)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as Attacker (ContractTest)
-    participant C as miniProxy clone (CREATE2)
-    participant DBW as DBW token (impl via delegatecall)
-    participant P as DBW/USDT Pair
+    participant A as Attacker
+    participant H as New helper
+    participant D as DBW contract
 
-    Note over A: holds all LP from prior step
-    A->>P: donate USDT + Pair.mint (grow pool)
-    A->>C: transfer all LP to fresh clone
-    A->>C: deploy clone (delegatecall claimRewardImpl.exploit)
-    C->>DBW: getStaticIncome (warm-up claim)
-    C->>DBW: pledge_lp(LPAmount)
-    Note over DBW: clone share ~100% of pledged LP
-    C->>C: vm.warp +2 days (bypass lock)
-    C->>DBW: getStaticIncome (reward claim - drains dividend pool)
-    DBW-->>C: DBW reward
-    C->>DBW: redemption_lp(LPAmount)
-    C->>A: return LP
-    C->>P: donate reward DBW to pair
-    Note over A: LP recycled to next clone
+    A->>H: all the LP
+    H->>D: getStaticIncome()
+    Note over D: nothing pledged, pays 0<br/>the clock starts
+    Note over H,D: two days pass
+    H->>D: pledge_lp(2,110,989 LP)
+    Note over D: balance: 0 to 1,688,967 DBW<br/>the clock is not restarted
+    rect rgb(255,235,238)
+    H->>D: getStaticIncome()
+    Note over D: new balance × 2 days
+    D-->>H: 25,619 DBW
+    end
+    H->>D: redemption_lp(2,110,989 LP)
+    H-->>A: all the LP
+    Note over A: next helper
 ```
 
-### Why the reward is paid 18× instead of once
+### With and without the checkpoint
 
 ```mermaid
 flowchart TD
-    LP["attacker LP (already rewarded once)"] --> Redeem["redemption_lp returns LP"]
-    Redeem --> New["transfer LP to fresh CREATE2 clone"]
-    New --> Pledge["clone.pledge_lp - fresh identity, share ~100%"]
-    Pledge --> Claim["clone.getStaticIncome - NO already-claimed guard"]
-    Claim --> Paid["dividend pool pays out AGAIN (in DBW)"]
-    Paid --> Loop["repeat with next clone (18 total)"]
-    Loop --> Drain(["18x dividend pools drained<br/>then DBW sold to USDT"])
+    A["2 days passed, nothing pledged"] --> B["pledge_lp: add a large amount of LP"]
+    B --> C{"pay for the past first<br/>and restart the clock?"}
+    C -->|"deployed code: no"| D["claim = large balance × 2 days<br/>25,619 DBW"]
+    C -->|"fixed code: yes"| E["past = 0 balance × 2 days = 0<br/>claim = large balance × 0 seconds = 0"]
 
-    style Claim fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
-    style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style D fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style E fill:#c8e6c9,stroke:#2e7d32
 ```
 
 ---
 
 ## Why each magic number
 
-- **18 clones / 36 `getStaticIncome` claims:** each clone performs a warm-up claim and a post-warp reward claim (2 per clone). 18 iterations multiply the dividend extraction ~18× until the marginal DBW reward per claim (diluted by the growing pool) is no longer worth the gas; 18 is the empirically profitable stopping point.
-- **`vm.warp(+2 days)` (`2 * 24 * 60 * 60`):** the lock time `redemption_lp` enforces; warping past it lets each clone redeem within the same tx (live attacker would just wait or the lock was 2 days).
-- **`3,037,214,233,168,643,025,678_873` (`PairFlashLoanAmount`):** the exact USDT balance of the `flashSwapPair` at the fork block — borrowing 100% of it (repaid with the 0.01% fee: `* 10000/9999 + 1000`, line [98](test/DBW_exp.sol#L98)).
-- **Nested 4× DODO flash-loans:** DODO v1 single-sided pools can't lend their full balance in one call reliably, so the PoC chains dodo1→dodo2→dodo3→dodo4→PancakeSwap to assemble enough USDT (≈3.9M total) for a LP position large enough to dominate the dividend share.
-- **Donate USDT + `Pair.mint` each iteration:** keeps the attacker's LP equal to ~100% of pair supply as reserves grow, so every clone's pledge share stays near 100% (maximizing each `getStaticIncome` payout).
+- **18 helpers:** each new address gives one more payment for the same LP.
+- **`2 * 24 * 60 * 60`:** two days on the clock. More time means more income. There is no lock on pledged LP.
+- **`PairFlashLoanAmount` (3,037,214.23 USDT):** the amount borrowed from the PancakeSwap-style pair. Together with the
+  four DODO loans it pays for the LP.
+- **800,000 USDT:** buys the DBW that is needed next to the USDT to create LP.
+- **USDT added after each helper:** turns the DBW reward in the pair into more LP, so the next reward is a little bigger.
 
 ---
 
 ## Remediation
 
-1. **Use per-share reward-debt accounting** (MasterChef-style `accRewardPerShare` + `user.rewardDebt`), so a claim credits only the rewards accrued *since* the user's last claim on their *current* share. This makes re-pledging the same LP under a new identity worthless — there's nothing new accrued.
-2. **Track rewards by the LP tokens, not the holder identity.** Snapshot dividend accrual against LP token IDs / balances so that LP that already earned cannot earn again regardless of who holds it.
-3. **Remove or cap the "share-of-pledged-LP" payout model.** A lone dominant pledgor should not receive ~100% of a pool that is meant to be distributed over time; use a per-second emission against share, not an instantaneous pool slice.
-4. **Add re-pledging / transfer friction** (e.g., a cooldown on `pledge_lp` after `redemption_lp`, or binding pledged LP to a non-transferable receipt).
-5. **Audit the claim→redeem→re-pledge loop** specifically; this is the same class as GDS (2023-01) and RL Token (2022-10) cited in the PoC header — those precedents should have flagged it.
+1. **Pay for the past before you change the balance.** Call `_staticIncome_(msg.sender)` at the start of `pledge_lp()`.
+   New LP then earns only from now on.
+2. **Do it in every function that changes the balance.** Put the checkpoint in one internal function that all of them use.
+   DBW did it in `transfer()` but forgot it in `pledge_lp()`.
+3. **Don't rely on `isContract`.** It returns false while a constructor runs.
+4. **Test it.** Wait, pledge, then claim in the same block. The income must be 0.
 
 ---
 
@@ -244,9 +255,7 @@ quoted in the PoC header) names the cause: dividends are paid on the LP a user h
 regard to what that position earned before. DBW published no fix: the proxy was later upgraded to
 implementation `0x68e58d3b…bf53`, whose source is not verified on BscScan, so the code change here
 is ours. It is the checkpoint-before-balance-change pattern DBW already uses for token transfers.
-Two corrections to the sections above: the implementation `0xb9EA86…5C629` *is* verified (its
-`DBW.sol` is what the Playground shows), so the dividend logic does not need to be reconstructed
-from the trace; and the PoC warps time *before* `pledge_lp()`, not between pledging and claiming.
+The implementation `0xb9EA86…5C629` is verified; its `DBW.sol` is what the Playground shows.
 The payout is not keyed to a per-LP "already claimed" flag; it is `balance × time since the last
 checkpoint`, which is why a checkpoint at pledge time removes it. Settling in `redemption_lp()`
 too would be fairer to honest users who redeem between claims, but it is not needed to stop the

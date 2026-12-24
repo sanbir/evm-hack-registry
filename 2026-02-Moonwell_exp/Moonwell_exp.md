@@ -1,11 +1,11 @@
-# Moonwell cbETH Oracle Incident — Mispriced Collateral Enables Near-Free Liquidation
+# Moonwell cbETH Oracle Incident — cbETH/ETH Exchange Rate Read as a Dollar Price
 
-> **Vulnerability classes:** vuln/oracle/stale-price · vuln/oracle/missing-validation
+> **Vulnerability classes:** vuln/oracle/wrong-feed · vuln/oracle/missing-validation
 
-> One faulty Chainlink `cbETH/USD` round priced cbETH at **$1.12** instead of **~$2,272**. Moonwell's
-> `ChainlinkOracle` had no deviation/sanity bound, so every cbETH-collateralised position instantly showed
-> a huge "shortfall." A liquidator repaid **0.1299 WETH (~$255)** and legally seized **242.68 cbETH
-> (~$551K of value)** — and the same mechanic produced ~$1.78M of protocol-wide bad debt.
+> A governance change connected Moonwell's cbETH market to Chainlink's **cbETH/ETH exchange rate**
+> (1.1227 ETH per cbETH). The oracle used that number as a **dollar** price, so cbETH was worth **$1.12**
+> instead of **$2,206.68**. A liquidator repaid **0.1299 WETH (~$255)** and seized **242.68 cbETH
+> (~$535K)**. Across the protocol the same mistake produced ~$1.78M of bad debt.
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
@@ -20,7 +20,7 @@
 | | |
 |---|---|
 | **Loss** | ~**$1.78M** protocol-wide bad debt (cbETH $1.03M, WETH $479K, USDC $233K, EURC, cbBTC, cbXRP, DAI, USDS, AERO, MORPHO, wstETH). This single PoC tx nets **272.296 WETH** profit. |
-| **Vulnerable contract** | Moonwell `ChainlinkOracle` — [`0xEC942bE8A8114bFD0396A5052c36027f2cA6a9d0`](https://basescan.org/address/0xEC942bE8A8114bFD0396A5052c36027f2cA6a9d0#code) (Base). The cbETH feed routes through `ChainlinkOEVWrapper` [`0x67996D1ff7a3711a91E2839d1059Fcb950C0495D`](https://basescan.org/address/0x67996D1ff7a3711a91E2839d1059Fcb950C0495D#code). |
+| **Vulnerable contract** | Moonwell `ChainlinkOracle` — [`0xEC942bE8A8114bFD0396A5052c36027f2cA6a9d0`](https://basescan.org/address/0xEC942bE8A8114bFD0396A5052c36027f2cA6a9d0#code) (Base). The cbETH feed set by MIP-X43 is the `ChainlinkOEVWrapper` [`0x67996D1ff7a3711a91E2839d1059Fcb950C0495D`](https://basescan.org/address/0x67996D1ff7a3711a91E2839d1059Fcb950C0495D#code), which reads the Chainlink `CBETH / ETH` aggregator `0x08F9654349B33B955133b28e35dbEcCe9950c219`. |
 | **Victim (liquidated borrower)** | `0x4C1A699166CD60473040d0618C47Ad82251B9D0f` — held cbETH collateral in `mcbETH`, borrowed 2,227.59 WETH from `mWETH`. |
 | **Markets involved** | `mWETH` [`0x628ff693426583D9a7FB391E54366292F509D457`](https://basescan.org/address/0x628ff693426583D9a7FB391E54366292F509D457), `mcbETH` [`0x3bf93770f2d4a794c3d9EBEfBAeBAE2a8f09A5E5`](https://basescan.org/address/0x3bf93770f2d4a794c3d9EBEfBAeBAE2a8f09A5E5), Comptroller/Unitroller [`0xfBb21d0380beE3312B33c4353c8936a0F13EF26C`](https://basescan.org/address/0xfBb21d0380beE3312B33c4353c8936a0F13EF26C) |
 | **Attacker EOA** | `0x0100ab3021dE6e00c39BE16424472164c281C308` |
@@ -29,44 +29,34 @@
 | **Attack tx** | `0x2f4ff77c77ce2a52c80fcd59a4cac4b05f4285afe1f3b92118b0a004a325953c` |
 | **Chain / block / date** | Base / ≈ block **42,194,664** (block ts `1771178675`) / **2026-02-15** |
 | **Compiler** | Oracle `v0.8.19`, OEV wrapper / mTokens compiled with their own pragmas; PoC `^0.8.23` (`evm_version=cancun`) |
-| **Bug class** | Oracle integrity failure — unbounded/unchecked Chainlink answer feeds liquidation math (no deviation/min-max sanity bound) |
+| **Bug class** | Wrong feed, wrong unit — an ETH-denominated exchange rate used as a USD price. No sanity bound caught the ~1,966× error |
 | **References** | Post-mortem [MIP-X43 cbETH oracle incident summary](https://forum.moonwell.fi/t/mip-x43-cbeth-oracle-incident-summary/2068) · [Recovery plan](https://forum.moonwell.fi/t/recovery-plan-cbeth-incident-and-moonwell-apollo-onboarding/2084) · [pashov](https://x.com/pashov/status/2023872510077616223) |
 
 ---
 
 ## TL;DR
 
-Moonwell (a Compound-v2 fork on Base) values collateral and debt for liquidations through its
-`ChainlinkOracle`. For cbETH that oracle reads a `ChainlinkOEVWrapper`, which in turn reads the
-Chainlink `cbETH/USD` aggregator. During this incident the underlying aggregator returned a grossly
-wrong answer — **`1122662744874806300` = $1.1227** — while WETH was correctly **$1,965.58**. The real
-cbETH price was ≈ $2,272 (cbETH trades at a small premium to ETH).
+Moonwell, a Compound-style lending market on Base, read an exchange rate as if it were a dollar price. Governance proposal MIP-X43 pointed the cbETH market at Chainlink's **cbETH/ETH** feed, which says how much *ETH* one cbETH is worth. The oracle expected *dollars* and never multiplied by the ETH price.
 
-Moonwell's oracle has **no sanity bound**: it only requires `answer > 0`. So the $1.12 price flowed
-straight into the Comptroller's seize formula
-([`liquidateCalculateSeizeTokens`](sources/Comptroller_73D8A3/src_core_Comptroller.sol#L629-L656)):
+The feed answered `1122662744874806300`, meaning 1.1227 ETH per cbETH. That was correct. Moonwell read it as **$1.1227**. The right price was 1.1227 × $1,965.58 = **$2,206.68**, so cbETH was undervalued by the full price of ETH, about **1,966×**.
+
+This broke liquidation in two ways. Healthy borrowers with cbETH collateral suddenly looked insolvent, and a liquidator was given ~1,966× too much collateral for each dollar repaid:
 
 ```
 seizeTokens = repayAmount × (liquidationIncentive × priceBorrowed) / (priceCollateral × exchangeRate)
 ```
 
-With `priceCollateral` (cbETH) ≈ **2,024× too small**, the seize amount is ≈ 2,024× too large. Every
-cbETH-collateralised borrower also instantly showed a massive account "shortfall," making them
-liquidatable. The attacker:
+([`liquidateCalculateSeizeTokens`](sources/Comptroller_73D8A3/src_core_Comptroller.sol#L629-L656))
+
+The attacker:
 
 1. Flash-borrows **0.129906 WETH** from an Aerodrome CL pool.
-2. Calls `mWETH.liquidateBorrow(victim, 0.1299 WETH, mcbETH)` — repaying ~$255 of the victim's
-   2,227.59 WETH debt and **seizing essentially the victim's entire cbETH position** (`1,245,281,245,597`
-   mcbETH).
+2. Calls `mWETH.liquidateBorrow(victim, 0.1299 WETH, mcbETH)`. This repays ~$255 of the victim's 2,227.59 WETH debt and **seizes almost the victim's entire cbETH position** (`1,245,281,245,597` of `1,245,405,786,250` mcbETH).
 3. Redeems the seized mcbETH for **242.68 cbETH**.
 4. Swaps 242.68 cbETH → **272.43 WETH** on Aerodrome.
-5. Repays the flash loan (0.12991798 WETH) and keeps **272.296 WETH** (≈ $535K at the trace's true
-   ~$1,965/ETH WETH price).
+5. Repays the flash loan (0.12991798 WETH) and keeps **272.296 WETH** (≈ $535K).
 
-The repay was sized so that the seized collateral (`1,245,281,245,597`) was just under the victim's
-mcbETH balance (`1,245,405,786,250`) — i.e. drain the position to the wei.
-
----
+The market itself was never confused: Aerodrome paid 1.1226 WETH per cbETH, the same rate the Chainlink feed reported.
 
 ## Background — what Moonwell is
 
@@ -77,11 +67,16 @@ Moonwell is an over-collateralised lending market on Base, forked from Compound 
   liquidatable (`getAccountLiquidity`), and computes how much collateral a liquidator seizes
   (`liquidateCalculateSeizeTokens`).
 - All USD pricing comes from a single `PriceOracle` — here the `ChainlinkOracle` at
-  `0xEC942b…`. For each market it looks up a Chainlink feed by the underlying token's **symbol string**
-  (e.g. `"cbETH"`).
+  `0xEC942b…`. For each market it looks up a feed by the underlying token's **symbol string**
+  (e.g. `"cbETH"`). **Every feed must answer in US dollars.** Nothing in the code checks that.
 - For some assets the configured "feed" is not a raw Chainlink aggregator but a **`ChainlinkOEVWrapper`** —
   Moonwell's mechanism to capture Oracle-Extractable-Value: it deliberately serves the *previous*
-  round's price unless a liquidator has paid to "unlock" the fresh round.
+  round's price unless a liquidator has paid to "unlock" the fresh round. It passes the price through
+  in whatever unit the feed behind it uses.
+- Chainlink publishes no direct dollar feed for some tokens. For a liquid-staking token such as cbETH
+  there is an **exchange-rate feed** in ETH. A lending market has to combine it with ETH/USD:
+  `cbETH/ETH × ETH/USD`. Moonwell had used such a **composite oracle** for cbETH, and went back to it
+  after the incident.
 
 The liquidation path is the standard Compound flow: `mWETH.liquidateBorrow` →
 [`liquidateBorrowFresh`](sources/ChainlinkOracle_EC942b/src_core_MToken.sol#L968-L1037) →
@@ -92,46 +87,55 @@ The liquidation path is the standard Compound flow: `mWETH.liquidateBorrow` →
 
 ## The vulnerable code
 
-### 1. The oracle accepts any positive answer — no deviation / sanity bound
+### 1. `getPrice()` treats every feed answer as dollars (the root cause)
+
+[`ChainlinkOracle.getPrice`](sources/ChainlinkOracle_EC942b/src_core_Oracles_ChainlinkOracle.sol#L74-L92):
+
+```solidity
+function getPrice(MToken mToken) internal view returns (uint256 price) {
+    EIP20Interface token = EIP20Interface(MErc20(address(mToken)).underlying());
+
+    if (prices[address(token)] != 0) {
+        price = prices[address(token)];
+    } else {
+        price = getChainlinkPrice(getFeed(token.symbol()));   // ← for "cbETH" this is now an ETH rate
+    }
+    ...
+}
+```
+
+`getFeed("cbETH")` returns whatever address governance configured. After MIP-X43 that was a wrapper around
+the aggregator `0x08F9…c219`, whose `description()` is `CBETH / ETH`. The answer goes straight out as a
+USD price. The multiplication by ETH/USD is missing.
+
+### 2. The decimals handling hides the mistake, and no bound catches it
 
 [`ChainlinkOracle.getChainlinkPrice`](sources/ChainlinkOracle_EC942b/src_core_Oracles_ChainlinkOracle.sol#L97-L113):
 
 ```solidity
 function getChainlinkPrice(AggregatorV3Interface feed) internal view returns (uint256) {
     (, int256 answer, , uint256 updatedAt, ) = AggregatorV3Interface(feed).latestRoundData();
-    require(answer > 0, "Chainlink price cannot be lower than 0");   // ← only guard
+    require(answer > 0, "Chainlink price cannot be lower than 0");
     require(updatedAt != 0, "Round is in incompleted state");
+
+    // Chainlink USD-denominated feeds store answers at 8 decimals
     uint256 decimalDelta = uint256(18).sub(feed.decimals());
     if (decimalDelta > 0) { return uint256(answer).mul(10 ** decimalDelta); }
     else { return uint256(answer); }
 }
 ```
 
-There is **no minimum/maximum price band, no deviation-vs-previous-round check, no
-cross-feed/exchange-rate sanity check, and no max-staleness window** (it never compares `updatedAt` to
-`block.timestamp`). A `$1.12` cbETH answer — a ~99.95% drop that no correct cbETH feed could ever
-produce — is accepted as a valid collateral price.
+The comment states the assumption: these are USD feeds with 8 decimals. The WETH feed fits it
+(`196558018952`, 8 decimals, [output.txt:1723-1737](output.txt#L1723-L1737)). The cbETH feed reports **18**
+decimals ([output.txt:1661-1671](output.txt#L1661-L1671)), which is how Chainlink publishes ETH-denominated
+rates. The code adapts to the different precision without complaint and returns `1.1227e18`. A correctly
+scaled number in the wrong unit looks just like a price.
 
-### 2. The OEV wrapper has the same weak validation
-
-[`ChainlinkOEVWrapper._validateRoundData`](sources/ChainlinkOEVWrapper_67996D/src_oracles_ChainlinkOEVWrapper.sol#L519-L528):
-
-```solidity
-function _validateRoundData(uint80 roundId, int256 answer, uint256 updatedAt, uint80 answeredInRound)
-    internal pure {
-    require(answer > 0, "Chainlink price cannot be lower or equal to 0");
-    require(updatedAt != 0, "Round is in incompleted state");
-    require(answeredInRound >= roundId, "Stale price");
-}
-```
-
-Same story — sign, completeness, and round monotonicity only. The wrapper additionally [serves the
-*previous* round unless the current round was paid for](sources/ChainlinkOEVWrapper_67996D/src_oracles_ChainlinkOEVWrapper.sol#L209-L256),
-which can extend the lifetime of a bad round but adds no value sanity-check.
-
-In the trace the wrapper's `latestRoundData()` returns the underlying aggregator answer
-`1122662744874806300` ($1.1227) at `updatedAt = 1771164149` — see
-[output.txt:2164-2180](output.txt#L2164-L2180).
+There is also no minimum price, no comparison with the previous price and no comparison with ETH. Any of
+these would have refused a cbETH price of $1.12. The OEV wrapper checks only sign, completeness and round
+order
+([`_validateRoundData`](sources/ChainlinkOEVWrapper_67996D/src_oracles_ChainlinkOEVWrapper.sol#L519-L528)).
+Such a bound would have limited the damage; it would not have made the price right.
 
 ### 3. The seize formula divides by the (mispriced) collateral price
 
@@ -142,58 +146,55 @@ uint priceBorrowedMantissa   = oracle.getUnderlyingPrice(MToken(mTokenBorrowed))
 uint priceCollateralMantissa = oracle.getUnderlyingPrice(MToken(mTokenCollateral)); // cbETH = 1.1227e18  ⚠️
 ...
 numerator   = liquidationIncentiveMantissa × priceBorrowedMantissa;
-denominator = priceCollateralMantissa × exchangeRateMantissa;       // ⚠️ ~2000× too small
+denominator = priceCollateralMantissa × exchangeRateMantissa;       // ⚠️ ~1,966× too small
 ratio       = numerator / denominator;
-seizeTokens = ratio × actualRepayAmount;                            // ⚠️ ~2000× too many cbETH seized
+seizeTokens = ratio × actualRepayAmount;                            // ⚠️ ~1,966× too much cbETH seized
 ```
 
-Because `priceCollateral` is artificially ≈ 2,024× too small, the liquidator seizes ≈ 2,024× the
-collateral they should for a given repay — i.e. they buy cbETH for ~1/2000th of its real value.
+Because `priceCollateral` is ~1,966× too small, the liquidator receives ~1,966× the collateral they
+should for a given repayment. The formula itself is standard Compound and correct.
 
-### 4. The liquidation gate also keys off the same bad price
+### 4. The liquidation gate uses the same wrong price
 
 [`Comptroller.liquidateBorrowAllowed`](sources/Comptroller_73D8A3/src_core_Comptroller.sol#L394-L424) only
-requires `shortfall > 0`. With cbETH collateral valued at $1.12, the victim's account liquidity collapses
-(borrow ≈ 2,227.59 WETH × $1,965 ≈ $4.38M vs collateral valued at ~$0), so they are reported as deeply
-underwater and freely liquidatable.
+requires `shortfall > 0`. At the correct price the victim was healthy, with **$285,067** of spare liquidity.
+With cbETH at $1.12 their cbETH counted for almost nothing, their other collateral no longer covered the
+debt, and the account showed a **$161,937** shortfall (both figures from
+[test/Moonwell_patch.sol](test/Moonwell_patch.sol)). That was enough to open it for liquidation.
 
 ---
 
 ## Root cause — why it was possible
 
-The proximate trigger was a **bad Chainlink `cbETH/USD` round** (~$1.12). The reason that off-chain
-glitch became a $1.78M on-chain loss is a **missing oracle integrity layer** in Moonwell:
+**A price without its unit.** The cbETH market was configured with a feed that answers in ETH, and the
+oracle reads every feed as dollars. The missing step is one multiplication, `cbETH/ETH × ETH/USD`. The
+Chainlink feed was accurate and up to date; nothing was manipulated and no off-chain system failed.
+Moonwell's own
+[incident summary](https://forum.moonwell.fi/t/mip-x43-cbeth-oracle-incident-summary/2068) gives this
+cause.
 
-1. **No price-deviation / circuit-breaker guard.** A correct lending oracle should reject a price that
-   moves >X% from the previous accepted value, or that falls outside a hard min/max band, and should
-   pause/fall-back rather than feed it to liquidations. Moonwell's oracle only checks `answer > 0`.
-2. **No cross-feed sanity check for an ETH-correlated LST.** cbETH is Coinbase staked-ETH; it can only
-   trade in a narrow band around ETH (the trace's WETH price was a healthy $1,965). A cbETH price of
-   $1.12 vs an ETH price of $1,965 is physically impossible and trivially detectable, yet nothing
-   compared them.
-3. **No max-staleness window.** Neither the oracle nor the OEV wrapper checks `updatedAt` against
-   `block.timestamp`; the OEV wrapper can even deliberately serve a stale prior round.
-4. **Liquidation math is purely price-ratio driven.** `seizeTokens ∝ 1 / priceCollateral`, so a
-   collateral price error is amplified linearly into over-seizure. There is no per-liquidation cap on
-   the *fraction of an account's collateral* that one undersized repay can take.
+Four things let one configuration line become a $1.78M loss:
 
-Net effect: a single bad oracle round is sufficient to (a) mark every cbETH borrower as liquidatable and
-(b) let anyone repay dust and walk away with the full collateral — at ~1/2000th of fair value.
-
----
+1. **The oracle cannot tell units apart.** `setFeed(symbol, feed)` accepts any feed. The contract never
+   reads `description()`, although it says `CBETH / ETH` in plain text.
+2. **The change was not tested against a real price.** Reading the cbETH price once on a fork after the
+   proposal would have shown $1.12.
+3. **No sanity bound.** cbETH trades close to ETH. A cbETH price of $1.12 next to an ETH price of $1,965
+   is impossible, and nothing compared them.
+4. **Liquidation math multiplies the error.** `seizeTokens` is inversely proportional to the collateral
+   price, so a price that is ~1,966× too low hands out ~1,966× too much collateral. Anyone could collect
+   it as soon as the proposal took effect.
 
 ## Preconditions
 
-- The Chainlink `cbETH/USD` feed (via the OEV wrapper) is returning a grossly wrong low answer (here
-  $1.12). This was a real off-chain oracle malfunction during the incident.
-- A target account holds cbETH collateral in `mcbETH` and has any WETH (or other) debt — at the bad
-  price it is reported with `shortfall > 0` and is liquidatable. The PoC asserts the exact victim debt
+- The cbETH market's feed returns the cbETH/ETH rate, and the oracle uses it as USD. This was the live
+  configuration after MIP-X43.
+- A target account holds cbETH collateral in `mcbETH` and owes WETH (or another asset). At the wrong price
+  it must show `shortfall > 0`. The PoC asserts the exact victim debt
   `mWETH.borrowBalanceCurrent(victim) == 2_227_585_181_466_568_852_543` before proceeding
   ([Moonwell_exp.sol:88](test/Moonwell_exp.sol#L88)).
-- A small amount of WETH to perform the liquidation repayment — fully flash-loanable and repaid in the
-  same transaction, so **zero capital at risk** for the attacker.
-
----
+- A small amount of WETH for the repayment. It is flash-loaned and returned in the same transaction, so the
+  attacker risks no capital.
 
 ## Attack walkthrough (ground-truth numbers from the trace)
 
@@ -204,7 +205,7 @@ mcbETH (the receipt token) is 8-decimal.
 |---|------|------------------------------|--------|
 | 0 | Victim debt check | `borrowBalanceCurrent(victim) = 2,227,585,181,466,568,852,543` = **2,227.59 WETH** | [L1580-L1583](output.txt#L1580) |
 | 1 | Flash-borrow WETH from Aerodrome WETH/USDC CL pool | `flash(amount0 = 129,906,284,941,311,087)` = **0.129906 WETH** | [L1584](output.txt#L1584) |
-| 2 | Oracle reads cbETH price during `liquidateBorrowAllowed` | cbETH = **`1,122,662,744,874,806,300` ($1.1227)** | [L1655-L1671](output.txt#L1655) |
+| 2 | Oracle reads cbETH during `liquidateBorrowAllowed` | **`1,122,662,744,874,806,300`** = 1.1227 **ETH** per cbETH, used as **$1.1227** | [L1655-L1671](output.txt#L1655) |
 | 3 | Oracle reads WETH price | WETH = **`1,965,580,189,520,000,000,000` ($1,965.58)** | [L1716-L1737](output.txt#L1737) |
 | 4 | Approve + `mWETH.liquidateBorrow(victim, 0.1299 WETH, mcbETH)` | repayAmount = **0.129906 WETH** | [L1623-L1628](output.txt#L1623) |
 | 5 | Seize math (`liquidateCalculateSeizeTokens`) re-reads WETH $1,965.58 / cbETH $1.1227 | seizeTokens = **`1,245,281,245,597`** mcbETH (≈ victim's full `1,245,405,786,250`) | [L2131-L2199](output.txt#L2131) |
@@ -214,11 +215,11 @@ mcbETH (the receipt token) is 8-decimal.
 | 9 | Repay flash loan (principal + fee) | `129,906,284,941,311,087 + 11,691,565,644,718` = **`129,917,976,506,955,805`** = 0.12991798 WETH | [L2390, L2422](output.txt#L2390) |
 | 10 | Unwrap WETH → ETH to attacker | **`272,296,460,164,199,053,306`** = **272.296 ETH** | [L2397-L2405](output.txt#L2397) |
 
-**Why the numbers line up:** at the *correct* prices the repay of 0.1299 WETH (~$255) should seize roughly
-$255 × 1.10 incentive ÷ $2,272 ≈ 0.123 cbETH. At the *bad* cbETH price ($1.12) the same repay seizes
-≈ 0.123 × ($2,272 / $1.12) ≈ **250 cbETH** — matching the 242.68 cbETH actually redeemed (the small gap is
-the mcbETH→cbETH exchange rate `2.009e26` and the protocol's ~3% seize share). The attacker turns ~$255 of
-WETH into ~$551K of cbETH.
+**Why the numbers line up:** the repayment is worth 0.129906 × $1,965.58 = $255.34. With the 10%
+liquidation bonus, the *correct* price of $2,206.68 gives $255.34 × 1.10 ÷ $2,206.68 = **0.127 cbETH**. The
+wrong price of $1.1227 gives $255.34 × 1.10 ÷ $1.1227 = **250.19 cbETH**. The protocol keeps 3% of what is
+seized, which leaves exactly the **242.68 cbETH** redeemed. The attacker turns ~$255 of WETH into ~$535K of
+cbETH.
 
 ### Profit / loss accounting (WETH terms)
 
@@ -226,7 +227,7 @@ WETH into ~$551K of cbETH.
 |---|---:|---|
 | Flash-loan principal in | 0.129906 | borrowed from Aerodrome, repaid same tx |
 | Repaid to `mWETH` (liquidation) | 0.129906 | covers ~0.0058% of the victim's 2,227.59 WETH debt |
-| cbETH seized → redeemed | 242.68 cbETH | ≈ $551K fair value, "bought" for ~$255 |
+| cbETH seized → redeemed | 242.68 cbETH | ≈ $535.5K fair value, "bought" for ~$255 |
 | cbETH sold → WETH received | +272.43 | via Aerodrome cbETH/WETH pool |
 | Flash-loan repay (principal + fee) | −0.12992 | fee = 11,691,565,644,718 wei |
 | **Net attacker profit** | **+272.296 WETH (≈ $535K)** | trace `Attacker After exploit ETH Balance = 272.296` |
@@ -251,7 +252,7 @@ sequenceDiagram
     participant MC as "mcbETH market"
     participant XP as "Aerodrome cbETH/WETH pool"
 
-    Note over OR: cbETH/USD round is broken -> $1.12 (true ~ $2,272)<br/>WETH correctly $1,965.58
+    Note over OR: cbETH feed answers 1.1227 ETH, read as $1.1227 (true $2,206.68)<br/>WETH correctly $1,965.58
 
     A->>FP: flash(0.129906 WETH)
     FP-->>A: uniswapV3FlashCallback(...)
@@ -259,8 +260,8 @@ sequenceDiagram
     A->>MW: liquidateBorrow(victim, 0.1299 WETH, mcbETH)
     MW->>CT: liquidateBorrowAllowed(...)
     CT->>OR: getUnderlyingPrice(mcbETH)
-    OR-->>CT: $1.1227  (mispriced cbETH)
-    Note over CT: victim shows huge shortfall -> liquidatable
+    OR-->>CT: $1.1227  (ETH rate used as USD)
+    Note over CT: healthy victim shows a $161,937 shortfall -> liquidatable
     MW->>CT: liquidateCalculateSeizeTokens(0.1299 WETH)
     CT->>OR: price WETH / price cbETH
     OR-->>CT: 1965.58 / 1.1227
@@ -278,44 +279,41 @@ sequenceDiagram
     A->>A: withdraw -> 272.296 ETH profit
 ```
 
-### Price / seize-math state evolution
+### From one wrong unit to an emptied position
 
 ```mermaid
 flowchart TD
-    S0["Honest state<br/>cbETH true ~ $2,272 | WETH $1,965.58<br/>victim healthy-ish, 2,227.59 WETH debt"]
-    S1["Oracle malfunction<br/>cbETH/USD round returns $1.1227<br/>(no deviation / min-max / cross-feed guard)"]
-    S2["Comptroller view corrupted<br/>collateral value collapses<br/>victim shortfall > 0 -> liquidatable"]
-    S3["Seize math<br/>seizeTokens = repay x incentive x Pweth / (Pcbeth x rate)<br/>Pcbeth ~ 2024x too small -> seize ~2024x too much"]
-    S4["Liquidate 0.1299 WETH (~$255)<br/>seize 1,245,281,245,597 mcbETH<br/>= ~entire victim position"]
-    S5["Redeem 242.68 cbETH<br/>swap -> 272.43 WETH<br/>repay flash 0.12992 WETH<br/>profit 272.296 ETH"]
+    S0["Before MIP-X43<br/>cbETH = cbETH/ETH x ETH/USD = $2,206.68<br/>victim healthy: $285,067 of liquidity"]
+    S1["After MIP-X43<br/>feed answers 1.1227 (ETH per cbETH)<br/>oracle reports $1.1227"]
+    S2["Comptroller's view<br/>cbETH collateral counts for almost nothing<br/>victim shortfall $161,937"]
+    S3["Seize math<br/>collateral price ~1,966x too small<br/>so ~1,966x too much collateral per dollar repaid"]
+    S4["Liquidate 0.1299 WETH (~$255)<br/>seize 1,245,281,245,597 mcbETH<br/>almost the whole position"]
+    S5["Redeem 242.68 cbETH<br/>swap to 272.43 WETH<br/>repay flash loan 0.12992 WETH<br/>profit 272.296 ETH"]
 
-    S0 -->|"bad Chainlink round"| S1
-    S1 -->|"answer>0 only -> accepted"| S2
+    S0 -->|"wrong feed configured"| S1
+    S1 -->|"only checks answer > 0"| S2
     S2 --> S3
-    S3 -->|"sized so seize == victim balance"| S4
+    S3 -->|"sized to the victim's balance"| S4
     S4 --> S5
 
-    style S1 fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
-    style S3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style S5 fill:#c8e6c9,stroke:#2e7d32
+    style S1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style S3 fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px,color:#1a1a1a
+    style S5 fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
 ```
 
-### Where the integrity check is missing
+### Where the conversion is missing
 
 ```mermaid
 flowchart TD
-    Feed(["Chainlink cbETH/USD aggregator<br/>returns answer = $1.1227 (faulty)"]) --> W["ChainlinkOEVWrapper.latestRoundData()"]
-    W --> V{"_validateRoundData"}
-    V -->|"answer > 0 ?  yes<br/>updatedAt != 0 ?  yes<br/>answeredInRound >= roundId ?  yes"| Pass["price accepted as $1.1227"]
-    V -. "MISSING: deviation band,<br/>min/max bound, max staleness,<br/>cross-feed vs ETH sanity" .-> Missing["(no such check exists)"]
-    Pass --> O["ChainlinkOracle.getUnderlyingPrice(mcbETH)"]
-    O --> CT["Comptroller.liquidateCalculateSeizeTokens<br/>seizeTokens = repay x incentive x Pweth / (Pcbeth x rate)"]
-    CT --> Boom(["Over-seizure: $255 repay seizes ~$551K cbETH"])
+    Feed["Chainlink CBETH / ETH answers 1.1227<br/>ETH per cbETH, correct"]
+    Feed -->|"what the oracle did"| L["used as $1.1227"]
+    Feed -->|"what it should do"| R["multiply by ETH / USD<br/>1.1227 x $1,965.58"]
+    L --> Boom["$255 repaid<br/>~$535K of cbETH seized"]
+    R --> Good["$2,206.68<br/>victim healthy, liquidation refused"]
 
-    style Missing fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
-    style V fill:#fff3e0,stroke:#ef6c00
-    style CT fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Boom fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style L fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style Boom fill:#ffcdd2,stroke:#c62828,stroke-width:2px,color:#1a1a1a
+    style Good fill:#c8e6c9,stroke:#2e7d32,color:#1a1a1a
 ```
 
 ---
@@ -341,21 +339,18 @@ flowchart TD
 
 ## Remediation
 
-1. **Add a price-integrity layer to the oracle.** Reject any feed answer that (a) deviates more than a
-   configured percentage from the last accepted value, or (b) falls outside a hard min/max band per
-   asset. On violation, revert (pausing liquidations for that market) or fall back to a secondary
-   source — never silently accept it.
-2. **Enforce staleness.** Require `block.timestamp - updatedAt <= maxAge` in both `ChainlinkOracle` and
-   `ChainlinkOEVWrapper`; the current code never compares `updatedAt` to `block.timestamp`, and the OEV
-   wrapper can deliberately serve a stale prior round.
-3. **Cross-check correlated assets.** For ETH liquid-staking tokens (cbETH, wstETH, rETH), validate the
-   reported price against the ETH price and the token's known exchange-rate band; a cbETH/ETH ratio of
-   ~0.0006 (here) is physically impossible and should fail closed.
-4. **Cap per-liquidation collateral seizure.** Bound the fraction of an account's collateral one
-   liquidation can take so that a single mispriced round cannot translate a dust repay into full-position
-   seizure; combine with a sane close factor.
-5. **Use a robust multi-oracle / OEV design.** Aggregate Chainlink with at least one independent source
-   and require agreement within tolerance before a price is usable by the Comptroller.
+1. **Convert the rate to dollars.** Price cbETH as `cbETH/ETH × ETH/USD`, either with a composite oracle
+   (Moonwell's fix) or inside `ChainlinkOracle` (the patch below).
+2. **Make the unit part of the configuration.** `setFeed` should read the feed's `description()` and
+   `decimals()` and reject a feed that is not quoted in USD, unless a second feed for the conversion is
+   given with it.
+3. **Test the price, not only the call.** Every proposal that changes a feed should run on a fork and
+   compare each affected market's price before and after. A change of more than a few percent should fail
+   the test.
+4. **Add bounds for correlated assets.** Check liquid-staking tokens against the ETH price, and refuse a
+   price outside a narrow band. This limits any future feed mistake, whatever its cause.
+5. **Be able to stop liquidations quickly.** A wrong price is exploited in seconds, while a governance fix
+   takes days. A guardian that can pause liquidations for one market closes that gap.
 
 ---
 
@@ -411,7 +406,7 @@ all 1,245,405,786,250 mcbETH.
 **Provenance.** Moonwell's [post-mortem](https://forum.moonwell.fi/t/mip-x43-cbeth-oracle-incident-summary/2068)
 gives the cause: MIP-X43 put the cbETH market on an OEV wrapper over the Chainlink cbETH/ETH exchange-rate
 feed, and the oracle used that raw rate as a USD price without multiplying by ETH/USD. The feed itself was
-not faulty; the "bad Chainlink round" described above is the correct cbETH/ETH rate read in the wrong unit.
+not faulty.
 Moonwell's response was a configuration change,
 [MIP-B57](https://github.com/moonwell-fi/moonwell-contracts-v2/blob/main/proposals/mips/mip-b57/b57.md):
 `setFeed("cbETH", cbETH_COMPOSITE_ORACLE)`, restoring the Chainlink cbETH/ETH × ETH/USD composite. That
@@ -473,16 +468,3 @@ Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 857.14s
 *Sources downloaded to [`sources/`](sources/): `ChainlinkOracle` (vulnerable), `ChainlinkOEVWrapper`
 (cbETH feed), `Comptroller` + `Unitroller` (seize math), `mWETH` / `mcbETH` delegators, and the cbETH
 proxy. Full trace in [`output.txt`](output.txt); PoC in [`test/Moonwell_exp.sol`](test/Moonwell_exp.sol).*
-
-
-## References
-
-- https://x.com/blockaid_/status/2092912022555902094 (@blockaid_ secondary analysis)
-
-- https://x.com/blockaid_/status/2092912743732937094 (@blockaid_ secondary analysis)
-
-- https://x.com/blockaid_/status/2092914508666753081 (@blockaid_ secondary analysis)
-
-- https://x.com/CertiKAlert/status/2092917519946539061 (@CertiKAlert secondary analysis)
-
-- https://x.com/SlowMist_Team/status/2092949807912689915 (@SlowMist_Team secondary analysis)

@@ -1,8 +1,8 @@
-# More Markets (Flow EVM) — Ankr bonded LST + 97% E-mode drains the WFLOW reserve
+# More Markets Exploit — A Paused Ankr Function Had a Second Door, and 1 FLOW Bought Tokens Worth 1.2
 
 <!-- non-defihacklabs: Crypto Training original detection & analysis (Twitter hack alerting) -->
 
-> **Vulnerability classes:** vuln/oracle/wrong-feed · vuln/oracle/missing-validation · vuln/logic/price-calculation
+> **Vulnerability classes:** vuln/logic/missing-check · vuln/access-control/missing-validation · vuln/logic/price-calculation
 
 > **Reproduction:** isolated Foundry project at [this folder](.). Full verbose trace: [output.txt](output.txt).
 > The PoC replays the live helper calldata from attack tx [`0x2b2e6ea6…`](https://evm.flowscan.io/tx/0x2b2e6ea6cc7dabeec83941abfdc22dd7fa53a58f327af0fccb73a0ed8a3f66c9) against fork block **76,986,327**.
@@ -14,132 +14,151 @@
 | | |
 |---|---|
 | **Loss** | **15,488,124.145 WFLOW** emptied from `mFlowWFLOW` (~**$9.3M** detector impact at Blockaid's print). Helper keeps **9,819,641.048 native FLOW** after unwrapping the last borrow plus **13,307,608.86 aANKRFLOW** collateral left in the pool. |
-| **Vulnerable contract** | More Markets Pool proxy [`0xbC92aaC2…2c8d`](https://evm.flowscan.io/address/0xbC92aaC2DBBF42215248B5688eB3D3d2b32F2c8d) → impl [`Pool`](https://evm.flowscan.io/address/0x91eB147463a84112a57DAd27a180cDfDd628806B) ([sources/Pool_91eB14](sources/Pool_91eB14)); pricing via [`AaveOracle`](https://evm.flowscan.io/address/0x7287f12c268d7Dff22AAa5c2AA242D7640041cB1) ([sources/AaveOracle_7287f1](sources/AaveOracle_7287f1)) |
+| **Vulnerable contract** | Ankr's `FlowStakingPool` [`0xFE8189A3016cb6A3668b8ccdAC520CE572D4287a`](https://evm.flowscan.io/address/0xFE8189A3016cb6A3668b8ccdAC520CE572D4287a), implementation `0x213A1525C30b86B9668a0c98fD177b3d3aF1f5A6`, function `stakeBondsWithCode()`. **Victim:** the More Markets pool [`0xbC92aaC2…2c8d`](https://evm.flowscan.io/address/0xbC92aaC2DBBF42215248B5688eB3D3d2b32F2c8d), which accepted the tokens as collateral |
 | **Drained aToken** | `mFlowWFLOW` [`0x02BF4bd0…c059`](https://evm.flowscan.io/address/0x02BF4bd075c1b7C8D85F54777eaAA3638135c059) |
 | **Collateral** | Ankr Staked FLOW (`ANKRFLOW` / `ankrFLOWEVM`) [`0x1b97100e…4bdb`](https://evm.flowscan.io/address/0x1b97100eA1D7126C4d60027e231EA4CB25314bdb); bonded LST `aFLOWEVMb` [`0xd6Fd0216…8d4A`](https://evm.flowscan.io/address/0xd6Fd021662B83bb1aAbC2006583A62Ad2Efb8d4A) |
 | **Attacker EOA** | [`0xa1E4B05F…A7Cc`](https://evm.flowscan.io/address/0xa1E4B05F9A0425136045D8fC8A4978B25bB6A7Cc) |
 | **Attack helper** | [`0xA0C2fe72…3702`](https://evm.flowscan.io/address/0xA0C2fe72aD9b640994A9c4252F25Fb058DDb3702) (unverified; deploy [`0xca9cf3f4…`](https://evm.flowscan.io/tx/0xca9cf3f4600f337027611d69fad7392093afc21e2f195364269a6d3ddbfc971c) @ 76,984,490) |
 | **Attack tx** | [`0x2b2e6ea6cc7dabeec83941abfdc22dd7fa53a58f327af0fccb73a0ed8a3f66c9`](https://evm.flowscan.io/tx/0x2b2e6ea6cc7dabeec83941abfdc22dd7fa53a58f327af0fccb73a0ed8a3f66c9) @ block **76,986,328** |
 | **Chain / block / date** | Flow EVM (chainId **747**) / fork **76,986,327** / 2026-08-31 |
-| **Compiler** | Pool impl Solidity **v0.8.10+commit.fc410830**, optimizer **100000 runs**, evm **berlin** (per Blockscout `_meta.json`) |
-| **Bug class** | Aave v3 MOST Mode (E-mode cat 1, **97% LTV**) + Ankr bonded LST wrap against a FLOW-correlated oracle — attacker supplies `ANKRFLOW` and empties the WFLOW reserve |
+| **Compiler** | `FlowStakingPool`: Solidity **v0.8.16**, optimizer 200 runs. More Markets Pool: Solidity **v0.8.10**, optimizer 100000 runs |
+| **Bug class** | Missing pause check on a second entry point, which mints tokens at the wrong rate |
 | **Alert** | [Blockaid](https://x.com/blockaid_/status/2094317778719142172) · [thread](https://x.com/blockaid_/status/2094317956498850146) |
 
 ---
 
 ## TL;DR
 
-1. More Markets is an **Aave v3 fork** on Flow EVM. `ANKRFLOW` and `WFLOW` sit in **MOST Mode / E-mode category 1** with **97% LTV / 97.5% LT**.
-2. `AaveOracle.getAssetPrice` returns the ANKRFLOW aggregator `latestAnswer()` with **no LST/WFLOW exchange-rate sanity check**. At the fork the feed prints ANKRFLOW **$0.03290659** vs WFLOW **$0.02742558** (~**20% premium**), i.e. the Ankr ratio feed × FLOW.
-3. The attacker helper flashes **5,000 ANKRFLOW** from the 1-bp UniV3 pool, loops `aFLOWEVMb.lockShares` / `unlockShares` + UniV3 swaps to scale an ANKRFLOW inventory, then `setUserEMode(1)`, **supplies 13.31M ANKRFLOW**, and **borrows the entire 15.49M WFLOW reserve** in two borrows (5.67M + 9.82M).
-4. This PoC forks one block before the drain and replays the live helper calldata. Trace: reserve **15,488,124.145 → 0 WFLOW**; helper **+9,819,641.048 native FLOW** (last borrow unwrapped) ([output.txt](output.txt)).
+Ankr sells a token for staked FLOW, called ANKRFLOW. One ANKRFLOW is worth about 1.2 FLOW. Ankr had an old way to buy it, "bond staking", and had paused it. But the contract had a second function for the same thing, for partner codes, and this one didn't check the pause. It sold one ANKRFLOW for only one FLOW. The attacker used it 54 times in one transaction, gave the cheap tokens to More Markets as collateral and borrowed all its **15,488,124 WFLOW**.
+
+1. The attacker borrows 5,000 ANKRFLOW with a flash loan ([output.txt:458](output.txt)) and exchanges them for
+   5,999.25 FLOW at the normal rate.
+2. They call `stakeBondsWithCode()` with 5,000.5 FLOW and get **5,000.5 ANKRFLOW** ([output.txt:518](output.txt)). They repay
+   the loan and keep 998.75 FLOW.
+3. They repeat: mint at 1:1, sell for 1.2 FLOW. Each round gives 20% more. After about 50 rounds they have
+   **7.64 million ANKRFLOW** ([output.txt:7150](output.txt)).
+4. They deposit the tokens in More Markets and borrow WFLOW, mint again with it, deposit again and borrow the rest
+   ([output.txt:7310](output.txt), [output.txt:7564](output.txt), [output.txt:7695](output.txt)).
+5. They keep **9,819,641 FLOW**.
 
 ---
 
 ## Background
 
-[More Markets](https://docs.more.markets/more-markets/openapi) is More Labs' Aave v3 market on Flow EVM (`Pool-Proxy-Flow` `0xbC92aaC2…`). **MOST Mode** is Aave E-mode: correlated assets share a high LTV so a user can borrow WFLOW against ankrFLOW as if they were the same FLOW risk.
+**Ankr** offers liquid staking on Flow EVM. You give FLOW, Ankr stakes it, and you get a token. There are two of them:
 
-Ankr's Flow LST is the usual two-token design:
-
-| Token | Address | Role |
+| Token | How it works | Value |
 |---|---|---|
-| `ANKRFLOW` (share / cert) | `0x1b97100e…` | Non-rebasing share; `ratio ≈ 0.8355` so 1 share ≈ 1.20 FLOW |
-| `aFLOWEVMb` (bond / bearing) | `0xd6Fd0216…` | Rebasing bond; `lockShares` / `unlockShares` convert certs ↔ bonds at `ratio()` plus a swap fee |
+| `ANKRFLOW` (certificate) | your amount stays the same, the value of each token grows | 1 token ≈ **1.2 FLOW** |
+| `aFLOWEVMb` (bond) | your amount grows, each token should be worth 1 FLOW | 1 token = 1 FLOW |
 
-`FlowStakingPool` (`0xFE8189A3…`) `stakeCerts` / `stakeBonds` mint those tokens against native FLOW. The ANKRFLOW/WFLOW UniV3 pool (`0xbB577ac5…`, fee **100 = 1 bp**) held **46.8M WFLOW vs 0.83M ANKRFLOW** pre-attack — extremely unbalanced.
+Each bond token is backed by ANKRFLOW inside its contract. `unlockShares()` changes bond tokens into ANKRFLOW.
+
+A contract called the **ratio feed** says how many ANKRFLOW you get for 1 FLOW. For ANKRFLOW it says 0.8334, so 1 FLOW buys 0.8334
+tokens ([output.txt:438](output.txt)).
+
+**More Markets** is a lending market, a copy of Aave v3. ANKRFLOW and WFLOW are both "FLOW", so it allows loans of up to 97% of
+the collateral's value ("MOST Mode").
 
 ---
 
 ## The vulnerable code
 
-Verified `AaveOracle` ([sources/AaveOracle_7287f1](sources/AaveOracle_7287f1)):
+### 1. The normal function checks the pause
 
 ```solidity
-function getAssetPrice(address asset) public view override returns (uint256) {
-    AggregatorInterface source = assetsSources[asset];
-    if (asset == BASE_CURRENCY) {
-        return BASE_CURRENCY_UNIT;
-    } else if (address(source) == address(0)) {
-        return _fallbackOracle.getAssetPrice(asset);
-    } else {
-        int256 price = source.latestAnswer();
-        if (price > 0) {
-            return uint256(price); // no LST ratio / WFLOW deviation bound
-        } else {
-            return _fallbackOracle.getAssetPrice(asset);
-        }
-    }
+function stakeBonds() external payable override nonReentrant
+    bondStakingUnpaused                                    // ✅
+{
+    _stakeBonds(msg.sender, msg.value);
 }
 ```
+([LiquidTokenStakingPool.sol:124-132](sources/FlowStakingPool_213A15/ankr.com_contracts_earn_LiquidTokenStakingPool.sol#L124-L132))
 
-ANKRFLOW's source `0xb9C94fC6…` is a ratio adapter: `getRatioFor(ANKRFLOW) * FLOW/USD`. The oracle accepts any positive answer. Combined with E-mode 97% LTV on the Pool:
+### 2. The function with a partner code doesn't
 
 ```solidity
-function borrow(...) public virtual override {
-    BorrowLogic.executeBorrow(
-        ...,
-        DataTypes.ExecuteBorrowParams({
-            ...
-            userEModeCategory: _usersEModeCategory[onBehalfOf],
-            ...
-        })
-    );
+/// @dev Overrides LiquidTokenStakingPool#stakeBonds with additional param
+function stakeBondsWithCode(bytes32 code) external payable override nonReentrant
+{                                                          // ⚠️ no bondStakingUnpaused
+    _stakeBonds(msg.sender, msg.value);
+    emit ReferralCode(code);
 }
 ```
+([ReferralLiquidTokenStakingPool.sol:17-26](sources/FlowStakingPool_213A15/ankr.com_contracts_earn_extension_ReferralLiquidTokenStakingPool.sol#L17-L26))
 
-`setUserEMode(1)` switches the helper into the 97% LTV FLOW basket ([Pool.sol:687](sources/Pool_91eB14/contracts_protocol_pool_Pool.sol)). After that, `supply(ANKRFLOW)` + `borrow(WFLOW)` is sized against the 20% premium feed, not against the UniV3 spot or a circuit breaker.
+### 3. The mint uses the rate of the wrong token
 
-The bonded-token wrap is not itself a mint bug — `aFLOWEVMb.ratio()` is **1e18** at this block and `lockShares`/`unlockShares` convert 1:1 minus the Ankr swap fee — but it is the **bridge the helper uses** to recycle ANKRFLOW through UniV3 while growing inventory.
+```solidity
+function _stakeBonds(address staker, uint256 amount) internal {
+    uint256 shares = _bearingToken.bondsToShares(amount);   // the bond token's rate: 1.0
+    _stake(staker, amount, shares, true);                   // mints this many ANKRFLOW
+```
+([LiquidTokenStakingPool.sol:145-149](sources/FlowStakingPool_213A15/ankr.com_contracts_earn_LiquidTokenStakingPool.sol#L145-L149), [L162](sources/FlowStakingPool_213A15/ankr.com_contracts_earn_LiquidTokenStakingPool.sol#L162))
 
 ---
 
 ## Root cause
 
-Three config/oracle choices stacked:
+**A function that was paused could still be used through a second function.**
 
-1. **MOST Mode 97% LTV** treats ANKRFLOW as highly correlated with WFLOW (Aave's e-mode assumption: LST ≈ underlying).
-2. **Oracle is a single ratio×FLOW feed** (`latestAnswer() > 0` only). It does not cap ANKRFLOW vs WFLOW, does not read Ankr unstake liquidity, and does not look at UniV3.
-3. **ANKRFLOW was borrowable-against at that LTV while the WFLOW reserve was 15.5M**. One helper tx can flash-mint/swap a large ANKRFLOW inventory, post it as e-mode collateral, and take the whole reserve.
+The bond product wasn't ready for use. No bond token existed, and the ratio feed had only a start value for it: exactly 1.0
+([output.txt:512-515](output.txt)). With this value, 1 FLOW buys 1 ANKRFLOW. The correct number is 0.8334. While the product is
+paused, this wrong value does no harm.
 
-The protocol is then left holding 13.31M ANKRFLOW as collateral against 15.49M WFLOW variable debt. WFLOW lenders see a 100% utilization empty reserve. That is the drain Blockaid reported.
+| | You pay | You get | Value |
+|---|---:|---:|---:|
+| Normal staking | 1 FLOW | 0.8334 ANKRFLOW | 1.00 FLOW |
+| `stakeBondsWithCode()` | 1 FLOW | 1 ANKRFLOW | **1.20 FLOW** |
+
+The attacker's 54 calls staked 51.99 million FLOW and created 51.99 million ANKRFLOW. These tokens were worth 62.4 million at the
+normal rate. The difference of about 10.4 million wasn't backed by anything.
+
+This explanation comes from the verified source code and the trace. We found no report by Ankr or More Markets.
+
+### What is not the cause
+
+- **The price in More Markets.** The oracle valued ANKRFLOW 20% higher than WFLOW ([output.txt:448-449](output.txt)). This looks
+  suspicious, but it is correct: Ankr itself paid 5,999.25 FLOW for 5,000 ANKRFLOW in the same transaction
+  ([output.txt:476-501](output.txt)).
+- **The lending code.** The loan was 97% of the collateral's value, as the rules allow. The pool lost because the collateral
+  was created too cheaply. A limit of 97% leaves only 3% for surprises, so the market had no protection.
+- **The flash loan.** It was only 5,000 ANKRFLOW. It gave the attacker the first 998.75 FLOW, nothing more.
 
 ---
 
 ## Preconditions
 
-- `ANKRFLOW` listed as collateral in E-mode category 1 (LTV 9700 bps).
-- `AaveOracle` ANKRFLOW source live and printing a premium to WFLOW (here 3,290,659 vs 2,742,558, 8-dec USD).
-- `mFlowWFLOW` has **≥ 15.5M WFLOW** available (`IERC20(WFLOW).balanceOf(aToken)`).
-- Helper already deployed (nonce-0 create at block 76,984,490).
-- 1-bp ANKRFLOW/WFLOW UniV3 pool exists for the flash + wrap loop.
+- Bond staking is paused, but `stakeBondsWithCode()` works.
+- The ratio feed says 1.0 for the bond token.
+- Somebody buys ANKRFLOW for 1.2 FLOW. The Uniswap pool had 46.76 million WFLOW ([output.txt:464](output.txt)).
+- A lending market accepts ANKRFLOW and has WFLOW to lend.
 
 ---
 
 ## Attack walkthrough
 
-Replay of helper calldata `0xf0328c24…` as the attacker EOA ([output.txt](output.txt)):
+| # | Step | Amount | Trace |
+|---|---|---:|---|
+| 1 | Flash loan from Uniswap | 5,000 ANKRFLOW | [output.txt:458](output.txt) |
+| 2 | Exchange them at Ankr | 5,999.25 FLOW | [output.txt:476-501](output.txt) |
+| 3 | **`stakeBondsWithCode()`**, then `unlockShares()` | 5,000.5 FLOW → **5,000.5 ANKRFLOW** | [output.txt:518](output.txt), [output.txt:562](output.txt) |
+| 4 | Repay the flash loan | 5,000.5 ANKRFLOW | [output.txt:592](output.txt) |
+| 5 | First round: mint 998.75 ANKRFLOW and sell them | 1,198.47 WFLOW | [output.txt:615](output.txt), [output.txt:728](output.txt) |
+| 6 | Second round | 1,438.12 WFLOW | [output.txt:740](output.txt), [output.txt:853](output.txt) |
+| 7 | … 50 sales in total. The Uniswap pool pays out almost all its WFLOW | | |
+| 8 | Switch on "MOST Mode" (97%) | | [output.txt:7044](output.txt) |
+| 9 | Deposit | 7,639,125.76 ANKRFLOW | [output.txt:7150](output.txt) |
+| 10 | Borrow | 5,668,483.10 WFLOW | [output.txt:7310](output.txt) |
+| 11 | Mint with this money and deposit | 5,668,483.10 ANKRFLOW | [output.txt:7488](output.txt), [output.txt:7564](output.txt) |
+| 12 | Borrow the rest | 9,819,641.05 WFLOW | [output.txt:7695](output.txt) |
 
-1. **Flash 5,000 ANKRFLOW** from UniV3 `flash(helper, 5000e18, 0, data)` ([output.txt:458](output.txt)).
-2. **Bonded-LST recycle loop** — dozens of `aFLOWEVMb.unlockShares` / UniV3 `swap` cycles grow the ANKRFLOW inventory (e.g. unlock 5,000.5 → 998.75 → 1,198.47 → … → tens of millions; [output.txt:562](output.txt)–[output.txt:2808](output.txt)).
-3. **`setUserEMode(1)`** — helper joins MOST Mode ([output.txt:7044](output.txt), `UserEModeSet(helper, 1)`).
-4. **Supply 7,639,125.76 ANKRFLOW** as e-mode collateral ([output.txt:7150](output.txt)).
-5. **Borrow 5,668,483.10 WFLOW** ([output.txt:7310](output.txt)).
-6. **Restake/supply that 5.67M** as more ANKRFLOW ([output.txt:7564](output.txt)).
-7. **Borrow the remaining 9,819,641.05 WFLOW** — reserve goes to **0** ([output.txt:7695](output.txt)).
-8. **Unwrap the last borrow** to native FLOW on the helper (`WFLOW.withdraw`).
-
-PoC numbers ([output.txt](output.txt) `[PASS] testExploit()`):
-
-| Metric | Value |
-|---|---|
-| Oracle WFLOW | 2,742,558 (USD 8 dec) |
-| Oracle ANKRFLOW | 3,290,659 (USD 8 dec) |
-| Reserve before | 15,488,124.145039037279216226 WFLOW |
-| Reserve after | 0 |
-| Drained | **15,488,124.145039037279216226 WFLOW** |
-| Helper native FLOW | **9,819,641.048248619079430997** |
-| Gas | 9,717,833 |
+| Result | Amount |
+|---|---:|
+| WFLOW in More Markets before | 15,488,124.145 ([output.txt:452](output.txt)) |
+| After | **0** |
+| The attacker keeps | **9,819,641.048 FLOW** |
+| More Markets keeps as collateral | 13,307,608.86 ANKRFLOW |
 
 ---
 
@@ -147,48 +166,49 @@ PoC numbers ([output.txt](output.txt) `[PASS] testExploit()`):
 
 ```mermaid
 sequenceDiagram
-    participant EOA as Attacker EOA
-    participant H as Helper
-    participant V3 as UniV3 ANKRFLOW/WFLOW
-    participant B as aFLOWEVMb
-    participant P as More Markets Pool
-    participant O as AaveOracle
-    EOA->>H: 0xf0328c24 calldata
-    H->>V3: flash(5000 ANKRFLOW)
-    loop wrap/swap
-        H->>B: lockShares / unlockShares
-        H->>V3: swap
+    autonumber
+    participant A as Attacker
+    participant K as Ankr FlowStakingPool
+    participant U as Uniswap pool
+    participant M as More Markets
+
+    loop about 50 rounds
+        rect rgb(255,235,238)
+        A->>K: stakeBondsWithCode(X FLOW)
+        K-->>A: X ANKRFLOW, worth 1.2 X
+        end
+        A->>U: sell X ANKRFLOW
+        U-->>A: 1.2 X WFLOW
     end
-    H->>P: setUserEMode(1)
-    H->>P: supply(13.31M ANKRFLOW)
-    P->>O: getAssetPrice(ANKRFLOW)
-    O-->>P: 3290659 (20 percent premium)
-    H->>P: borrow(5.67M WFLOW)
-    H->>P: supply(5.67M ANKRFLOW)
-    H->>P: borrow(9.82M WFLOW)
-    Note over P: mFlowWFLOW WFLOW balance = 0
-    H->>H: WFLOW.withdraw (native FLOW)
+    A->>M: deposit 7.64M ANKRFLOW
+    M-->>A: 5.67M WFLOW
+    A->>K: mint 5.67M ANKRFLOW
+    A->>M: deposit them
+    M-->>A: the last 9.82M WFLOW
 ```
 
 ```mermaid
-flowchart TD
-    A[Flash ANKRFLOW from UniV3] --> B[aFLOWEVMb wrap/unwrap plus swaps]
-    B --> C[setUserEMode 1 - 97 percent LTV]
-    C --> D[supply ANKRFLOW]
-    D --> E[Oracle latestAnswer with no WFLOW bound]
-    E --> F[borrow all mFlowWFLOW WFLOW]
-    F --> G[unwrap last borrow to native FLOW]
+flowchart LR
+    P["Bond staking is paused"] --> S1["stakeBonds()<br/>checks the pause"]
+    P --> S2["stakeBondsWithCode()<br/>no check"]
+    S1 --> R["Stop"]
+    S2 --> N["1 FLOW buys 1 ANKRFLOW<br/>worth 1.2 FLOW"]
+
+    style R fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
+    style S2 fill:#ffcdd2,stroke:#c62828
+    style N fill:#ffcdd2,stroke:#c62828,stroke-width:2px
 ```
 
 ---
 
 ## Remediation
 
-- **Delist or freeze ANKRFLOW as e-mode collateral** until the LST oracle is a bounded WFLOW/FLOW adapter with a max premium (e.g. 2–5%) and a liquidity cap versus the WFLOW reserve.
-- **Do not pair 97% LTV e-mode with a ratio feed** that can print ANKRFLOW 20% above WFLOW while Ankr unstake is queued/illiquid.
-- Add a **borrow cap** on WFLOW tightly below the amount one LST inventory can theoretically take: `borrowCap <= ANKRFLOW_supply_cap * ltv * oraclePremium`.
-- Pause `supply`/`borrow` on the FLOW basket via the emergency admin (`0x1a638EdA…`) when utilization spikes or UniV3 ANKRFLOW/WFLOW skews.
-- Circuit-break `getAssetPrice` if `ANKRFLOW/WFLOW − 1` exceeds a governance parameter.
+1. **Put the check into the shared function.** If `_stakeBonds()` itself checked the pause, no caller could forget it.
+2. **Test a pause through every function.** List all functions that reach the paused code and call each of them.
+3. **Never use a start value as a real rate.** If a token has no rate yet, the feed should `revert`.
+4. **Check the rate when minting.** The value of the new tokens must not be higher than the money that came in.
+5. **Lending markets: limit new collateral.** A supply cap would have stopped 13.3 million new tokens in one transaction. A loan limit
+   of 97% is dangerous for a token that somebody else can mint.
 
 ---
 
@@ -216,7 +236,7 @@ certificate path, the bonded token, the More Markets pool or its oracle.
 comes from: 54 calls to `FlowStakingPool.stakeBondsWithCode()`, each followed by
 `aFLOWEVMb.unlockShares()`. `_stakeBonds()` converts the staked FLOW into shares with
 `aFLOWEVMb.bondsToShares()`, and the ratio feed returns **1e18** for the bonded token (which had
-zero supply before the attack) against **~0.8355e18** for ANKRFLOW. So 1 FLOW mints 1 ANKRFLOW,
+zero supply before the attack) against **~0.8334e18** for ANKRFLOW. So 1 FLOW mints 1 ANKRFLOW,
 while ANKRFLOW's own `sharesToBonds()`, Ankr's unstake and the More Markets oracle all value
 that share at ~1.2 FLOW. The helper recycles that 20% through the UniV3 pool, then posts freshly
 minted ANKRFLOW in E-mode and borrows the whole WFLOW reserve. Ankr governance had already paused
@@ -230,9 +250,8 @@ FLOW, and no ANKRFLOW or aFLOWEVMb is minted.
 **Provenance.** Derived. No Ankr or More Markets post-mortem, fix commit or patched redeploy
 could be found (Blockaid's [alert](https://x.com/blockaid_/status/2094317778719142172) is the
 only public analysis linked here). The fix follows from the verified Blockscout sources and the
-trace. It differs from this write-up's Root cause and Remediation sections, which blame the
-ANKRFLOW oracle: the ~20% "premium" (3,290,659 vs 2,742,558) is ANKRFLOW's actual redemption
-value at Ankr's ratio (1 / 0.8355 ≈ 1.197 FLOW per share), and the bonded wrap is where the mint
+trace. The ANKRFLOW oracle isn't at fault: the ~20% "premium" (3,290,659 vs 2,742,558) is ANKRFLOW's actual redemption
+value at Ankr's ratio (1 / 0.8334 ≈ 1.2 FLOW per share), and the bonded wrap is where the mint
 goes wrong: `stakeBondsWithCode()` mints shares at the bonded token's 1e18 ratio, and
 `unlockShares()` hands them out 1:1 as ANKRFLOW. Making `BearingToken.ratio()` read the
 certificate's ratio would also stop the cheap mint, but it would re-enable a bond product

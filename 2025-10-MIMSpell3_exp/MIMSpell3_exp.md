@@ -1,6 +1,6 @@
-# MIM Spell ("MIMSpell3") Exploit — Collateral-Free MIM Mint from Privileged Cauldrons
+# Abracadabra (MIMSpell3) Exploit — An Unknown Action Number Switches Off the Collateral Check
 
-> **Vulnerability classes:** vuln/logic/missing-check · vuln/access-control/missing-auth
+> **Vulnerability classes:** vuln/logic/incorrect-state-transition · vuln/logic/missing-check
 
 > One-liner: six Abracadabra "Privileged" cauldrons were running a master-contract implementation whose `cook(ACTION_BORROW)` path performs **no solvency check**, so anyone could `cook` a borrow with zero collateral and mint the cauldron's entire MIM balance for free — ~1.79M MIM (~$1.7M) drained and laundered MIM → 3CRV → USDT → WETH.
 
@@ -12,185 +12,158 @@
 
 | | |
 |---|---|
-| **Loss** | ~$1.7M — **1,793,766 MIM** minted with no collateral, exited as **389.75 WETH** |
-| **Vulnerable contract** | Abracadabra cauldron master impl `PrivilegedCheckpointCauldronV4` — [`0x5E70F7AcB8ec0231c00220d11c74dC2B23187103`](https://etherscan.io/address/0x5E70F7AcB8ec0231c00220d11c74dC2B23187103#code) (executes via `delegatecall` for the cauldron clones) |
+| **Loss** | ~$1.7M — **1,793,766 MIM** borrowed with no collateral, sold for **389.75 WETH** |
+| **Vulnerable contracts** | `CauldronV4.cook()` in two shared contracts: `PrivilegedCheckpointCauldronV4` [`0x5E70F7AcB8ec0231c00220d11c74dC2B23187103`](https://etherscan.io/address/0x5E70F7AcB8ec0231c00220d11c74dC2B23187103#code) (cauldrons 1–2) and `PrivilegedCauldronV4` `0xa9b386dcd598acf3ce53460631feefbba730cbf3` (cauldrons 3–6) |
 | **Victim cauldrons (6)** | `0x46f5…ff82c`, `0x2894…b134ED`, `0xce45…0865B`, `0x40d9…5b87a3`, `0x6bcd…5CDA2`, `0xC6D3…dC20d` — primary: [`0x46f54d434063e5F1a2b2CC6d9AAa657b1B9ff82c`](https://etherscan.io/address/0x46f54d434063e5F1a2b2CC6d9AAa657b1B9ff82c#code) |
 | **Asset drained** | MIM (Magic Internet Money) `0x99D8a9C45b2ecA8864373A26D1459e3Dff1e17F3`, held inside DegenBox `0xd96f48665a1410C0cd669A88898ecA36B9Fc2cce` |
 | **Attacker EOA** | [`0x1aaade3e9062d124b7deb0ed6ddc7055efa7354d`](https://etherscan.io/address/0x1aaade3e9062d124b7deb0ed6ddc7055efa7354d) |
 | **Attacker contract** | [`0xb8e0a4758df2954063ca4ba3d094f2d6eda9b993`](https://etherscan.io/address/0xb8e0a4758df2954063ca4ba3d094f2d6eda9b993) |
 | **Attack tx** | [`0x842aae91c89a9e5043e64af34f53dc66daf0f033ad8afbf35ef0c93f99a9e5e6`](https://etherscan.io/tx/0x842aae91c89a9e5043e64af34f53dc66daf0f033ad8afbf35ef0c93f99a9e5e6) |
 | **Chain / block / date** | Ethereum mainnet / 23,504,544 / **2025-10-04 12:53:59 UTC** |
-| **Compiler** | Solidity v0.8.20, optimizer 400 runs (verified source) — **deployed runtime differs from verified source** |
-| **Bug class** | Missing collateral/solvency check on borrow (broken access/risk control); undercollateralized "mint" |
+| **Compiler** | Solidity v0.8.20, optimizer 400 runs (verified source, matches the deployed code) |
+| **Bug class** | A safety flag is overwritten: the check that a loan needs is switched off by the next action |
 
 ---
 
 ## TL;DR
 
-Abracadabra's `CauldronV4` is the standard MIM lending engine: you `cook()` a sequence of actions — add collateral, borrow, repay, etc. A normal `ACTION_BORROW` sets a flag so that at the end of `cook()` the contract runs `require(_isSolvent(msg.sender, …))`, which reverts unless the borrower has posted enough collateral.
+In Abracadabra you can send a list of actions in one call. The action "borrow" sets a flag: "check the collateral at the end". The attacker added a second action with the number 0, which doesn't exist. The code for unknown actions replaced all flags with empty ones. The flag was gone, so nobody checked the collateral. The attacker borrowed all MIM from six lending contracts without any collateral.
 
-These six were **"Privileged" cauldrons** sharing one master implementation at `0x5E70F7…`. The **deployed runtime bytecode of that master has the solvency check stripped out** — disassembly shows the runtime contains neither the `"Cauldron: user insolvent"` string nor the `"Borrow Limit reached"` string that the verified source compiles. As a result:
-
-> `cook([ACTION_BORROW], …)` mints MIM straight out of the cauldron's DegenBox balance to any caller — **with zero collateral and no borrow-cap enforcement**.
-
-The attacker simply looped over all six cauldrons, borrowing each one's *entire* available MIM balance, withdrew the MIM from DegenBox, and offloaded it:
-
-1. Borrow each cauldron's full MIM balance via `cook(ACTION_BORROW, fullBalance)` → 1,793,766 MIM total to the attacker's DegenBox account.
-2. `DegenBox.withdraw` the MIM to the attacker contract.
-3. Curve `exchange` MIM → 3CRV through the MIM/3CRV metapool (1,724,494 3CRV).
-4. Curve 3Pool `remove_liquidity_one_coin` → 1,791,705 USDT.
-5. Uniswap V3 `exactInput` USDT → **389.75 WETH** profit.
-
-No flash loan, no price manipulation, no oracle game — the protocol just **handed out its own MIM for free** because the borrow path forgot to check solvency.
+1. The attacker calls `cook([5, 0])` on a cauldron: borrow, then action 0 ([output.txt:1604](output.txt)).
+2. Action 5 sends all MIM of this cauldron to the attacker: **739,917.62 MIM** ([output.txt:1615](output.txt)) and sets the
+   flag.
+3. Action 0 deletes the flag. The call ends without a check ([output.txt:1621](output.txt)).
+4. They repeat this with five more cauldrons. Total: **1,793,766.13 MIM** ([output.txt:1756](output.txt)).
+5. They sell the MIM for **389.75 WETH** ([output.txt:1937](output.txt)).
 
 ---
 
 ## Background — Abracadabra cauldrons & DegenBox
 
-- **MIM** is Abracadabra's stablecoin. Lending happens in **cauldrons** (`CauldronV4` clones) that custody collateral and let users borrow MIM against it.
-- MIM liquidity that a cauldron can lend out is parked inside **DegenBox** (an Abracadabra fork of BentoBox), tracked in *shares*. `_borrow` transfers MIM shares from the cauldron's DegenBox account to the borrower's DegenBox account ([CauldronV4.sol:320-321](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L320-L321)).
-- A cauldron is a minimal **clone** (the on-chain code at `0x46f5…` is only 45 bytes) that `delegatecall`s a shared **master contract** — here `0x5E70F7AcB8ec0231c00220d11c74dC2B23187103`. Each clone keeps its own storage (collateral token, oracle, debt, MIM balance) but runs the master's logic.
-- The "Privileged" / "Checkpoint" variants ([PrivilegedCauldronV4.sol](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_PrivilegedCauldronV4.sol), [PrivilegedCheckpointCauldronV4.sol](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_PrivilegedCheckpointCauldronV4.sol)) add an owner-only `addBorrowPosition()` and reward-token checkpoint hooks on top of `CauldronV4`. They were configured with `borrowLimit = (uint128.max, uint128.max)` ([init, CauldronV4.sol:149](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L149)) — i.e. no borrow cap.
+- **MIM** is a stablecoin. One MIM should be worth one dollar.
+- A **cauldron** is a small lending market. You deposit collateral and borrow MIM.
+- **DegenBox** keeps the tokens of all cauldrons. The MIM that a cauldron can lend is stored there.
+- All cauldrons of one type use the same code. It is in one shared contract.
 
-On-chain state of the primary cauldron `0x46f5…` at the fork block (read with `cast`):
+**`cook()`** runs a list of actions in one transaction. Each action has a number:
 
-| Parameter | Value |
+| Number | Action |
 |---|---|
-| `COLLATERIZATION_RATE` | 90,000 (= 90%) — normal |
-| `exchangeRate` (stored) | 414,244,705,269,527 |
-| `oracle` | `0xd9f2…C5a0` |
-| `collateral` | `0x9447c1413DA928aF354A114954BFc9E6114c5646` |
-| `masterContract` | `0x5E70F7AcB8ec0231c00220d11c74dC2B23187103` |
-| `borrowLimit` | (uint128.max, uint128.max) — unbounded |
-| MIM shares in DegenBox (lendable) | **736,232 MIM** |
-| attacker `userBorrowPart` / `userCollateralShare` (pre) | **0 / 0** |
+| 5 | borrow MIM |
+| 10 | add collateral |
+| … | |
+| **0** | **not used** |
 
-The collateralization rate and oracle look perfectly normal — which is exactly the trap. The *config* is fine; it's the *deployed code* that omits the check.
+This is useful: you can borrow first and add the collateral later in the same call. So the contract can't check the collateral
+after each action. It remembers that a check is needed and does it once, at the end.
 
 ---
 
 ## The vulnerable code
 
-The verified Etherscan source of `CauldronV4` shows what the borrow path is *supposed* to do. The borrow handler in `cook()` flags a solvency check ([CauldronV4.sol:488-491](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L488-L491)):
+### 1. "Borrow" sets the flag
 
 ```solidity
-} else if (action == ACTION_BORROW) {                 // ACTION_BORROW = 5
+} else if (action == ACTION_BORROW) {
     (int256 amount, address to) = abi.decode(datas[i], (int256, address));
     (value1, value2) = _borrow(to, _num(amount, value1, value2));
-    status.needsSolvencyCheck = true;                 // <-- mark for end-of-cook solvency check
+    status.needsSolvencyCheck = true;
 }
 ```
+([CauldronV4.sol:488-491](sources/PrivilegedCheckpointCauldronV4_5E70F7/src_cauldrons_CauldronV4.sol#L488-L491))
 
-`_borrow` itself mints MIM shares to `to` and is *expected* to leave the caller in a state that the final check validates ([CauldronV4.sol:303-324](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L303-L324)):
+### 2. An unknown action replaces the flags
 
 ```solidity
-function _borrow(address to, uint256 amount) internal returns (uint256 part, uint256 share) {
-    uint256 feeAmount = amount.mul(BORROW_OPENING_FEE) / BORROW_OPENING_FEE_PRECISION;
-    (totalBorrow, part) = totalBorrow.add(amount.add(feeAmount), true);
-
-    BorrowCap memory cap = borrowLimit;
-    require(totalBorrow.elastic <= cap.total, "Borrow Limit reached");        // (A)
-    ...
-    uint256 newBorrowPart = userBorrowPart[msg.sender].add(part);
-    require(newBorrowPart <= cap.borrowPartPerAddress, "Borrow Limit reached"); // (B)
-    userBorrowPart[msg.sender] = newBorrowPart;
-
-    share = bentoBox.toShare(magicInternetMoney, amount, false);
-    bentoBox.transfer(magicInternetMoney, address(this), to, share);          // mint MIM to borrower
-    emit LogBorrow(msg.sender, to, amount.add(feeAmount), part);
-}
+} else {
+    (bytes memory returnData, uint8 returnValues, CookStatus memory returnStatus) =
+        _additionalCookAction(action, status, values[i], datas[i], value1, value2);
+    status = returnStatus;                          // ⚠️ the old flags are lost
 ```
+([CauldronV4.sol:526-528](sources/PrivilegedCheckpointCauldronV4_5E70F7/src_cauldrons_CauldronV4.sol#L526-L528))
 
-And the end of `cook()` is meant to enforce solvency ([CauldronV4.sol:538-541](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L538-L541)):
+### 3. The function for unknown actions is empty
+
+```solidity
+function _additionalCookAction(uint8 action, CookStatus memory, ...)
+    internal virtual returns (bytes memory, uint8, CookStatus memory) {}
+```
+([CauldronV4.sol:456](sources/PrivilegedCheckpointCauldronV4_5E70F7/src_cauldrons_CauldronV4.sol#L456))
+
+An empty function in Solidity returns zeros. So `returnStatus.needsSolvencyCheck` is `false`.
+
+### 4. The check depends on the flag
 
 ```solidity
 if (status.needsSolvencyCheck) {
     (, uint256 _exchangeRate) = updateExchangeRate();
-    require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");  // (C)
+    require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");
 }
 ```
-
-with `_isSolvent` ([CauldronV4.sol:192-209](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L192-L209)):
-
-```solidity
-function _isSolvent(address user, uint256 _exchangeRate) internal view returns (bool) {
-    uint256 borrowPart = userBorrowPart[user];
-    if (borrowPart == 0) return true;
-    uint256 collateralShare = userCollateralShare[user];
-    if (collateralShare == 0) return false;        // <-- borrower with debt but no collateral => INSOLVENT
-    ...
-}
-```
-
-Per the verified source, an attacker who borrows with `userCollateralShare == 0` and `userBorrowPart > 0` would hit `_isSolvent → false` at check **(C)** and the whole `cook()` would revert with `"Cauldron: user insolvent"`.
-
-### What is actually deployed
-
-The on-chain runtime of the master `0x5E70F7…` tells a different story. Searching the deployed bytecode at the fork block for the revert-string literals the verified source must compile:
-
-| Revert string | Present in deployed runtime? |
-|---|---|
-| `"Cauldron: user insolvent"` (`696e736f6c76656e74`) | **NO** |
-| `"Borrow Limit reached"` (`426f72726f77204c696d6974`) | **NO** |
-| `"Skim too much"` (`536b696d20746f6f206d756368`) | YES |
-
-The solvency check **(C)** and both borrow-cap checks **(A)/(B)** are simply **not in the executing code**. The trace confirms it end-to-end: the borrow `cook()` emits `LogBorrow`, writes `userBorrowPart[attacker]`, transfers the MIM, and returns — with **no `oracle.get` / `updateExchangeRate` / solvency revert anywhere** ([output.txt cook trace](output.txt)). The verified source is a *stale or different* version than the bytecode that was live on 2025-10-04.
+([CauldronV4.sol:538-541](sources/PrivilegedCheckpointCauldronV4_5E70F7/src_cauldrons_CauldronV4.sol#L538-L541))
 
 ---
 
 ## Root cause — why it was possible
 
-The borrow path in the **deployed** privileged-cauldron master implementation does not verify that the borrower is solvent (or even that any borrow cap is respected). Concretely:
+**A later action could cancel the check that an earlier action had ordered.** `_additionalCookAction()` is a place for new
+features. Other cauldrons can fill it. The author of such a feature must return the old flags. In these six cauldrons nobody
+filled it, and the empty version returns "no check needed".
 
-1. **No collateral requirement on borrow.** `cook(ACTION_BORROW)` mints MIM out of the cauldron's DegenBox balance to `to`, but the end-of-cook `require(_isSolvent(...))` that should reject a zero-collateral borrower is absent from the runtime. So a fresh address with `userCollateralShare == 0` can borrow.
-2. **No borrow cap.** Both `"Borrow Limit reached"` requires are missing, and `borrowLimit` was configured to `uint128.max` anyway — so a single caller can borrow the entire lendable MIM in one shot.
-3. **Permissionless `cook`.** `cook()` is a plain `external` function ([CauldronV4.sol:465-469](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L465-L469)) — no allow-list, no role gate. The owner-only `addBorrowPosition()` exists, but the unguarded `cook(ACTION_BORROW)` makes it irrelevant.
-4. **MIM is liquid and exitable.** Borrowed MIM sits in DegenBox; the attacker `withdraw`s it and routes MIM → 3CRV → USDT → WETH through deep Curve/Uniswap liquidity, so the stolen MIM is immediately monetized.
+| After | `needsSolvencyCheck` |
+|---|---|
+| start | false |
+| action 5 (borrow) | **true** |
+| action 0 (unknown) | **false** |
+| end of the call | no check |
 
-The net effect: the cauldrons behaved as an **open MIM faucet**. Every MIM share a cauldron was holding to lend out could be borrowed for free and never repaid (zero `LogRepay` events in the entire trace).
+A flag like this should only change from `false` to `true`, never back.
+
+### What is not the cause
+
+- **A missing check in the deployed code.** The check is there. Our patch test calls the original contracts with `[5]` instead
+  of `[5, 0]`, and they stop with "Cauldron: user insolvent". The published source also compiles to exactly the deployed code.
+- **No limit for loans.** `borrowLimit` was set to the largest possible number. A lower limit would make the loss smaller, but
+  the loan would still be free.
+- **Price manipulation.** The trace shows no price request at all.
 
 ---
 
 ## Preconditions
 
-- A privileged cauldron must hold a non-trivial MIM balance in DegenBox (its lendable inventory). All six did, totaling ~1.79M MIM.
-- The deployed master must be the check-less variant (it was, for `0x5E70F7…`).
-- That's it. No flash loan, no oracle staleness, no special block — the attacker only needs MIM-side liquidity to dump into (Curve MIM/3CRV + 3Pool + a USDT/WETH UniV3 pool), all of which are permanent mainnet infrastructure.
+- The cauldron uses this version of `cook()` with the empty function.
+- It still has MIM to lend. Six old cauldrons had about 1.79M MIM.
+- No collateral, no loan and no special rights are needed.
 
 ---
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-`PoC entrypoint` [`MIMSpell3Exploit.testExploit()`](test/MIMSpell3_exp.sol#L126-L132). Note the PoC's local constant `ACTION_REPAY = 5` is a misnomer — value `5` is `ACTION_BORROW` in `CauldronV4` ([CauldronV4.sol:366](sources/PrivilegedCheckpointCauldronV4_46f54d/src_cauldrons_CauldronV4.sol#L366)), and the trace shows the call emits `LogBorrow`.
+| # | Step | Amount | Trace |
+|---|---|---:|---|
+| 1 | `cook([5, 0])` on cauldron `0x46f5…` | 739,917.62 MIM | [output.txt:1604-1621](output.txt) |
+| 2 | The same on `0x2894…` | 75,855.06 MIM | [output.txt:1630-1647](output.txt) |
+| 3 | `0xce45…` | 612,623.22 MIM | [output.txt:1656-1673](output.txt) |
+| 4 | `0x40d9…` | 274,985.69 MIM | [output.txt:1682-1693](output.txt) |
+| 5 | `0x6bcd…` | 85,454.82 MIM | [output.txt:1708-1719](output.txt) |
+| 6 | `0xC6D3…` | 9,479.33 MIM | [output.txt:1734-1745](output.txt) |
+| 7 | Withdraw the MIM from DegenBox. A little interest is included | 1,793,766.13 MIM | [output.txt:1755](output.txt) |
+| 8 | Sell the MIM on Curve | 1,724,494.15 3CRV | [output.txt:1801](output.txt) |
+| 9 | Change 3CRV to USDT | 1,791,704.85 USDT | [output.txt:1844](output.txt) |
+| 10 | Buy WETH on Uniswap | 389.75 WETH | [output.txt:1934](output.txt) |
 
-| # | Step | Detail | Figure (from trace) |
-|---|------|--------|--------------------:|
-| 1 | `cook(ACTION_BORROW)` on cauldron `0x46f5…` | borrow its full MIM balance, `to = attacker` | **739,917.62 MIM** (736,232 shares) |
-| 2 | `cook(ACTION_BORROW)` on `0x2894…` | full balance | 75,855.06 MIM (75,477 shares) |
-| 3 | `cook(ACTION_BORROW)` on `0xce45…` | full balance | 612,623.22 MIM (612,314 shares) |
-| 4 | `cook(ACTION_BORROW)` on `0x40d9…` | full balance | 274,985.69 MIM (274,847 shares) |
-| 5 | `cook(ACTION_BORROW)` on `0x6bcd…` | full balance | 85,454.82 MIM (85,412 shares) |
-| 6 | `cook(ACTION_BORROW)` on `0xC6D3…` | full balance | 9,479.33 MIM (9,475 shares) |
-| 7 | `DegenBox.withdraw(MIM, attacker→attacker, share=allShares)` | pull all MIM out of DegenBox | **1,793,766.13 MIM** (1,793,755.86 shares) |
-| 8 | Curve router `exchange` MIM → 3CRV (MIM/3CRV metapool `0x5a6A…F41B`) | dump MIM | 1,724,494.15 3CRV |
-| 9 | 3Pool `remove_liquidity_one_coin(3CRV, USDT, 0)` | redeem to USDT (index 2) | 1,791,704.85 USDT |
-| 10 | Uniswap V3 `exactInput(USDT → WETH, 0.05% fee)` | cash out | **389.75 WETH** |
-
-The per-cauldron borrow check the PoC uses is `borrowLimit >= balanceOf(MIM, cauldron)` ([_borrowFromAllCauldrons, test/MIMSpell3_exp.sol#L141-L147](test/MIMSpell3_exp.sol#L141-L147)) — since `borrowLimit` is `uint128.max`, every cauldron qualifies and the attacker borrows `toAmount(MIM, fullShareBalance)`.
+The PoC uses the name `ACTION_REPAY` for the number 5. This name is wrong. The contract writes `LogBorrow`
+([output.txt:1615](output.txt)).
 
 ### Profit accounting
 
-| Item | Amount |
+| Item | WETH |
 |---|---:|
-| MIM minted from 6 cauldrons (collateral-free) | 1,793,766.13 MIM |
-| → swapped to 3CRV | 1,724,494.15 3CRV |
-| → redeemed to USDT | 1,791,704.85 USDT |
-| → swapped to WETH | 389.7486 WETH |
-| WETH balance before | 0.202213 |
-| WETH balance after | 389.950781 |
-| **Net profit** | **+389.748568 WETH (~$1.7M)** |
+| Before | 0.2022 |
+| After | 389.9508 |
+| **Profit** | **389.7486** |
 
-Cost basis to the attacker: essentially gas only. The MIM was minted for free and every cauldron's debt (`userBorrowPart`) was left permanently unpaid (no `LogRepay` in the trace), so the loss falls on the protocol / MIM backing.
+The debt of 1.79M MIM stays in the cauldrons. Nobody will repay it.
 
 ---
 
@@ -201,79 +174,44 @@ Cost basis to the attacker: essentially gas only. The MIM was minted for free an
 ```mermaid
 sequenceDiagram
     autonumber
-    actor A as "Attacker contract"
-    participant C as "6x Privileged Cauldron (clone)"
-    participant M as "Master impl 0x5E70F7 (no solvency check)"
-    participant DB as "DegenBox (MIM vault)"
-    participant CR as "Curve (MIM/3CRV + 3Pool)"
-    participant U3 as "Uniswap V3 (USDT/WETH)"
+    participant A as Attacker
+    participant C as Cauldron
+    participant D as DegenBox
 
-    Note over A,M: For each of the 6 cauldrons
     loop 6 cauldrons
-        A->>C: cook([ACTION_BORROW=5], [fullMimBalance, attacker])
-        C->>M: delegatecall cook(...)
-        M->>M: _borrow(): userBorrowPart[attacker] += part
-        M->>DB: transfer MIM shares cauldron -> attacker
-        Note over M: NO require(_isSolvent) -- check absent in runtime
-        M-->>A: LogBorrow (no revert)
+        A->>C: cook([5, 0])
+        C->>C: action 5: set the flag
+        C->>D: send all MIM to the attacker
+        rect rgb(255,235,238)
+        C->>C: action 0: unknown, flags = empty
+        C->>C: end: flag is false, no check
+        end
     end
-
-    A->>DB: withdraw(MIM, attacker, allShares)
-    DB-->>A: 1,793,766 MIM
-
-    A->>CR: exchange MIM -> 3CRV
-    CR-->>A: 1,724,494 3CRV
-    A->>CR: remove_liquidity_one_coin(3CRV -> USDT)
-    CR-->>A: 1,791,705 USDT
-    A->>U3: exactInput(USDT -> WETH, 0.05%)
-    U3-->>A: 389.75 WETH
-
-    Note over A: Net +389.75 WETH (~$1.7M), zero repayment
+    A->>D: withdraw 1,793,766 MIM
+    A->>A: sell for 389.75 WETH
 ```
 
-### Borrow control-flow: intended vs deployed
+### The flag
 
 ```mermaid
-flowchart TD
-    Start(["cook([ACTION_BORROW], full MIM balance) -- PUBLIC, no auth"]) --> Bor["_borrow(to, amount): mint MIM shares to attacker<br/>userBorrowPart[attacker] += part"]
-    Bor --> Flag["status.needsSolvencyCheck = true"]
-    Flag --> Gate{"End-of-cook: needsSolvencyCheck?"}
+flowchart LR
+    B["Action 5: borrow<br/>flag = true"] --> Z["Action 0: unknown"]
+    Z -->|"original code<br/>flag = false"| N["No check<br/>free loan"]
+    Z -->|"fixed code<br/>flag stays true"| Y["Check: no collateral<br/>stop"]
 
-    Gate -->|"VERIFIED SOURCE path"| Chk{"_isSolvent(attacker)?<br/>collateralShare == 0 -> FALSE"}
-    Chk -->|FALSE| Revert(["revert 'Cauldron: user insolvent'<br/>(attack blocked)"])
-
-    Gate -->|"DEPLOYED RUNTIME path"| Missing["require(_isSolvent) and<br/>'Borrow Limit reached' strings ABSENT"]
-    Missing --> Ok(["cook returns OK<br/>attacker keeps unbacked MIM"])
-
-    style Missing fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Ok fill:#ffcdd2,stroke:#c62828,stroke-width:2px
-    style Revert fill:#c8e6c9,stroke:#2e7d32
-```
-
-### Fund flow / state evolution
-
-```mermaid
-stateDiagram-v2
-    [*] --> Borrowing
-    Borrowing : 6 cauldrons drained
-    Borrowing : MIM faucet (no collateral)
-    Borrowing --> MimHeld : sum LogBorrow = 1,793,766 MIM (shares in DegenBox)
-    MimHeld --> MimWallet : DegenBox.withdraw -> 1,793,766 MIM in attacker contract
-    MimWallet --> ThreeCrv : Curve exchange MIM->3CRV = 1,724,494 3CRV
-    ThreeCrv --> Usdt : 3Pool remove_liquidity_one_coin -> 1,791,705 USDT
-    Usdt --> Weth : UniV3 USDT->WETH -> 389.75 WETH
-    Weth --> [*] : profit ~$1.7M
+    style N fill:#ffcdd2,stroke:#c62828,stroke-width:2px
+    style Y fill:#c8e6c9,stroke:#2e7d32,stroke-width:2px
 ```
 
 ---
 
 ## Remediation
 
-1. **Restore the solvency check on the borrow path.** Every borrow must end with `require(_isSolvent(msg.sender, exchangeRate))`. The deployed runtime of `0x5E70F7…` must be replaced with a build whose `cook(ACTION_BORROW)` enforces `status.needsSolvencyCheck` and reverts a zero-collateral borrower — i.e. match the verified `CauldronV4` source, not a stripped variant.
-2. **Verify deployed bytecode == reviewed source.** This entire class of incident is invisible to a source-level audit because the executing master implementation diverged from the verified source. Pin and continuously attest the master-contract bytecode hash; treat any "privileged"/special cauldron master as in-scope and re-verify on every redeploy.
-3. **Decommission lendable inventory from deprecated cauldrons.** If these privileged cauldrons were obsolete, their MIM lending inventory should have been withdrawn to a treasury rather than left sitting in DegenBox where a borrow could sweep it.
-4. **Enforce real borrow caps.** `borrowLimit` set to `uint128.max` removes the last backstop. Set finite per-cauldron and per-address caps so even a logic bug cannot drain the full inventory in one transaction.
-5. **Gate the privileged minting path.** If these cauldrons only ever needed the owner-only `addBorrowPosition()` mint, the public `cook(ACTION_BORROW)` should be disabled (or routed to a guarded entry point) on privileged masters.
+1. **A safety flag may only be switched on.** Combine old and new flags with "or". Never replace them.
+2. **Reject unknown actions.** An empty function for new features should `revert` by default.
+3. **Test lists of actions, not only single actions.** Every action must be tested after "borrow".
+4. **Remove money from old contracts.** These cauldrons were no longer in use, but they still had 1.79M MIM.
+5. **Set real limits for loans.** They don't prevent the bug, but they make the loss smaller.
 
 ---
 
@@ -313,7 +251,7 @@ the `CookStatus` through `_additionalCookAction()`, and
 [Halborn](https://www.halborn.com/blog/post/explained-the-abracadabra-hack-october-2025) the same
 status reset in the `else` branch. The
 upstream `CauldronV4.sol` in abracadabra-money-contracts still has `status = returnStatus;`, so the
-one-line fix is ours. It corrects the root cause described above: the solvency check *is* in the
+one-line fix is ours. The solvency check *is* in the
 deployed code. `build-poc-patch` recompiled the verified `CauldronV4` source to exactly the
 on-chain runtime of both masters, and `test_vulnerable_borrowWithoutActionZeroIsRejected` shows the
 original code rejecting a plain `cook([5])` with "Cauldron: user insolvent". The check was not
