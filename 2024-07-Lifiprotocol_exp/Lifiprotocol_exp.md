@@ -319,8 +319,8 @@ stateDiagram-v2
 1. **Enforce the allow-list on every path that reaches `LibSwap.swap`.** The check that lives in
    `SwapperV2._executeSwaps` (`LibAllowList.contractIsAllowed(callTo)` + `selectorIsAllowed`) must
    gate `depositToGasZipERC20` too. The cleanest fix is to make `depositToGasZipERC20` route its
-   swap through `_depositAndSwap`/`_executeSwaps` instead of calling `LibSwap.swap` directly — this
-   is exactly what LI.FI's hotfix did.
+   swap through `_depositAndSwap`/`_executeSwaps` instead of calling `LibSwap.swap` directly. (LI.FI's
+   immediate response was to disable the facet on all chains.)
 2. **Bake the allow-list into `LibSwap.swap` itself.** Since `LibSwap.swap` is the single chokepoint
    that performs the arbitrary `callTo.call`, the validation belongs there (or in a wrapper that all
    callers are forced to use), so no future facet can re-introduce the same gap by calling it
@@ -388,9 +388,7 @@ the exact check from `SwapperV2._executeSwaps()`. LI.FI later rewrote the featur
 (v1.0.0), which ignores `callTo` and only calls LI.FI's own DEX aggregator, set at deploy time.
 The current `GasZipPeriphery` (v1.0.2, [source](https://github.com/lifinance/contracts/blob/main/src/Periphery/GasZipPeriphery.sol))
 accepts any DEX again but first checks `callTo` + selector and `approveTo` against the Diamond's
-whitelist and reverts with `ContractCallNotAllowed`, the same idea as this patch. The Remediation section above says LI.FI's hotfix routed the function through
-`_depositAndSwap`/`_executeSwaps`; the incident report describes no such hotfix, only disabling
-the facet.
+whitelist and reverts with `ContractCallNotAllowed`, the same idea as this patch.
 
 **Verified with Foundry.** The patched source ([patch/src/src/Facets/GasZipFacet.sol](patch/src/src/Facets/GasZipFacet.sol))
 is compiled with the on-chain facet's exact compiler settings, immutables carried over, and etched

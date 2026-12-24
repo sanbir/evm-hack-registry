@@ -122,7 +122,7 @@ function removeLiquidityWhenKIncreases() public {                  // ⚠️ PUB
 ([contracts_imports_ERC20.sol:34](sources/PumpToken_05641e/contracts_imports_ERC20.sol#L34)); the line above
 mutates the *pair's* balance directly, bypassing `_transfer`, and `sync()` makes the pair adopt it.
 
-### 2. It is also reachable from every transfer — but the public entry point is what matters
+### 2. During launch every transfer reaches it — after graduation only the public entry point does
 
 [contracts_PumpToken.sol:174-199](sources/PumpToken_05641e/contracts_PumpToken.sol#L174-L199):
 
@@ -131,14 +131,14 @@ function handleTaxSellAndLpKValue(address from) internal {
     if (!swapping && from != address(this) && !automatedMarketMakerPairs[from]) {
         ...
         if (bondingCurve) {
-            removeLiquidityWhenKIncreases();   // called on every ordinary transfer too
+            removeLiquidityWhenKIncreases();   // on ordinary transfers, but only before graduation
         }
     }
 }
 ```
 
-Whether triggered as a side-effect of the attacker's `addLiquidity` transfer or called directly, the burn fires
-the instant the attacker has inflated `K`.
+At the fork block `bondingCurve` is `false`, so the attacker's `addLiquidity` transfer does not trigger the burn.
+The attacker calls `removeLiquidityWhenKIncreases()` directly once `K` is inflated.
 
 ### 3. `getReservesSorted` just reads spot reserves
 
@@ -182,7 +182,9 @@ This is the same class as the BYToken hack (`_burn(pool, …) + pair.sync()` via
 
 ## Preconditions
 
-- `bondingCurve == true` on the token (so the burn hook is active) — true at the fork block.
+- The K-maintenance burn is callable from outside. LAURA had already graduated: `bondingCurve` is `false` at the
+  fork block, so transfers no longer run `removeLiquidityWhenKIncreases()`, but the function is `public` and never
+  checks the flag, so a direct call still burns the pair's LAURA.
 - The attacker can move the pool's spot reserves so that `tokenReserve · wethReserve > 1.05 · INITIAL_UNISWAP_K`
   (`1.05e44`). With a thin pool this only requires a modest WETH outlay, which is **flash-loanable** — the PoC
   borrows 30,000 WETH from Balancer Vault and repays it in the same transaction.
@@ -437,9 +439,7 @@ making the function `internal` would block the same thing, but keeping it `publi
 leaves the interface intact and makes the call revert with a reason. The guard does not change the
 launch-phase design, where any transfer already triggers the burn, so a third party who adds
 liquidity before graduation remains exposed to it; that is a flaw of the curve design itself, not
-of this entry point. The Preconditions section above says `bondingCurve == true` at the fork
-block; on-chain it is `false`, which is exactly why the burn is reachable only through the public
-call.
+of this entry point.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/PumpToken.sol](patch/src/contracts/PumpToken.sol))
 is compiled with the on-chain contract's exact compiler settings and etched over the `PumpToken`

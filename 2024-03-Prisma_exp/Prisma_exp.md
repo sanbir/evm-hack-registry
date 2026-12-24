@@ -411,8 +411,8 @@ stateDiagram-v2
    `openTrove` equals the collateral received in `closeTrove` (modulo the documented migrate semantics), so
    no wstETH can stick to the Zap.
 
-5. **Halt and rotate.** Prisma paused the protocol and redeployed `MigrateTroveZap` with `account ==
-   initiator` enforcement plus the `from != to` check, and reimbursed affected troves.
+5. **Halt and revoke.** A Zap that holds delegate approvals can only be switched off by its users. Prisma
+   paused the protocol and told users to revoke their approvals of the Zap.
 
 ---
 
@@ -452,8 +452,7 @@ causes: anyone could call `flashLoan()` directly and act on other users' troves,
 the new position's collateral differ from the old one. Prisma's response was operational: it paused
 the protocol and told users to revoke their zap approvals. We found no fixed `MigrateTroveZap` and no
 fix commit (`prisma-fi/prisma-contracts` and `prisma-fi/prisma-periphery` have no later zap change),
-so the code fix is ours. Item 5 of the Remediation above says Prisma redeployed the Zap with these
-checks; the post-mortem and the other sources we checked do not support that.
+so the code fix is ours.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/zaps/MigrateTroveZap.sol](patch/src/contracts/zaps/MigrateTroveZap.sol)) is

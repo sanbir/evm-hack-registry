@@ -372,15 +372,15 @@ flowchart LR
 1. **Authenticate the pool, not just "the address I called."** Before calling `pool.swap(...)`, verify the
    pool is a genuine factory-deployed Uniswap V3 pool: recompute its address from the canonical factory +
    `(token0, token1, fee)` (Uniswap's `PoolAddress.computeAddress`) and `require(pool == computed)`, or check
-   the pool's code hash / an allow-list. This is the fix Sushi shipped (the redeployed router validates the
-   pool against the factory).
+   the pool's code hash / an allow-list. Sushi's replacement router did not take this route (see item 3).
 2. **Validate the callback source against the real pool.** In `uniswapV3SwapCallback`, do not trust
    `lastCalledPool` alone; reconstruct the expected pool from the decoded tokens/fee and
    `require(msg.sender == computedPool)`, exactly as Uniswap's `CallbackValidation.verifyCallback` does.
 3. **Never let callback `data` choose the payer.** The `from` used in `safeTransferFrom` must be the original
    `msg.sender` of `processRoute` (captured in storage/locals at entry), not a value decoded from the
    pool-supplied callback `data`. The router should only ever pull tokens from the user who initiated the
-   route.
+   route. This is closest to what Sushi shipped: `RouteProcessor3` first moves the user's tokens into the
+   router, and its callback pays from the router's own balance, so the data no longer names a payer.
 4. **Scope allowances tightly.** Pair the above with per-transaction `Permit2`/allowance patterns so a
    compromised router cannot drain standing infinite approvals across users.
 5. **Honor your own NatSpec.** The comment at
@@ -490,8 +490,7 @@ deployed at block 17,165,434 on 1 May 2023, after the incident). Its `swapUniV3`
 `uniswapV3SwapCallback` changes are applied here verbatim. `RouteProcessor3` dropped the TridentCL
 pool type altogether; to keep `RouteProcessor2`'s interface the patch applies the same pattern to
 the TridentCL pair instead. `RouteProcessor3`'s unrelated additions (`Ownable`, pause, a `Route`
-event, permit commands) are left out. Note that, contrary to item 1 of the Remediation section
-above, `RouteProcessor3` does **not** validate the pool against the Uniswap V3 factory: pools are
+event, permit commands) are left out. `RouteProcessor3` does **not** validate the pool against the Uniswap V3 factory: pools are
 still taken from the route, and the fix works by no longer letting a callback spend anyone's
 allowance. A fake pool can at most take tokens the router itself happens to hold (the comment in
 `RouteProcessor3` says it is not meant to hold any).

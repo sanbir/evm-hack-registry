@@ -19,13 +19,13 @@ interface ISwapRouter02 {
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
 }
 
-// Aramid bridge signed-subset / dedup-on-decoded-proof claim replay drain PoC (Base, 2026-11-21)
+// Aramid bridge ambiguous-encoding release replay drain PoC (Base, 2026-11-21)
 //
 // Reproduces the realized drain end to end on an archival Base fork. One authorized Algorand->Base
-// transfer is paid 16 times by re-encoding the one field the validators never signed. Nothing is
-// copied from the attacker's transactions: this test holds the single authorized claim's logical
-// inputs (its signed fields, its source id, its proof payload) and the two public validator
-// signatures lifted from one on-chain claim, and it CONSTRUCTS the 16 malleated claims itself from
+// transfer is paid 16 times by re-cutting source-chain fields that were signed without borders. Nothing
+// is copied from the attacker's transactions: this test holds the single authorized transfer's logical
+// inputs and the two public validator
+// signatures lifted from one on-chain call, and it CONSTRUCTS the 16 malleated calls itself from
 // those inputs. No mocks, no vm.store, no forged signatures, no vm.prank of a validator, no
 // load-bearing deal. The only impersonation is of the signed recipient EOA for the dump leg, which
 // is not a protocol identity.
@@ -45,15 +45,15 @@ interface ISwapRouter02 {
 //   A dump tx        : https://basescan.org/tx/0xf4cb44f7ed07bb16e0a2bd3c66acbf7aabd086737675bdf51252929e1c440384
 //
 // @Root cause
-// The bridge claim is claim(uint64 id, bytes srcTx, (uint32,bytes,uint256,bytes) proof, uint32
-// chainId, address token, uint256 amount, address recipient, bytes note, bytes[] signatures). The
-// two validator signatures authenticate the transfer fields (id, srcTx, chainId, token, amount,
-// recipient, note) and NOT the proof tuple: one fixed signature pair validates every claim below,
-// each of which carries a different decoded proof. The duplicate-claim guard, however, keys on the
-// decoded proof, so a claim with a fresh proof is seen as a new transfer. The proof is therefore the
-// replay nonce, and it is unsigned. An attacker re-encodes it freely to mint a new dedup key while
-// the signatures keep validating. Because recipient is a signed field, every replay pays the same
-// recipient out of the bridge's pre-minted locked aVOI (minted to type(uint256).max at deploy), so
+// The bridge function is releaseTokens(uint64 maxReleaseRound, string sourceTransactionId,
+// ExternalChainInfo source, EthChainInfo destination, string note, bytes[] signatures). The source
+// tuple is (uint32 chainId, string tokenId, uint256 amount, string addressId). The signed hash joins it
+// with abi.encodePacked(addressId, amount, chainId, tokenId), which keeps no field borders: one
+// signature pair validates every call below, although each decodes to different fields. The replay
+// guard keys on transactions[source.chainId][sourceTransactionId], so a cut that changes chainId is
+// seen as a new transfer. An attacker moves the cut freely to get a new replay key while the
+// signatures keep validating. The recipient is a signed field, so every replay pays the same
+// recipient out of the bridge's locked aVOI (minted to type(uint256).max at deploy), and
 // the drain is bounded only by that locked supply.
 //
 // @How the proof is malleated (constructed, not copied)
@@ -112,8 +112,8 @@ contract AramidExploit is Test {
         uint256 recipBefore = AVOI.balanceOf(RECIPIENT);
 
         // 16 distinct proof-tuple carves of the same authorized transfer. k = 10 is the canonical
-        // (authorized) encoding; the other 15 are non-canonical re-encodings the signatures never
-        // covered. A fresh submitter replays one authorized transfer N times.
+        // (authorized) encoding; the other 15 cut the same signed bytes elsewhere, so the signatures
+        // still match. A fresh submitter replays one authorized transfer N times.
         uint8[16] memory ks = [10, 16, 15, 14, 13, 12, 11, 9, 8, 7, 6, 5, 4, 3, 2, 1];
         for (uint256 i = 0; i < N; i++) {
             (bool ok,) = BRIDGE.call(_buildClaim(ks[i]));

@@ -71,8 +71,8 @@ The attacker:
   on read by dividing by a global rate `rTotal / tTotal`
   ([`tokenFromReflection`, :384-393](sources/DeezNutz_b57E87/contracts_DN404Reflect.sol#L384-L393)).
   As "fees" accrue, `rTotal` shrinks, the rate falls, and every holder's `balanceOf` rises — classic
-  SafeMoon reflections. `taxFee` was **0** at the fork block, so no fee actually fired during the
-  attack; the rate still drifts because the math is approximate.
+  SafeMoon reflections. `taxFee` was **25** at the fork block (2.5%, the divisor is 1000), so every transfer in the
+  attack also paid a reflection fee.
 - **Trading gate.** `transfer`/`transferFrom` revert for non-owners until the owner calls
   `enableTrading()` ([contracts_DeezNutz.sol:109-111, 228-230](sources/DeezNutz_b57E87/contracts_DeezNutz.sol#L109-L111)).
   At the fork block trading was already live, so this was no obstacle.
@@ -170,8 +170,8 @@ DeezNutz instead does a **read-into-locals / mutate-locals / write-back-locals**
 >    The **last write wins**, so the final stored value is `R + rTransferAmount` — the subtraction is
 >    lost.
 
-Net effect of one self-transfer: `rOwned` grows by `rTransferAmount = rAmount − rFee`. With `taxFee = 0`,
-`rTransferAmount = rAmount = amount × rate`, so the account's *token* balance grows by `amount` — and
+Net effect of one self-transfer: `rOwned` grows by `rTransferAmount = rAmount − rFee`. With the 2.5% fee,
+`rTransferAmount = 0.975 × amount × rate`, so the account's *token* balance grows by almost `amount` — and
 because the attacker passes `amount = balanceOf(self)`, **each self-transfer roughly doubles the
 balance.** No tokens are pulled from anywhere; `totalSupply` (`$.totalSupply`, the DN404 field) is not
 even touched on this path — only `rOwned` is corrupted, and `balanceOf` reads from `rOwned`.
@@ -187,10 +187,10 @@ Four facts compose into the exploit:
 4. **An AMM monetizes the fake balance instantly.** Uniswap will pay real WETH for the inflated DN, so
    the attacker converts the minted-from-nothing tokens into the pool's genuine reserves.
 
-The reflection rate (`rTotal/tTotal`) drifts as the attacker's `rOwned` balloons toward `rTotal`,
-which is why the per-step growth in the trace is ~1.98× rather than exactly 2× and why one step even
-appears to dip — but the direction is unambiguous: **balance is created for free** until the attacker
-chooses to dump it.
+The 2.5% fee is why the per-step growth in the trace is ~1.98× rather than exactly 2×: `rOwned` grows
+1.975×, and the fee lowers the rate a little. The fourth self-transfer even makes the balance drop. The
+block is `unchecked`, and `rOwned × 1.975` no longer fits in 256 bits there, so it wraps around. The
+direction is still unambiguous: **balance is created for free** until the attacker chooses to dump it.
 
 ---
 
@@ -200,8 +200,8 @@ chooses to dump it.
   `transfer`. (Even if it were not, the bug is intrinsic and would trigger the moment trading opened.)
 - **A liquid DN/WETH pool** to convert the inflated balance into real assets — present here with
   ~60.6M DN / ~59.1 WETH at fork.
-- **`taxFee == 0`** (true here) maximizes the inflation per self-transfer (`rTransferAmount = rAmount`);
-  a non-zero fee would only slow the doubling, not stop it.
+- **A `taxFee` below 100%.** Here it is 2.5%, so each self-transfer multiplies `rOwned` by 1.975. A fee only
+  slows the doubling, it does not stop it.
 - **Working capital** to seed the initial DN position. Supplied by a **2,000 WETH Balancer flash loan
   at 0 fee** ([output.txt:30-40](output.txt)); fully repaid intra-transaction, so the attack is
   effectively capital-free.
@@ -221,7 +221,7 @@ taken directly from `getReserves`, `Sync`, and `balanceOf` results in
 | 2 | **Self-transfer #1** `transfer(self, bal)` ([:92-106](output.txt)) | **113,886,170** | 1,745,042 | 2,059.09 | Balance ≈2×. Pool untouched. |
 | 3 | **Self-transfer #2** ([:109-123](output.txt)) | **225,874,083** | 1,745,042 | 2,059.09 | ≈2× again. |
 | 4 | **Self-transfer #3** ([:126-140](output.txt)) | **449,849,450** | 1,745,042 | 2,059.09 | ≈2× again. |
-| 5 | **Self-transfer #4** ([:143-157](output.txt)) | 173,325,537 | 1,745,042 | 2,059.09 | Rate drift makes this step's reported number dip (rOwned still grew). |
+| 5 | **Self-transfer #4** ([:143-157](output.txt)) | 173,325,537 | 1,745,042 | 2,059.09 | `rOwned × 1.975` overflows `uint256` in the `unchecked` block and wraps, so the balance drops. |
 | 6 | **Self-transfer #5** ([:160-174](output.txt)) | **344,520,657** | 1,745,042 | 2,059.09 | Final inflated balance ≈ 6× the bought amount. |
 | 7 | **Seed pair** — `transfer(pair, bal/20)` = 17,226,033 DN ([:182-196](output.txt)) | 327,508,021 | 18,540,424¹ | 2,059.09 | "to pass the k value test" (PoC L60). |
 | 8 | **Sell all DN** — swap 327,508,021 DN → WETH ([:199-233](output.txt)) | 0 | 337,860,744 | **10.95** | Pulls **2,048.14 WETH** out of the pool. |
@@ -230,13 +230,12 @@ taken directly from `getReserves`, `Sync`, and `balanceOf` results in
 
 ¹ Pool DN reserve after the direct `transfer(pair, …)` donation, read at [output.txt:206](output.txt).
 
-**Why the self-transfer "doubles" the balance.** With `taxFee = 0`, one self-transfer leaves
-`rOwned ← rOwned + rTransferAmount` where `rTransferAmount = amount × rate` and `amount = balanceOf(self)
-= rOwned / rate`. Substituting, `rOwned_new = rOwned + (rOwned/rate)×rate = 2·rOwned`. The reported
-balance moves by the same factor, perturbed only by the global rate sliding as `rOwned` approaches
-`rTotal` (the `_getCurrentSupply` guard at
-[:1276](sources/DeezNutz_b57E87/contracts_DN404Reflect.sol#L1276) resets the rate when the attacker's
-share gets too large, producing the non-monotone step 5).
+**Why the self-transfer "doubles" the balance.** With a 2.5% fee, one self-transfer leaves
+`rOwned ← rOwned + rTransferAmount` where `rTransferAmount = 0.975 × amount × rate` and
+`amount = balanceOf(self) = rOwned / rate`. Substituting, `rOwned_new = 1.975·rOwned`. The fee is also
+taken off `rTotal`, which lowers the rate slightly, so the reported balance grows by ~1.98×
+(57,541,488 → 113,886,170). In step 5 the new `rOwned` is larger than 2²⁵⁶, and the `unchecked` block
+lets it wrap: `0xa064…` × 1.975 is stored as `0x3cc5…` ([:143-157](output.txt)), which reads as 173.3M DN.
 
 **Why "pass the k value test" (step 7).** The PoC donates `bal/20` DN straight to the pair before the
 final swap (PoC [DeezNutz404_exp.sol:60](test/DeezNutz404_exp.sol#L60)). UniswapV2 enforces
@@ -439,9 +438,7 @@ fix is derived. It follows how upstream
 [DN404's `_transfer`](https://github.com/Vectorized/dn404/blob/main/src/DN404.sol) stays correct for
 `from == to`: it writes the sender's debited balance first and reads the recipient's balance
 afterwards, so the credit starts from the debited value. This is remediation item 1 above, applied
-to the existing locals instead of rewriting the write-back. Note: the write-up above says `taxFee`
-was 0 at the fork block; `getTaxFee()` returns 25 (2.5%) there, which is why each vulnerable
-self-transfer grows the balance by about 1.98× instead of 2×.
+to the existing locals instead of rewriting the write-back.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/DN404Reflect.sol](patch/src/contracts/DN404Reflect.sol)) is compiled with

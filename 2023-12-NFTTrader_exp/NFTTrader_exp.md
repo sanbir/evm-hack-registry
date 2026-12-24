@@ -352,8 +352,9 @@ flowchart TD
    treat every `safeTransferFrom` as an untrusted external call and ensure no swap-defining state can
    change as a result of it.
 
-NFTTrader's documented post-incident fix was to advise all users to **revoke approvals** to the
-vulnerable contract and to deploy a patched contract with reentrancy protection.
+NFT Trader's response was operational: it asked all users to **revoke approvals** to the vulnerable
+contract, and the owner blocked `closeSwapIntent()` by pointing `VAULT` at a contract that rejects ETH.
+No patched contract was found.
 
 ---
 
@@ -386,8 +387,7 @@ Editing an open swap still works, and a counterpart can no longer be changed on 
 taken from [cygaar's analysis](https://x.com/0xCygaar/status/1736056050816876626) (the transfer
 callback re-enters `editCounterPart` and points the swap at a victim), which suggests guarding
 `editCounterPart`. The status check is that guard without adding a storage slot; the code is ours.
-The actual incident response was operational, not a patched redeploy (the Remediation section
-above says otherwise): following foobar's advice, the owner pointed `VAULT` at a contract that
+The actual incident response was operational, not a patched redeploy: following foobar's advice, the owner pointed `VAULT` at a contract that
 reverts on receiving ETH ([tx](https://etherscan.io/tx/0xdb015dfa907dc245185bcf29c63345182d8ed5aa838e49e91f3f69d5b4b5f77e)),
 which makes every fee-paying `closeSwapIntent()` revert, and asked users to revoke approvals.
 

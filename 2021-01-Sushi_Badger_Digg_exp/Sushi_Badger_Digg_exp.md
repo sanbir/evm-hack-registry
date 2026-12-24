@@ -125,7 +125,7 @@ when neither token is SUSHI or WETH, the SushiMaker resolves `bridge0 = bridgeFo
 `bridge1 = bridgeFor(token1)` and swaps each token toward its bridge. For `convert(WBTC, DIGG)`
 this drives DIGG → `bridgeFor(DIGG)` = WETH via `_swap`.
 
-### 3. `_swap` uses **any** `getPair`, with no min-out — and a precedence bug in the math
+### 3. `_swap` uses **any** `getPair`, with no min-out
 
 ```solidity
 function _swap(address fromToken, address toToken, uint256 amountIn, address to) internal returns (uint256 amountOut) {
@@ -156,11 +156,10 @@ Two problems live here:
   (`createPair(DIGG, WETH)`) and decides its reserves, so the SushiMaker is trading into a venue
   the attacker fully controls.
 - **No `amountOutMin`.** The `getReserves()` snapshot is read from the attacker's pair and the
-  swap is sent with zero protection, so the price is whatever the attacker pre-arranged. (The
-  precedence in the `amountOut` formula — `… / reserve0.mul(1000).add(amountInWithFee)` resolves to
-  `[(amountIn·997·reserve1)/(reserve0·1000)] + amountInWithFee` rather than the intended
-  `/(reserve0·1000 + amountInWithFee)` — is a separate latent rounding/accounting defect, but the
-  exploit does not need it: controlling the pool is sufficient.)
+  swap is sent with zero protection, so the price is whatever the attacker pre-arranged. The
+  `amountOut` formula itself is the standard constant-product one: in
+  `… / reserve0.mul(1000).add(amountInWithFee)` the `.add()` call binds before `/`, so the division
+  is by the whole sum.
 
 ### 4. The only access gate is `onlyEOA`, which does not help here
 
@@ -375,15 +374,11 @@ stateDiagram-v2
    pool is too shallow or the post-swap price moves beyond a tolerance.
 3. **Validate the swap venue.** Require the pair used by `_swap` to be a known, sufficiently-liquid
    protocol pair (e.g., minimum reserve / minimum age), not just any address `getPair` returns.
-4. **Fix the precedence bug.** Rewrite the constant-product formula with explicit parentheses:
-   `amountOut = (amountIn*997*reserveOut) / (reserveIn*1000 + amountInWithFee);` so the fee-adjusted
-   input is part of the denominator, not added to the quotient.
-5. **Operational:** when listing new Onsen pairs, set bridges (`setBridge`) for **every** new token
+4. **Operational:** when listing new Onsen pairs, set bridges (`setBridge`) for **every** new token
    *before* fees can accrue, and consider pausing `convert` for tokens without a configured bridge.
 
-(SushiSwap's actual fix moved bridge handling into a guarded path and the team began setting
-bridges for all Onsen tokens; modern Maker/`MakerLike` rewrites add min-out + trusted bridge
-lists.)
+SushiSwap's own response was operational: the team set a bridge for DIGG by hand and did not change
+the SushiMaker code.
 
 ---
 
@@ -420,13 +415,10 @@ SlowMist) name the cause: no bridge was set for DIGG, so `bridgeFor()` fell back
 `_swap()` traded on the attacker's DIGG/WETH pair. SushiSwap's response was operational: the
 team set a bridge for DIGG in the SushiMaker by hand (rekt.news). The `contracts/SushiMaker.sol`
 history in `sushiswap/sushiswap` shows no code change for this incident (the next commit, April
-2021, only reduces redundant calculations), so the Remediation note above that Sushi's "actual
-fix moved bridge handling into a guarded path" is not borne out. The code fix here is ours and
+2021, only reduces redundant calculations). The code fix here is ours and
 turns the team's manual step into a rule: every token needs an explicit bridge, including the
 ones that should go through WETH (`setBridge(token, weth)`). Slippage protection in `_swap()`
-(remediation item 2) is not needed to stop this attack and is left out. Remediation item 4
-does not describe a real bug: `a / b.add(c)` divides by `b + c`, because the `.add()` call binds
-before `/`.
+(remediation item 2) is not needed to stop this attack and is left out.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/SushiMaker.sol](patch/src/contracts/SushiMaker.sol)) is compiled with the

@@ -179,12 +179,11 @@ parameters. Everything after that buffer is free attacker-controlled material fo
 return bytes4(returnData) == EIP1271_MAGIC_VALUE; // 0x1626ba7e
 ```
 
-The correct pattern (as later fixed in `zodiac-core`) is:
+The correct pattern (as later fixed in `zodiac-core`, commit `11708ac`) is:
 
 ```solidity
 (bool success, bytes memory returnData) = signer.staticcall(...);
-return success && returnData.length >= 4
-    && bytes4(returnData) == EIP1271_MAGIC_VALUE;
+return success && bytes4(returnData) == EIP1271_MAGIC_VALUE;
 ```
 
 Because Solidity returns revert data to the low-level caller, an attacker contract
@@ -231,8 +230,8 @@ Attacker GNO profit:  10.973278975665717061
 
 1. **Always check `success`** on EIP-1271 `staticcall` / `call` before treating
    `returnData` as a signature result.
-2. Require `returnData.length >= 4` (ideally `== 32` for the standard
-   `bytes4` left-padded ABI encoding).
+2. Optionally also require `returnData.length == 32`, the ABI encoding of a `bytes4`
+   return. The `zodiac-core` fix does not do this, and this bug does not need it.
 3. **Backport** the `zodiac-core` fix into any still-deployed `@gnosis.pm/zodiac`
    Delay / Modifier instances — library fixes do not protect old bytecode.
 4. Inventory enabled modules on Delay: any EIP-1271-capable module that can be
@@ -279,10 +278,9 @@ empty", and the Safe keeps its 22,871.781209340330446817 EURe and 10.97327897566
 **Provenance.** Gnosis Guild's `zodiac-core` commit above; Verichains identifies it as the fix
 that never reached the Gnosis Pay Delay clones, which still ran the legacy `@gnosis.pm/zodiac`
 dependency. Only the two `_isValidContractSignature` lines of that commit are adopted; the rest
-of the commit refactors the base contracts and is not needed for this bug. The commit does not
-add the `returnData.length >= 4` check that the vulnerable-code section above attributes to the
-`zodiac-core` fix; it is not needed either, because a shorter return is zero-padded by
-`bytes4(...)` and cannot equal the magic value.
+of the commit refactors the base contracts and is not needed for this bug. No length
+check is needed, because a shorter return is zero-padded by `bytes4(...)` and cannot equal the
+magic value.
 
 **Verified with Foundry.** The patched source
 ([patch/src/@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol](patch/src/@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol))

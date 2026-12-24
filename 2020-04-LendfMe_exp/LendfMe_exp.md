@@ -360,7 +360,7 @@ stateDiagram-v2
    already-decremented balance and cannot double-count.
 2. **Add a global re-entrancy guard.** A `nonReentrant` mutex on every state-mutating entry point
    (`supply`, `withdraw`, `borrow`, `repayBorrow`, `liquidate`) defeats this regardless of token semantics.
-   This is the minimal, surgical fix and is what dForce ultimately added.
+   This is the minimal, surgical fix; Compound v2 later put the same lock on its token-moving entry points.
 3. **Treat ERC777 (and any callback-bearing token) as hostile.** Do not whitelist tokens that invoke
    sender/recipient hooks unless every interaction is guard-protected and CEI-correct. ERC777's
    `tokensToSend`/`tokensReceived` callbacks turn ordinary transfers into re-entrancy surfaces.
@@ -429,9 +429,8 @@ one releases the lock when it returns.
 `tokensToSend` hook re-enters a MoneyMarket that has no re-entrancy guard and writes balances
 after the token transfer. dForce did not ship a code fix for this contract: per its
 [Lendf.Me Update and Action Plan](https://medium.com/dforcenet/lendf-me-update-and-action-plan-5fb2b44d7bdb)
-the Lendf.Me contract stayed disabled and was deprecated. The Remediation section above says a
-`nonReentrant` mutex "is what dForce ultimately added"; no fixed MoneyMarket redeploy or fix
-commit confirming that was found. The patch here is ours: the re-entrancy lock that Compound v2 (the
+the Lendf.Me contract stayed disabled and was deprecated, and no fixed MoneyMarket redeploy or fix
+commit was found. The patch here is ours: the re-entrancy lock that Compound v2 (the
 successor of the Compound v1 code this contract forks) puts on its token-moving entry points, with
 Compound's `re-entered` message. Remediation item 1 (writing balances before the transfer) was not
 used on its own because `supply()` returns an error code, without reverting, when `doTransferIn`

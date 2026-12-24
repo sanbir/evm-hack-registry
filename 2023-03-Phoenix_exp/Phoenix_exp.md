@@ -8,9 +8,9 @@
 > [output.txt](output.txt). Verified proxy source (the EIP-1967-style `phxProxy`):
 > [sources/phxProxy_65BaF1/phxProxy.sol](sources/phxProxy_65BaF1/phxProxy.sol).
 > The vulnerable functions `delegateCallSwap` / `buyLeverage` live in the **logic
-> implementation** `0x6d68bEB09ea7e76d561EA8C4Aac34A6611dd9821`, which is **not**
-> bundled in `sources/`, so the code shown below is reconstructed from the observed
-> call trace and labelled as such.
+> implementation** `0x6d68bEB09ea7e76d561EA8C4Aac34A6611dd9821` (`leveragedPool`, verified on
+> Polygonscan). It is not in `sources/`; its source is bundled with the fix, in
+> [patch/src/leveragedPool.sol](patch/src/leveragedPool.sol).
 
 ---
 
@@ -25,7 +25,7 @@
 | **Attacker contract** | `0x5615dEB798BB3E4dFa0139dFa1b3D433Cc23b72f` (`SHITCOIN`, the attacker-minted token whose pool receives the proxy's WETH) |
 | **Attack tx (real)** | [`0x6fa6374d43df083679cdab97149af8207cda2471620a06d3f28b115136b8e2c4`](https://polygonscan.com/tx/0x6fa6374d43df083679cdab97149af8207cda2471620a06d3f28b115136b8e2c4) |
 | **Chain / block / date** | Polygon / fork block **40,066,946** ([test/Phoenix_exp.sol:34](test/Phoenix_exp.sol#L34)) / March 2023 |
-| **Compiler** | Proxy: Solidity **v0.5.16+commit.9c3226ce**, optimizer **enabled**, **200 runs** ([sources/phxProxy_65BaF1/_meta.json](_meta.json)); PoC compiled with Solc 0.8.34, `evm_version = "cancun"` ([foundry.toml](foundry.toml)) |
+| **Compiler** | Proxy: Solidity **v0.5.16+commit.9c3226ce**, optimizer **enabled**, **200 runs** ([sources/phxProxy_65BaF1/_meta.json](sources/phxProxy_65BaF1/_meta.json)); PoC compiled with Solc 0.8.34, `evm_version = "cancun"` ([foundry.toml](foundry.toml)) |
 | **Bug class** | Missing access control on a generic call-by-data primitive (`delegateCallSwap`), turning the proxy into a universal drain for whatever it holds |
 
 ---
@@ -33,15 +33,15 @@
 ## TL;DR
 
 1. `phxProxy` is a delegatecall proxy whose logic implementation exposes a function
-   `delegateCallSwap(bytes data)` that **executes arbitrary calldata in the proxy's own
-   context**. Per the @Analysis note in the PoC header, this function "lack[s] access
+   `delegateCallSwap(bytes data)` that **delegatecalls Phoenix's swap library (`phxSwapLib`) with
+   any calldata, in the proxy's own context**. Per the @Analysis note in the PoC header, this function "lack[s] access
    control and can be passed in any parameter." ([test/Phoenix_exp.sol:7-14](test/Phoenix_exp.sol#L7-L14))
 
 2. Because the proxy's `fallback` already forwards every call to the implementation via
    `delegatecall` ([sources/phxProxy_65BaF1/phxProxy.sol:245-260](sources/phxProxy_65BaF1/phxProxy.sol#L245-L260)),
    any public function on the implementation that does **not** self-guard with an
    `onlyOwner`/multisig modifier is callable by anyone, *as the proxy*. `delegateCallSwap`
-   is the worst such function — it is a literal "run this calldata as me" primitive.
+   is the worst such function — anyone can make the proxy swap its own tokens on any router and pair.
 
 3. The attacker first calls `phxProxy.buyLeverage(8000e6, …)` ([output.txt:1720](output.txt))
    — a *legitimate* Phoenix function that takes the caller's USDC, borrows more USDC from
@@ -50,7 +50,7 @@
    long entry point; it is *supposed* to leave the bought WETH inside the proxy as collateral.
 
 4. The attacker then calls the unprotected `phxProxy.delegateCallSwap(swapData)` where
-   `swapData` encodes `swapExactTokensForTokens(proxyWethBalance, …, [WETH, SHITCOIN], phxProxy, …)`
+   `swapData` encodes the library call `swap(QuickSwapRouter, WETH, SHITCOIN, proxyWethBalance)`
    ([test/Phoenix_exp.sol:60-63](test/Phoenix_exp.sol#L60-L63), [output.txt:1826-1833](output.txt)).
    Because the proxy runs this as itself, the proxy's own WETH is `transferFrom`'d into the
    attacker-controlled SHIT/WETH QuickSwap pair and swapped for the attacker's minted
@@ -124,11 +124,9 @@ apply them**.
 
 ## The vulnerable code
 
-> The logic implementation `0x6d68…9821` is **not** bundled in `sources/`. The snippets
-> below are **RECONSTRUCTED — they match the observed on-chain behaviour in
-> [output.txt](output.txt), not verified source.** No `sources/…#L…` line references are
-> given for the implementation body. The proxy fallback shown above *is* from verified
-> source.
+> The implementation snippets below come from the verified source of `leveragedPool`
+> (`0x6d68…9821`), bundled in [patch/src/leveragedPool.sol](patch/src/leveragedPool.sol). That copy
+> already contains the one-word fix; the code is shown here as deployed.
 
 ### 1. The proxy forwards every selector to the implementation (verified)
 
@@ -140,35 +138,38 @@ bouncing into the implementation by `delegatecall`:
 ```
 phxProxy::delegateCallSwap(0xa9678a18…)
   └─ 0x6d68…9821::delegateCallSwap(0xa9678a18…) [delegatecall]
+       └─ 0x95620f30…cB84::swap(Router, WETH, SHITCOIN, 11422047687065003523) [delegatecall]
 ```
-([output.txt:1826-1827](output.txt))
+([output.txt:1826-1828](output.txt))
 
-### 2. `delegateCallSwap(bytes)` — RECONSTRUCTED, no access control
-
-Reconstructed signature (matches the trace's decoded call at [output.txt:1826](output.txt)
-and the PoC's `IPHXPROXY` interface at [test/Phoenix_exp.sol:18-21](test/Phoenix_exp.sol#L18-L21)):
+### 2. `delegateCallSwap(bytes)` — no access control
 
 ```solidity
-// RECONSTRUCTED from observed behaviour — implementation not in sources/
-// Selector 0xa9678a18 == delegateCallSwap(bytes)
-function delegateCallSwap(bytes memory data) external /* ⚠️ NO onlyOwner / OwnerOrOrigin */ {
-    (bool ok, bytes memory ret) = address(swapRouter).delegatecall(data);  // runs swap in proxy's context
-    require(ok, "delegateCallSwap failed");
+function delegateCallSwap(bytes memory data) public returns (bytes memory) {   // ⚠️ public, no guard
+    (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);
+    assembly {
+        if eq(success, 0) {
+            revert(add(returnData, 0x20), returndatasize)
+        }
+    }
+    return returnData;
 }
 ```
+([patch/src/leveragedPool.sol:1215-1223](patch/src/leveragedPool.sol#L1215-L1223), `internal` there)
 
-The trace shows the implementation, in response to `delegateCallSwap`, making a
-`delegatecall` **into** a Phoenix internal swap-router `0x95620f3…` ([output.txt:1828](output.txt)),
-which in turn calls the public QuickSwap `Router.swapExactTokensForTokens` with the proxy as
-`msg.sender` and `to: phxProxy` ([output.txt:1833](output.txt)). Because there is **no
-auth**, the attacker supplies the entire `data` — including the input token, the output
-token, the recipient, and the amount — and the proxy dutifully signs off on it.
+`phxSwapLib` is Phoenix's own swap library at `0x95620f30…cB84` ([output.txt:1828](output.txt)). The pool
+uses it internally: `_swap` builds the library call `swap(address,address,address,uint256)` itself
+([:1224-1226](patch/src/leveragedPool.sol#L1224-L1226)). The library then calls the public QuickSwap
+`Router.swapExactTokensForTokens` with the proxy as `msg.sender` and `to: phxProxy`
+([output.txt:1833](output.txt)). Because `delegateCallSwap` is `public` with **no auth**, the attacker
+supplies the library calldata instead: the router, the input token, the output token and the amount.
+The output does come back to the proxy, but it is a token whose only pool the attacker controls.
 
 The decoded calldata the attacker passed ([output.txt:1826](output.txt)):
 
 ```
-selector 0xa9678a18                        // delegateCallSwap
-arg0 (bytes):
+delegateCallSwap(bytes), data =
+  selector 0xa9678a18                      // phxSwapLib.swap(address,address,address,uint256)
   swapRouter    = 0xa5E0829C…78ff           // QuickSwap router
   tokenIn       = WETH  (0x7ceB23fD…f619)
   tokenOut      = SHITCOIN (0x5615dEB7…b72f)
@@ -183,11 +184,12 @@ confirmed at [output.txt:1824-1825](output.txt) → `11,422,047,687,065,003,523`
 
 `buyLeverage` is the Phoenix leveraged-long entry point. The attacker uses it not to
 speculate but to **convert borrowed USDC into WETH that lands inside the proxy**, so that
-`delegateCallSwap` then has something valuable to misdirect. Reconstructed effect (matches
-[output.txt:1720-1822](output.txt)):
+`delegateCallSwap` then has something valuable to misdirect. It only forwards to `_buy`
+([:1191-1193](patch/src/leveragedPool.sol#L1191-L1193), [:1227](patch/src/leveragedPool.sol#L1227)); in outline, with the
+matching trace lines ([output.txt:1720-1822](output.txt)):
 
 ```solidity
-// RECONSTRUCTED from observed behaviour
+// outline of buyLeverage -> _buy
 function buyLeverage(uint256 amount, uint256 minAmount, uint256 deadLine, bytes calldata data) external {
     // 1. pull USDC from caller into the proxy                       [output.txt:1732-1734]
     // 2. take a 0.1% fee to 0xfa56…4bF                              [output.txt:1742-1744]
@@ -195,7 +197,7 @@ function buyLeverage(uint256 amount, uint256 minAmount, uint256 deadLine, bytes 
     // 4. swap (amount + borrowed) USDC -> WETH via QuickSwap,       [output.txt:1774-1801]
     //    WETH lands in the proxy
     // 5. mint leveraged-position tokens to the caller               [output.txt:1810-1819]
-    emit BuyLeverage(caller, USDC, amount, positionMinted, …);
+    emit BuyLeverage(msg.sender, inputToken, userPay, leverageAmount, price);
 }
 ```
 
@@ -207,16 +209,16 @@ that `buyLeverage` just parked is instantly redirectable by the same caller.
 
 ## Root cause — why it was possible
 
-A delegatecall proxy with a generic "execute arbitrary calldata" function is the single
-most dangerous primitive to expose publicly. Two design failures compose:
+A public function that forwards caller-supplied calldata into a delegatecall is one of the
+most dangerous primitives a proxy can expose. Two design failures compose:
 
 1. **`delegateCallSwap(bytes)` has no access control.** The proxy's own base contract
    provides `onlyOwner` / `OwnerOrOrigin` (multisig) modifiers
    ([sources/phxProxy_65BaF1/phxProxy.sol:104-158](sources/phxProxy_65BaF1/phxProxy.sol#L104-L158))
    precisely for privileged operations. `delegateCallSwap` applies none of them. Anyone can
-   call it, and because it `delegatecall`s (or has the proxy call) arbitrary calldata, the
-   caller controls the input token, the output token, the recipient, and the amount — i.e.
-   the proxy will move **any** token it holds to **any** address the caller chooses.
+   call it, and because it `delegatecall`s the swap library with the caller's calldata, the
+   caller controls the router, the input token, the output token and the amount — i.e.
+   the proxy will swap **any** token it holds into **any** pool the caller chooses.
 
 2. **The proxy holds valuable assets that a third party can price.** `buyLeverage` is a
    public function whose entire purpose is to leave bought WETH inside the proxy as
@@ -367,16 +369,16 @@ flowchart TD
     style S4 fill:#c8e6c9,stroke:#2e7d32
 ```
 
-### The flaw inside `delegateCallSwap` (RECONSTRUCTED)
+### The flaw inside `delegateCallSwap`
 
 ```mermaid
 flowchart TD
     Start(["attacker: phxProxy.delegateCallSwap(attackerCalldata)"]) --> Fallback["proxy fallback: delegatecall -> impl"]
     Fallback --> Fn["impl.delegateCallSwap(bytes data)<br/>⚠️ NO onlyOwner / OwnerOrOrigin"]
-    Fn --> Parse{"data encodes:<br/>tokenIn, tokenOut, amountIn, recipient?"}
-    Parse -- yes --> Exec["proxy calls swapRouter.swapExactTokensForTokens<br/>msg.sender = phxProxy, to = phxProxy<br/>(or attacker-chosen)"]
+    Fn --> Parse["phxSwapLib.delegatecall(data)<br/>data = swap(router, tokenIn, tokenOut, amount)<br/>all four chosen by the attacker"]
+    Parse --> Exec["library calls router.swapExactTokensForTokens<br/>msg.sender = phxProxy, to = phxProxy"]
     Exec --> Move["proxy's tokenIn transferFrom'd into attacker-chosen pair,<br/>swapped for attacker-chosen (worthless) tokenOut"]
-    Move --> Drain(["anything the proxy holds is movable<br/>to wherever the caller specifies"])
+    Move --> Drain(["anything the proxy holds can be swapped<br/>into a pool the caller controls"])
 
     style Fn fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Drain fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -424,8 +426,9 @@ flowchart LR
   is the load-bearing detail: the attacker does not hardcode the amount; they read the
   proxy's balance and pass it straight into `delegateCallSwap`.
 - **Selector `0xa9678a18` ([test/Phoenix_exp.sol:62](test/Phoenix_exp.sol#L62)):** the
-  4-byte selector of `delegateCallSwap(bytes)`, used by the Phoenix internal swap-router
-  to identify the "run this swap as the caller" entrypoint.
+  4-byte selector of the library function `swap(address,address,address,uint256)`. It is the start of the
+  `data` bytes, which `delegateCallSwap` passes to `phxSwapLib`. (`delegateCallSwap(bytes)` itself is
+  `0x2a86b16e`.)
 - **`1_000_000 * 1e18` SHIT cash-out input ([test/Phoenix_exp.sol:69](test/Phoenix_exp.sol#L69)):**
   the amount of pre-minted SHIT the attacker dumps in step 4 to convert the captured WETH
   back to USDC through `[SHIT, WETH, USDC]` ([output.txt:1865](output.txt)).
@@ -438,7 +441,7 @@ flowchart LR
    governance + timelock.** The proxy already provides `onlyOwner` / `OwnerOrOrigin`
    modifiers ([sources/phxProxy_65BaF1/phxProxy.sol:104-158](sources/phxProxy_65BaF1/phxProxy.sol#L104-L158));
    `delegateCallSwap` must apply one. Better: remove `delegateCallSwap` entirely — there is
-   no legitimate user-facing reason for a "run arbitrary calldata as the proxy" function.
+   no user-facing reason to let outsiders supply the library calldata.
 2. **Whitelist target contracts, selectors, and tokens for any generic call primitive.** If
    such a function is genuinely needed for internal rebalancing, restrict `data` to a known
    router, a known set of selectors (`swapExactTokensForTokens` only), and a known set of
@@ -479,7 +482,7 @@ no storage layout change, no new modifier, and every other function keeps its in
 In the patched run `buyLeverage` still borrows 10,236.18 USDC from the money pool and swaps
 18,228.18 USDC into 11.42 WETH held by the proxy, through the now-internal `delegateCallSwap`. The
 attacker's `phxProxy.delegateCallSwap(swapData)` then finds no external function with selector
-`0xa9678a18`, falls through to the pool's empty payable fallback and moves nothing. Dumping
+`0x2a86b16e`, falls through to the pool's empty payable fallback and moves nothing. Dumping
 1,000,000 SHIT into the rigged pool returns only the attacker's own 0.007 WETH seed (11.28 USDC),
 so repaying the 8,000 USDC flash loan reverts with `ERC20: transfer amount exceeds balance` and the
 whole attack, including the money-pool borrow, is rolled back.
@@ -491,10 +494,7 @@ logic contract `0x6d68…9821` today. The fix is ours. Remediation item 1 above 
 also block the attack, but `buyLeverage` and `sellLeverage` reach `delegateCallSwap` internally with
 the user as `msg.sender`, so an owner gate would break every buy and sell; internal visibility
 removes the outside entry point and keeps those paths working. The logic contract's source is
-verified on Polygonscan, so this patch edits the real code: it differs from the reconstruction in
-"The vulnerable code" above, which guesses that `delegateCallSwap` delegatecalls the swap router
-and reverts with `"delegateCallSwap failed"`. The verified function delegatecalls `phxSwapLib`
-(`0x95620f30…cb84`) and re-raises the library's revert data.
+verified on Polygonscan, so this patch edits the real code.
 
 **Verified with Foundry.** The patched source ([patch/src/leveragedPool.sol](patch/src/leveragedPool.sol))
 is compiled with the on-chain contract's exact compiler settings and etched over `leveragedPool`

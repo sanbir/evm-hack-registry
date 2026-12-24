@@ -17,7 +17,7 @@
 | | |
 |---|---|
 | **Loss** | **187,460.63 USDC.e** drained from the TIC/USDC.e pool (+ 40,607.38 TIC residual). The original Dec 2022 ElasticSwap attack on Ethereum stole **~$850K** (see PoC header); this PoC reproduces the identical bug against the Avalanche deployment. |
-| **Vulnerable contract** | `Exchange` (ElasticSwap AMM proxy) — [`0x4ae1Da57f2d6b2E9a23d07e264Aa2B3bBCaeD19A`](https://snowtrace.io/address/0x4ae1Da57f2d6b2E9a23d07e264Aa2B3bBCaeD19A#code), impl `0xE3C08c95aa81474f44Bee23f8C45d470ddaD37Be` |
+| **Vulnerable contract** | `Exchange` (ElasticSwap AMM) — [`0x4ae1Da57f2d6b2E9a23d07e264Aa2B3bBCaeD19A`](https://snowtrace.io/address/0x4ae1Da57f2d6b2E9a23d07e264Aa2B3bBCaeD19A#code) (not a proxy; its linked `MathLib` library is at `0xE3C08c95aa81474f44Bee23f8C45d470ddaD37Be`) |
 | **Victim pool** | TIC/USDC.e `Exchange` — `0x4ae1Da57f2d6b2E9a23d07e264Aa2B3bBCaeD19A` (base token TIC, quote token USDC.e) |
 | **Attacker EOA** | (PoC `ContractTest` `0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496`) — real attack EOA: `0xaef4aCB1245136B7D0C5C517528C7B7D3B8d24A7` |
 | **Attacker contract** | `ContractTest` (this PoC) — original: `0x5Cd6365F0e6c514D25ecaC9c4e9Dc4e55b9DAB41` |
@@ -402,10 +402,6 @@ flowchart TD
 6. **Cap swap output as a fraction of the output reserve** (e.g., Uniswap's implicit bounds) so that a
    pathological pricing curve cannot pay out the entire pool in one call.
 
-The upstream fix deployed after the original incident removed the cross-trust between real balances
-and internal reserves on the swap path and added revert guards on the reserve-clamp in
-`removeLiquidity`.
-
 ---
 
 ## Fix
@@ -443,11 +439,9 @@ and 196,885.13 USDC.e.
 ([crypto-rekts entry citing BlockSec and SolidityScan](https://github.com/liqtags/crypto-rekts/blob/main/rekts/ElasticSwap.md))
 name the cause: `addLiquidity` accounts with the internal reserves while `removeLiquidity` prices
 off the live pool balance. No ElasticSwap fix commit or patched redeploy was found (the project's
-GitHub organisation is no longer online), so the one-line code change is ours. The Remediation
-section above says an upstream fix was deployed; we found no evidence of it. The address
-`0xE3C08c95aa81474f44Bee23f8C45d470ddaD37Be` listed as the "impl" in Key info is the linked
-`MathLib` library: the `Exchange` at `0x4ae1Da57…` is not a proxy, and its verified source
-recompiles to the on-chain bytecode with `MathLib` linked at that address.
+GitHub organisation is no longer online), so the one-line code change is ours. The verified source
+of the `Exchange` at `0x4ae1Da57…` recompiles to the on-chain bytecode with `MathLib` linked at
+`0xE3C08c95aa81474f44Bee23f8C45d470ddaD37Be`.
 
 **Verified with Foundry.** The patched source
 ([patch/src/src/contracts/Exchange.sol](patch/src/src/contracts/Exchange.sol)) is compiled with the

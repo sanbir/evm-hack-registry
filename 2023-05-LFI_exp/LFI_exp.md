@@ -8,9 +8,9 @@
 > — see [output.txt](output.txt). The analysis below is reconstructed from the
 > [PoC](test/LFI_exp.sol) and the **verified vulnerable source** fetched from PolygonScan
 > ([contracts_VLFI_V8.sol](sources/contracts_VLFI_V8.sol), contract `VLFI_8`). Dollar figure is taken
-> from the PoC's own `@KeyInfo` header (~$36K). Per-iteration token amounts depend on the live
-> `accRewardsPerShare` snapshot at the fork block, which a successful fork would print; they are
-> described qualitatively where the exact constant is fork-dependent.
+> from the PoC's own `@KeyInfo` header (~$36K). The LFI amounts come from the later replay of the same
+> attack (the EVM Playground and [test/LFI_patch.sol](test/LFI_patch.sol)): about 442 LFI per claim,
+> 88,431.6 LFI in total.
 
 ---
 
@@ -208,7 +208,7 @@ The PoC ([test/LFI_exp.sol](test/LFI_exp.sol)) implements the loop with a `Claim
 | # | Step | Code | Effect on accounting |
 |---|------|------|----------------------|
 | 0 | Fund attacker with 86,000 LFI | `deal(LFI, this, 86_000e18)` ([:41](test/LFI_exp.sol#L41)) | Working capital. |
-| 1 | Stake 86,000 LFI on behalf of `claimer₀` | `VLFI.stake(claimer₀, 86_000e18)` ([:44](test/LFI_exp.sol#L44)) | `claimer₀` minted `b₀` VLFI; `_mint`/`farmUtil` baseline its debt to current accRPS ⇒ `claimer₀` itself owed ~0. |
+| 1 | Stake 86,000 LFI on behalf of `claimer₀` | `VLFI.stake(claimer₀, 86_000e18)` ([:44](test/LFI_exp.sol#L44)) | `claimer₀` is minted `b` VLFI but gets **no** `rewardDebt`: `farmUtil()` only updates `msg.sender`, and it runs before the mint. Its first claim already pays historical reward. |
 | 2 | Enter the loop (×200) | `for i in 0..200` ([:45-48](test/LFI_exp.sol#L45)) | Each iteration moves the whole VLFI balance to a NEW claimer and claims. |
 | 2a | `claimerₙ.delegate(balanceOf(claimerₙ), attacker)` | ([:46](test/LFI_exp.sol#L46), [:66-70](test/LFI_exp.sol#L66)) | `delegatecall` ⇒ runs `claimReward` in `claimerₙ`'s context, so `msg.sender == claimerₙ` for the VLFI calls. |
 | 2b | `VLFI.claimRewards(attacker)` | `claimReward` ([:53-58](test/LFI_exp.sol#L53)) | **`cleanUserMapping` zeroes `claimerₙ.rewardDebt`**, then pays `b·A/PRECISION` LFI to the attacker EOA. |
@@ -224,21 +224,21 @@ balance. The pattern simply manufactures 200 "first-time receivers" in a row.
 **Why each hop re-collects the full reward:** `accRewardsPerShare` (`A`) is constant within the single
 attack transaction (no real time elapses, so `updateFarm` adds ~nothing). Each fresh claimer therefore
 computes the *same* `b·A/PRECISION` payout, because its `rewardDebt` is reset to `0` every time. The
-200 hops are 200 identical claims of the same entitlement.
+first Claimer is the one exception in how it gets there: `stake(onBehalfOf)` never set its debt at all.
+The 200 hops are 200 identical claims of the same entitlement.
 
 ### Profit / loss accounting (LFI)
 
 | Quantity | Value |
 |---|---|
 | Capital staked | 86,000 LFI (recoverable via `unStake`) |
-| Per-hop over-claim | `b · accRewardsPerShare / 1e18` LFI (fork-dependent constant `A`) |
+| Per-hop over-claim | `b · accRewardsPerShare / 1e18` ≈ 442 LFI |
 | Hops | 200 |
-| Gross over-claimed | ≈ `200 × b · A / 1e18` LFI |
+| Gross over-claimed | **88,431.6 LFI** |
 | **Net loss to pool (reported)** | **≈ $36,000 worth of LFI** drained from staker principal |
 
-The exact LFI token amounts per hop are not reproducible here because the fork failed
-([output.txt](output.txt)); they are governed by the live `accRewardsPerShare` at block 43,025,776. The
-**mechanism** is fully determined by the source: each fresh-address claim pays `balanceOf·A/PRECISION`
+The run in [output.txt](output.txt) failed on its RPC, so the LFI amounts come from the later replay at the
+same block ([test/LFI_patch.sol](test/LFI_patch.sol)). The **mechanism** is fully determined by the source: each fresh-address claim pays `balanceOf·A/PRECISION`
 with a zeroed debt, and 200 iterations multiply it.
 
 ---
@@ -258,7 +258,7 @@ sequenceDiagram
 
     Note over A,V: Setup
     A->>V: "stake(claimer0, 86,000 LFI)"
-    V->>V: "_mint LP to claimer0, baseline rewardDebt (owed ~0)"
+    V->>V: "_mint LP to claimer0, its rewardDebt is never set"
 
     rect rgb(255,243,224)
     Note over A,C1: One loop hop (repeated 200x)
@@ -282,7 +282,7 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
     [*] --> Staked
-    Staked: Stake done<br/>claimer0 holds b VLFI<br/>rewardDebt baselined (owed ~0)
+    Staked: Stake done<br/>claimer0 holds b VLFI<br/>rewardDebt never set (stays 0)
 
     Staked --> ClaimFresh: delegatecall claimReward<br/>msg.sender = fresh Claimer
 
@@ -417,9 +417,7 @@ unverified implementation). The code above is our implementation of that recomme
 two places a balance arrives. It differs from Remediation item 1 above (baseline the debt to the
 current accumulator inside `cleanUserMapping()`): that would also stop the attack, but it would
 pay an honest receiver nothing for the time it held a transferred balance before its first claim,
-and it would drop the migration's reset for holders from before the farm accounting. The
-walkthrough's step 1 above says the mint baselines the first Claimer's debt; it does not, and that
-first claim pays the historical reward too.
+and it would drop the migration's reset for holders from before the farm accounting.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/VLFI_V8.sol](patch/src/contracts/VLFI_V8.sol)) is compiled with the on-chain

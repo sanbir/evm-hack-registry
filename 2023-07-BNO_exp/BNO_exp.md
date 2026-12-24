@@ -52,12 +52,12 @@ It refunds the caller's **entire pledged principal** but:
 2. **never touches** `userInfo[msg.sender].nftAddition` / `poolInfo.nftAddition` (the NFT weight boost), and
 3. **leaves `userInfo[msg.sender].nftAmount` set** — the staked NFTs remain claimable via `unstakeNft()`.
 
-Because principal comes back **free** while the reward bookkeeping believes the stake is still
-live, the attacker can re-pledge the same (ever-growing) BNO over and over. Each cycle:
+Because principal comes back **free** while the NFT boost earned by that principal is still
+on the books, the attacker can re-pledge the same (ever-growing) BNO over and over. Each cycle:
 
-- `pledge()` pays out `pendingFit()` rewards that accrued against the phantom stake,
+- `pledge()` deposits the whole balance and sets the NFT boost to 6% of it,
 - `emergencyWithdraw()` hands the principal straight back,
-- `unstakeNft()` pays out *more* `pendingFit()` rewards and returns the NFTs.
+- `unstakeNft()` pays a `pendingFit()` reward on the leftover boost and returns the NFTs.
 
 Every reward payout is drawn from the pool's own BNO treasury. The attacker bootstraps the whole
 thing with a **flash swap** of 286,449 BNO from the PancakeSwap pair, runs the loop **100 times**,
@@ -92,9 +92,9 @@ uint256 userreward = (user.allstake.add(user.nftAddition))
 
 Critically, **the reward token is the stake token** (`setTokenAddress(BNO, BNO)` in the constructor,
 [Pool.sol:471](sources/Pool_dCA503/Pool.sol#L471)), so reward payouts bleed the same BNO balance that
-backs everyone's principal. At the fork block the pool held **~1,285,514 BNO** as its reward/stake
-treasury (derived from the trace: pool balance was `1,563,370 BNO` immediately after the attacker's
-first `pledge` of `277,856 BNO`).
+backs everyone's principal. At the fork block the pool held **1,563,370 BNO** as its reward/stake
+treasury (the trace reads this balance right after the first `emergencyWithdraw()` has handed the
+attacker's `277,856 BNO` pledge back, [output.txt:1741-1742](output.txt)).
 
 ---
 
@@ -161,7 +161,8 @@ Four design decisions compose into a critical, fully-permissionless drain:
    The correct exit (`rePledge`) shows the contract authors *knew* the required teardown — they simply
    didn't apply it on the emergency path.
 3. **Reward-on-every-entry.** `pledge`, `stakeNft`, and `unstakeNft` all call `safeGoodTransfer(pending)`
-   on entry. Because the phantom stake keeps accruing, *each* of these calls is another free withdrawal.
+   on entry. With `rewardDebt` reset to 0 and `nftAddition` left in place, the next such call pays the
+   whole `nftAddition × accPerShare`. In this attack that call is `unstakeNft`, once per loop.
 4. **Free working capital via flash swap.** The attacker doesn't even need their own BNO — they borrow
    it from the BNO/WBNB pair with a `pancakeCall` flash swap and repay it at the end of the same tx.
 
@@ -173,8 +174,7 @@ and so on — the per-loop reward payout climbs from **3,743 BNO** (loop 1) to *
 
 ## Preconditions
 
-- The pool holds a meaningful BNO reward treasury (here ~1.28M BNO). Confirmed by the trace
-  (post-first-pledge pool balance `1,563,370 BNO`).
+- The pool holds a meaningful BNO reward treasury (here `1,563,370 BNO`, confirmed by the trace).
 - `paused == false` (the `notPause` modifier on `pledge`/`stakeNft`/`unstakeNft`). True at the fork
   block.
 - The attacker owns ≥1 "official" NFT to pass `stakeNft`'s `isOfficialNFT` / `ownerOf` checks
@@ -201,24 +201,25 @@ The PoC structure: a flash swap pulls BNO from the pair, the `pancakeCall` callb
 | 0 | **Borrow** — `PancakePair.swap(0, 286,449.97 BNO, this, hex"00")` (flash swap) | [output.txt:1627](output.txt) | Pair sends BNO; attacker receives **277,856.48 BNO net** after BNO's ~3% transfer tax (tax → `0x6716…4D85` 5,728.99 + `0x9190…282d` 2,864.49) |
 | 1 | **Approve** BNO → Pool (max) | [output.txt:1639](output.txt) | Loop prep |
 | 2a | **`stakeNft([13,14])`** `{value: 0.008e18}` | [output.txt:1654](output.txt) | Escrows both NFTs; `nftAmount = 2` |
-| 2b | **`pledge(277,856.48 BNO)`** `{value: 0.008e18}` | [output.txt:1708](output.txt) | Deposits full balance; `stakeSupply += 277,856`; pool BNO balance now `1,563,370` |
+| 2b | **`pledge(277,856.48 BNO)`** `{value: 0.008e18}` | [output.txt:1708](output.txt) | Deposits full balance; `stakeSupply += 277,856`; pool BNO balance rises from `1,563,370` to `1,841,227` |
 | 2c | **`emergencyWithdraw()`** | [output.txt:1727-1729](output.txt) | Pool transfers the **same 277,856.48 BNO** back; `allstake → 0` but `stakeSupply`/`nftAddition` **unchanged** |
 | 2d | **`unstakeNft([13,14])`** `{value: 0.008e18}` | [output.txt:1738-1744](output.txt) | Pays `pending` reward **3,743.03 BNO** out of the pool, returns NFTs; attacker balance now > principal |
 | 3 | **Repeat steps 2a–2d ×100** | 100× each call (verified) | Each loop re-pledges a *larger* balance (277,856 → 281,599 → … → 1,045,069 BNO) and the per-loop reward grows (3,743 → 3,793 → … → **14,078 BNO**) |
 | 4 | **Final dump + repay** — `BNO.transfer(pair, 296,077 BNO)` (net 287,194.69 after tax) | [output.txt:16250](output.txt) | Repays the flash swap (borrowed 286,449.97; repaid net 287,194.69, ~744.71 BNO premium) |
 | 5 | **Profit** | [output.txt:16273](output.txt) | Attacker final BNO balance = **763,070.41 BNO** |
 
-Pool BNO balance over the loop fell from `1,563,370 BNO` (after the first pledge,
-[output.txt:1742](output.txt)) to `796,157 BNO` (loop 100, [output.txt:16196](output.txt)) and
-continued down — the pool's entire ~1.28M-BNO reward treasury minus a small residue was siphoned out.
+Pool BNO balance over the loop fell from `1,563,370 BNO` ([output.txt:1742](output.txt)) to
+`796,157 BNO` just before the last payout ([output.txt:16196](output.txt)) and `782,079 BNO` after it:
+the attack took half of the pool's BNO.
 
 ### Why the reward grows each loop
 
-`pending = (allstake + nftAddition) * accPerShare / 1e12 − rewardDebt`. After `emergencyWithdraw()`
-sets `rewardDebt = 0` while `stakeSupply`/`nftAddition` stay inflated, every subsequent `pledge` re-adds
-the (now larger) returned balance to `allstake`, so `allstake + nftAddition` climbs each iteration, and
-`accPerShare` keeps advancing block-to-block via `updatePool()`. The product grows, `rewardDebt` is
-repeatedly knocked back to a stale value, and the payout compounds.
+`pending = (allstake + nftAddition) * accPerShare / 1e12 − rewardDebt`. After `emergencyWithdraw()`,
+`allstake` and `rewardDebt` are 0 but `nftAddition` is still 6% of the amount just pledged (two NFTs at
+weight 3), so `unstakeNft()` pays `nftAddition * accPerShare / 1e12`. Everything happens in one block, so
+`accPerShare` does not move and the reward is the same share of the pledge every time: 1.347%
+(3,743 / 277,856 in loop 1, 14,078 / 1,045,069 in loop 100). Each reward joins the next pledge, so the
+balance compounds: 277,856 × 1.01347¹⁰⁰ ≈ 1,059,147 BNO.
 
 ### Profit accounting (BNO)
 
@@ -226,7 +227,7 @@ repeatedly knocked back to a stale value, and the payout compounds.
 |---|---:|
 | Flash-borrowed from pair (gross) | 286,449.97 |
 | ── delivered net of BNO tax | 277,856.48 |
-| Reward paid out by pool over 100 loops | ≈ 766,914 *(= 763,070 final + 287,194 repaid − 277,856 borrowed net + dust)* |
+| Reward paid out by pool over 100 loops | 781,290.93 *(= 763,070.41 final + 296,077.00 sent for repayment − 277,856.48 borrowed net)* |
 | Flash repayment to pair (net of tax, from a 296,077 gross transfer) | 287,194.69 |
 | **Net profit retained by attacker** | **763,070.41** |
 
@@ -248,7 +249,7 @@ sequenceDiagram
     participant BNO as "BNO token"
     participant NFT as "NFT (IDs 13,14)"
 
-    Note over Pair: Pair BNO reserve ≈ 286,449.97<br/>Pool BNO treasury ≈ 1,285,514
+    Note over Pair: Pair BNO reserve ≈ 286,449.97<br/>Pool BNO treasury = 1,563,370
 
     A->>Pair: swap(0, 286,449.97 BNO, this, hex"00")  [flash]
     Pair->>BNO: transfer(this, 286,449.97)
@@ -279,12 +280,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    S0["Pre-attack<br/>Pool BNO treasury ≈ 1,285,514<br/>stakeSupply = honest only"]
-    S1["After 1st pledge (loop 1)<br/>Pool BNO = 1,563,370<br/>(attacker principal added)"]
+    S0["Pre-attack<br/>Pool BNO treasury = 1,563,370<br/>stakeSupply = honest only"]
+    S1["After 1st pledge (loop 1)<br/>Pool BNO = 1,841,227<br/>(attacker principal added)"]
     S2["After emergencyWithdraw (loop 1)<br/>principal 277,856 returned<br/>stakeSupply NOT decremented"]
     S3["After unstakeNft (loop 1)<br/>reward 3,743 paid out<br/>pool treasury starts bleeding"]
     S4["…loops 2–100…<br/>re-pledge ever-larger balance<br/>reward grows 3,743 → 14,078 / loop"]
-    S5["After loop 100<br/>Pool BNO ≈ 796,157 and falling<br/>treasury nearly emptied"]
+    S5["After loop 100<br/>Pool BNO = 782,079<br/>half the treasury gone"]
     S6["Repay flash + keep profit<br/>Attacker net +763,070 BNO (~$505K)"]
 
     S0 --> S1 --> S2 --> S3 --> S4 --> S5 --> S6
@@ -391,9 +392,6 @@ from the pledge stayed in place, so the next `unstakeNft()` computed
 BNO it borrowed, `pancakeCall` cannot send the 296,077 BNO repayment, and the BNO transfer
 reverts with `SafeMath: subtraction overflow`, rolling back the whole flash swap. The pool keeps
 all 1,563,370 BNO it held at the fork block (on the original code it ends with 782,079 BNO).
-That 1,563,370 BNO is the pool's balance *before* the attack, not after the first pledge as the
-Background section estimates: the pledge's principal is handed straight back by
-`emergencyWithdraw()` before the balance read the trace shows.
 
 **Provenance.** QuillAudits' post-mortem
 (https://quillaudits.com/blog/hack-analysis/ocean-bno-exploit) names the cause:

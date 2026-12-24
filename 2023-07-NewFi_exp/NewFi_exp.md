@@ -41,12 +41,12 @@ The attacker:
 
 1. **Flash-borrows ~13.25M BUSD** across three PancakeSwap V3 pairs.
 2. **Swaps 12,000,000 BUSD → USDT** through the USDT/BUSD 0.01% pool, pushing the pool's tick from
-   **29,796 → 32,209** (BUSD made artificially cheap vs. USDT).
+   **2 → 29,796** (BUSD made artificially cheap vs. USDT).
 3. **Calls `StakedV3.Invest(2, 1e18, 2, 1, 7, deadline)`** with a token already deposited. Because
    pool `id = 2` has `isFarm = true`, `Invest` runs the full Farm-management path: it
    `harvest`s, `decreaseLiquidity`s (pulling the protocol's real liquidity out of the pool **at the
-   manipulated price** — receiving 1,629 USDT + 2,097 BUSD instead of the true mix), then performs an
-   **unprotected internal `Swap` and re-`Mint`** into a tick range computed from the manipulated
+   manipulated price** — receiving 0 USDT + 37,853 BUSD), then performs an
+   **unprotected internal `Swap`** (36,128 BUSD for only 1,627 USDT) **and re-`Mint`** into a tick range computed from the manipulated
    `slot0`, locking the protocol's funds into a mispriced position.
 4. **Reverses the manipulation** — swaps the 11.82M USDT back to BUSD, restoring the pool and walking
    away with **more BUSD than it injected**.
@@ -85,8 +85,9 @@ The on-chain pool parameters at the fork block (from the trace):
 | V3 pool | `0x4f3126…9818` (USDT/BUSD, fee 100 = 0.01%) |
 | StakedV3 farm position `tokenId` | `138703` |
 | Position tick range | `[-17, 17]` (tight, near 1:1 — appropriate for a stable pair) |
-| Pool tick **before** attack | implied by `sqrtPriceX96` read inside `Invest` |
-| Pool tick **after** manipulation | **32,209** (`slot0` returns `3.965e29, 32209, …`) |
+| Pool tick **before** attack | 2 |
+| Pool tick **after** manipulation | **29,796** (`slot0` returns `3.514e29, 29796, …`, [:2149](output.txt)) |
+| Pool tick after StakedV3's own swap | 32,209 (`3.965e29, 32209, …`, [:2468](output.txt)) |
 | Protocol position liquidity removed | `22,267,725,135,386,876,207,004,445` (≈2.23e25) |
 
 The position lives in the `[-17, 17]` tick band — i.e. it only holds two-sided liquidity while the
@@ -208,19 +209,20 @@ on the way out.
 | # | Step | Trace evidence | Effect |
 |---|------|----------------|--------|
 | 0 | **Flash-borrow BUSD** from Pair1, Pair2, Pair3 | `Pair1::flash(…, 7,462,966.93 BUSD)` ([:1612](output.txt)), `Pair2::flash(…, 1,634,658.63 BUSD)` ([:1630](output.txt)), `Pair3::flash(…, 4,155,077.68 BUSD)` ([:1646](output.txt)) | ≈ **13.25M BUSD** in hand. |
-| 1 | **Manipulate** — swap **12,000,000 BUSD → 11,822,760.36 USDT** through the V3 pool | `emit Swap(... amount1: 12,000,000 BUSD in, amount0: -11,822,760.36 USDT out, tick: 29796)` ([:1998](output.txt)) | Pool price driven so BUSD is cheap vs USDT; tick climbs toward 32,209. |
+| 1 | **Manipulate** — swap **12,000,000 BUSD → 11,822,760.36 USDT** through the V3 pool | `emit Swap(... amount1: 12,000,000 BUSD in, amount0: -11,822,760.36 USDT out, tick: 29796)` ([:1998](output.txt)) | Pool price driven so BUSD is cheap vs USDT; tick jumps from 2 to 29,796. |
 | 2 | **Trigger** — `StakedV3.Invest(2, 1e18, 2, 1, 7, deadline)` | `StakedV3::Invest(2, 1e18, 2, 1, 7, …)` ([:2133](output.txt)); pulls 1 BUSD via `transferFrom` ([:2134](output.txt)) | Enters the farmed-project rebalance path. |
-| 3 | **Protocol withdraws at fake price** — `harvest` + `decreaseLiquidity` removes the whole position | `decreaseLiquidity(... liquidity: 2.226e25 ...) → (0, 37,853.24 USDT)` ([:2182-2196](output.txt)) | Position liquidated; `slot0` read back as **tick 32,209** ([:2149](output.txt)). |
-| 4 | **Protocol mis-swaps & re-mints** — `Swap` 36,128.60 USDT → 1,627.17 BUSD, then `Mint` into a manipulated `[31887, 32531]` band | `Router::exactInput(... amountIn: 36,128.60 USDT, amountOutMinimum: 1,610.90 ...)` ([:2430](output.txt)); `emit Mint(... tickLower: 31887, tickUpper: 32531, amount0: 83.53 BUSD, amount1: 2,097.11 USDT)` ([:2524](output.txt)) | Protocol's capital re-parked into a position correct *only* at the fake price. |
+| 3 | **Protocol withdraws at fake price** — `harvest` + `decreaseLiquidity` removes the whole position | `decreaseLiquidity(... liquidity: 2.226e25 ...) → (0, 37,853.24 BUSD)` ([:2182-2196](output.txt)) | Position liquidated, all of it in BUSD (the pool's token1); `Challenge()` had read **tick 29,796** ([:2149](output.txt)). |
+| 4 | **Protocol mis-swaps & re-mints** — `Swap` 36,128.60 BUSD → 1,627.17 USDT, then `Mint` into a manipulated `[31887, 32531]` band | `Router::exactInput(... amountIn: 36,128.60 BUSD, amountOutMinimum: 1,610.90 ...)` ([:2430](output.txt)); `emit Mint(... tickLower: 31887, tickUpper: 32531, amount0: 83.53 USDT, amount1: 2,097.11 BUSD)` ([:2523](output.txt)) | This is where the value is lost. The swap also pushes the tick to 32,209. Protocol's capital re-parked into a position correct *only* at the fake price. |
 | 5 | **Reverse manipulation** — swap **11,822,760.37 USDT → 12,034,115.35 BUSD** back through the pool | `emit Swap(... amount0: 11,822,760.37 USDT in, amount1: -12,034,115.35 BUSD out, tick: 2)` ([:2889](output.txt)) | Pool price restored; attacker receives **more BUSD than the 12M it spent**. |
 | 6 | **Repay all three flash loans** (principal + fee) | `Flash(... amount1: 4,155,077.68, paid1: 2,077.54)` ([:3037](output.txt)); `Flash(... 1,634,658.63, paid1: 817.33)` ([:3053](output.txt)); `Flash(... 7,462,966.93, paid1: 746.30)` ([:3071](output.txt)) | ~3,641 BUSD total in flash fees paid. |
 | 7 | **Profit** | `Attacker BUSD balance after exploit: 30473.187…` ([:1569](output.txt) / [:3080](output.txt)) | **+30,473.19 BUSD** kept. |
 
 ### Why the protocol bleeds value
 
-In step 3 the protocol removes its `[-17, 17]` position while the pool is at tick ~32,209 — thousands of
-ticks *above* its range — so the position reads as essentially **single-sided** (all USDT, per
-`getAmountsForLiquidity` at the fake price). The protocol then swaps and re-mints into a tick band built
+In step 3 the protocol removes its `[-17, 17]` position while the pool is at tick 29,796 — thousands of
+ticks *above* its range — so the position reads as essentially **single-sided** (all BUSD, per
+`getAmountsForLiquidity` at the fake price). The protocol then sells 36,128.60 of that BUSD for only
+1,627.17 USDT, although the two are worth about the same, and re-mints into a tick band built
 around the fake price (`[31887, 32531]`, step 4). When the attacker swaps the pool back to ~tick 2
 (step 5), that freshly-minted position is now badly out of range and worth far less than the capital the
 protocol put in. The lost LP value flows to the attacker as the favorable leg of its round-trip swap:
@@ -270,15 +272,15 @@ sequenceDiagram
     Note over A,P: "Step 1 — manipulate spot price"
     A->>R: "exactInput 12,000,000 BUSD -> USDT"
     R->>P: "swap()"
-    P-->>A: "11,822,760 USDT (tick -> 32,209)"
+    P-->>A: "11,822,760 USDT (tick -> 29,796)"
     end
 
     rect rgb(227,242,253)
     Note over A,S: "Step 2-4 — force the victim to act at the fake price"
     A->>S: "Invest(2, 1e18, quoteAmount=2, ...)"
     S->>M: "harvest + decreaseLiquidity (reads slot0)"
-    M-->>S: "position removed as ~single-sided USDT"
-    S->>R: "Swap USDT -> BUSD (amountOutMin from manipulated quote)"
+    M-->>S: "position removed as ~single-sided BUSD (37,853)"
+    S->>R: "Swap 36,128 BUSD -> 1,627 USDT (amountOutMin from manipulated quote)"
     S->>M: "Mint new position in band [31887, 32531]"
     Note over S: "protocol capital parked at fake price"
     end
@@ -303,9 +305,9 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     S0["Stage 0 - Honest<br/>pool tick ~1:1<br/>StakedV3 position in [-17,17]"]
-    S1["Stage 1 - After manipulation swap<br/>12M BUSD in, 11.82M USDT out<br/>pool tick ~32,209"]
-    S2["Stage 2 - Invest withdraws<br/>decreaseLiquidity reads slot0 at fake price<br/>position read as ~single-sided USDT"]
-    S3["Stage 3 - Protocol re-mints<br/>Swap USDT to BUSD (no real slippage cap)<br/>new position in band [31887, 32531]"]
+    S1["Stage 1 - After manipulation swap<br/>12M BUSD in, 11.82M USDT out<br/>pool tick 29,796"]
+    S2["Stage 2 - Invest withdraws<br/>decreaseLiquidity reads slot0 at fake price<br/>position read as ~single-sided BUSD"]
+    S3["Stage 3 - Protocol re-mints<br/>Swap 36,128 BUSD to 1,627 USDT (no real slippage cap)<br/>pool tick 32,209<br/>new position in band [31887, 32531]"]
     S4["Stage 4 - Reverse swap<br/>11.82M USDT in, 12.03M BUSD out<br/>pool tick ~2 (restored)"]
     S5["Stage 5 - Settlement<br/>repay flash loans + fees<br/>attacker keeps 30,473.19 BUSD"]
 
@@ -427,10 +429,7 @@ the spot tick stays within 100 ticks of the TWAP.
 find; DeFiHackLabs files the incident as "Lack Slippage Protection" and links only Phalcon's
 alert. This fix is ours: it gives every internal swap an independent reference price (the pool's
 own TWAP oracle) and reuses the project's existing slippage setting as the allowed deviation,
-which is the intent of Remediation items 1 to 3 above. For the record, the trace shows some
-details differently from the walkthrough above: `Challenge()` reads tick 29,796 (32,209 is the
-tick after StakedV3's own swap), the liquidity removed comes out as 37,853 **BUSD** (the pool's
-token1), and the losing internal swap is BUSD → USDT (36,128 BUSD in, 1,627 USDT out).
+which is the intent of Remediation items 1 to 3 above.
 
 **Verified with Foundry.** The patched source ([patch/src/StakedV3.sol](patch/src/StakedV3.sol))
 is compiled with the on-chain contract's exact compiler settings and etched over the live

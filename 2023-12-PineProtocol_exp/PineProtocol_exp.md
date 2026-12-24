@@ -15,7 +15,7 @@
 | | |
 |---|---|
 | **Loss** | ~$90K total (per [hacked.slowmist.io](https://hacked.slowmist.io/)); the PoC reproduces the drain of **NFT id 3324** alone — collateral worth ~4.26 WETH released for ~0 net cost |
-| **Vulnerable contract** | `ERC721LendingPool02` (`repay` + `flashLoan`) — new pool [`0xC3f4659588b13f23E09Ec54783A3c407e39ad589`](https://etherscan.io/address/0xC3f4659588b13f23E09Ec54783A3c407e39ad589), old pool [`0x2405913d54fC46eEAF3Fb092BfB099F46803872f`](https://etherscan.io/address/0x2405913d54fC46eEAF3Fb092BfB099F46803872f) |
+| **Vulnerable contract** | `ERC721LendingPool02` (`repay` + `flashLoan`) — new pool [`0xC3f4659588b13f23E09Ec54783A3c407e39ad589`](https://etherscan.io/address/0xC3f4659588b13f23E09Ec54783A3c407e39ad589), old pool [`0x2405913d54fC46eEAF3Fb092BfB099F46803872f`](https://etherscan.io/address/0x2405913d54fC46eEAF3Fb092BfB099F46803872f), a minimal proxy to the verified logic contract `0x4cB4E3d9…` |
 | **Shared lender vault (`_fundSource`)** | Pine Gnosis Safe — [`0xc490E4646A91C3CBaFa8c55540c94Dcd0212037e`](https://etherscan.io/address/0xc490E4646A91C3CBaFa8c55540c94Dcd0212037e) |
 | **Collateral NFT** | Pudgy Penguins (PPG) — [`0xBd3531dA5CF5857e7CfAA92426877b022e612cf8`](https://etherscan.io/address/0xBd3531dA5CF5857e7CfAA92426877b022e612cf8), tokenId **3324** |
 | **Attacker EOA** | [`0x05324c970713450bA0Bc12EfD840034FCB0A4BAa`](https://etherscan.io/address/0x05324c970713450ba0bc12efd840034fcb0a4baa) |
@@ -90,9 +90,10 @@ Relevant on-chain state at the fork block (read from the trace / `cast`):
 | New pool loan — `loanStartBlock` / `interestBPS1000000XBlock` / `maxLTVBPS` | 18,835,311 / 444 / 4000 |
 | Owner of PPG 3324 (start) | new pool `0xC3f4…d589` (held as collateral) |
 
-The "old" pool address `0x2405913d…` serves the verified implementation directly; the "new" pool
-`0xC3f465…` is a `BeaconProxy` ([BeaconProxy.sol](sources/BeaconProxy_C3f465/BeaconProxy.sol)) whose
-beacon points at implementation `0xD3de1104…` — the same `ERC721LendingPool02` logic family.
+The "old" pool address `0x2405913d…` is an EIP-1167 minimal proxy that delegates to the verified
+[`ERC721LendingPool02`](sources/ERC721LendingPool02_4cB4E3/ERC721LendingPool02.sol) at `0x4cB4E3d9…`.
+The "new" pool `0xC3f465…` is a `BeaconProxy` ([BeaconProxy.sol](sources/BeaconProxy_C3f465/BeaconProxy.sol))
+whose beacon points at implementation `0xD3de1104…`. The source of that implementation is not verified.
 
 ---
 
@@ -431,10 +432,8 @@ trace); [SolidityScan](https://blog.solidityscan.com/?p=130) describes that whit
 whitelist cannot be checked in this PoC: the control plane and the old pool's `_controlPlane` slot
 are not in the fork snapshot, so the attack would fail on a call to an empty address rather than on
 the whitelist. The patch instead removes the root cause described above (Remediation item 1).
-Note: the old pool `0x2405913d…` does not serve the implementation itself; it is an EIP-1167 minimal
-proxy that delegates to the verified `ERC721LendingPool02` at
-[`0x4cB4E3d9…`](sources/ERC721LendingPool02_4cB4E3/ERC721LendingPool02.sol), which is the contract
-patched here.
+The contract patched here is the old pool's logic contract, the verified `ERC721LendingPool02` at
+[`0x4cB4E3d9…`](sources/ERC721LendingPool02_4cB4E3/ERC721LendingPool02.sol).
 
 **Verified with Foundry.** The patched source
 ([patch/src/ERC721LendingPool02.sol](patch/src/ERC721LendingPool02.sol)) is compiled with the

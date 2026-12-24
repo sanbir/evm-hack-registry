@@ -5,11 +5,11 @@
 // Attack Tx : https://bscscan.com/tx/0x4f477e941c12bbf32a58dc12db7bb0cb4d31d41ff25b2457e6af3c15d7f5663f
 
 // Trace-driven state changing path:
-// 1. Drain THE from six EOAs that had pre-approved the future attack-contract address.
-// 2. Donate those THE directly into Venus vTHE to inflate the market's exchange rate / collateral value.
-// 3. Use Venus borrowBehalf to borrow USDC onto a victim's debt while sending the cash to the attacker.
-// 4. Mint vUSDC with the stolen USDC, enter that market, then borrow THE and donate it back into vTHE.
-// 5. Reuse the victim's now-overvalued vTHE collateral to borrow CAKE and WBNB on the victim's behalf.
+// 1. Pull THE from six wallets that approved the attack-contract address.         
+// 2. Donate those THE directly into Venus vTHE to inflate the market's exchange rate / collateral value.        
+// 3. borrowBehalf USDC on the attacker's main wallet (VICTIM below, 84% of vTHE), cash to the contract.        
+// 4. Mint vUSDC with that USDC, enter that market, then borrow THE and donate it back into vTHE.        
+// 5. Reuse that wallet's now-overvalued vTHE collateral to borrow CAKE and WBNB.        
 
 pragma solidity ^0.8.15;
 

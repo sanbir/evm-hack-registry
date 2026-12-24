@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | **Profit** | **37.745954125452158109 BNB** to the seller in this reconstruction. The pair loses **51.225608092426029503 WBNB**. The on-chain transaction netted about **50.009 BNB**. Reported loss about **51.22 WBNB** |
-| **GDC** | [`0x39a90d082e19bd2ac30da6964d3d2fda50077777`](https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777), unverified |
+| **GDC** | [`0x39a90d082e19bd2ac30da6964d3d2fda50077777`](https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777#code), verified as `GDCToken` (solc 0.8.35) |
 | **GDC/WBNB pair** | [`0xe3349ca6ac1656e02b20b8d5a4c095e28255eb0a`](https://bscscan.com/address/0xe3349ca6ac1656e02b20b8d5a4c095e28255eb0a) |
 | **GDCMain** | [`0x8955be303f033a837f7c3c407e0b2b3f9bc4fd5c`](https://bscscan.com/address/0x8955be303f033a837f7c3c407e0b2b3f9bc4fd5c) |
 | **Referrals** | [`0xd3ba7d944544d3416131663919580e039294130e`](https://bscscan.com/address/0xd3ba7d944544d3416131663919580e039294130e) |
@@ -27,7 +27,21 @@ The attacker EOA is already bound, so `bindReferral` on that address reverts. A 
 
 The sell consumes **41,047.699284897040065420 GDC** the attacker EOA already held. The test moves that balance. It does not mint it. The receipt and the sell are separated by a block and 31 seconds, because a same-block transfer reverts `SameBlockTrade`.
 
-The playground copies the callback runtime onto the upline addresses (`copyCode` stands in for EIP-7702) and rolls the block between the receipt and the sell. The token is unverified, so the marked line is the `transferFrom` into the pair that fires the callbacks.
+The playground copies the callback runtime onto the upline addresses (`copyCode` stands in for EIP-7702) and rolls the block between the receipt and the sell. Its Vulnerable view was built before the token was verified and has no token source, so the marked line is the `transferFrom` into the pair that fires the callbacks.
+
+## The vulnerable code
+
+`GDCToken._distributeSellTax`, shortened. The referral payout runs before the reserve-floor burn:
+
+```solidity
+_sendBNB(companyAccount, companyBNB);
+IGDCMain(main).onSellRewards{value: refBNB + nodeBNB}(seller, refBNB, nodeBNB); // ⚠️ calls the seller's uplines
+_sendBNB(rewardAccount, awardBNB);
+
+if (reserveFloorMode) {
+    _applyReserveFloorDistribution(seller, totalAmount); // burns the pair's GDC, then pair.sync()
+}
+```
 
 ## The sell
 
@@ -99,7 +113,7 @@ sequenceDiagram
 
 **Why it stops the exploit.** The attack needs the uplines to run between the sell's internal sync and `_applyReserveFloorDistribution`, so that referral B can take the pair's GDC down to the sell amount plus 1,000 wei before the burn removes the full 41,047.699 GDC. With the patch the burn runs first, on the honest post-tax reserves, and leaves about 20,987,686 GDC in the pair. When the uplines run afterwards, referral A pushes all 807,545.9 WBNB it holds and referral B buys 20,946,638 GDC with it at the constant-product price. That GDC goes to the dead address. The 30% excess swap then returns only 186,361.7 WBNB. The exploit is about 619,000 WBNB short of its loans, so `WBNB.withdraw` of the 510,342.6 BNB Venus borrow reverts with empty data and the whole transaction unwinds. The pair keeps its 51.500 WBNB and the seller keeps its 41,047.699 GDC.
 
-**Provenance.** Derived. No post-mortem, protocol statement or redeployed token was found. The fix follows item 1 of the Remediation above: the referral payout is the only external call in the sell path to addresses a user picks (its uplines, paid with a 50,000 gas stipend). The company and reward-account BNB sends go to protocol-set addresses and stay where they were. This write-up calls GDC unverified. GDCToken (and GDCMain and the referral registry) are verified on [BscScan](https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777#code) now. The unpatched verified source recompiles (solc 0.8.35, via-IR, 200 runs, shanghai) to the on-chain runtime byte for byte, and the patched runtime carries the four on-chain immutables. The Playground bundle predates that verification and its vulnerable view still has no source for the token. Patched mode overlays the verified `GDCToken` source and this runtime.
+**Provenance.** Derived. No post-mortem, protocol statement or redeployed token was found. The fix follows item 1 of the Remediation above: the referral payout is the only external call in the sell path to addresses a user picks (its uplines, paid with a 50,000 gas stipend). The company and reward-account BNB sends go to protocol-set addresses and stay where they were. GDCToken, GDCMain and the referral registry are verified on [BscScan](https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777#code). The unpatched verified source recompiles (solc 0.8.35, via-IR, 200 runs, shanghai) to the on-chain runtime byte for byte, and the patched runtime carries the four on-chain immutables. The Playground bundle predates that verification and its vulnerable view still has no source for the token. Patched mode overlays the verified `GDCToken` source and this runtime.
 
 **Verified with Foundry.** Patched source: [patch/src/GDCToken.sol](patch/src/GDCToken.sol). Patched runtime, compiled with the verified settings and with the four on-chain immutables copied in: [patch/runtime/0x39a90d082e19bd2ac30da6964d3d2fda50077777.hex](patch/runtime/0x39a90d082e19bd2ac30da6964d3d2fda50077777.hex). Test: [test/GDC_patch.sol](test/GDC_patch.sol). It etches that runtime over GDCToken and runs the same `GDCExploit`, `ReferralPush` and `ReferralSwap` from the PoC.
 

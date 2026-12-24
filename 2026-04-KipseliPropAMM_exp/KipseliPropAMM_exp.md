@@ -1,6 +1,6 @@
-# Kipseli PropAMM Exploit — USD-Scale Quote Misread as cbBTC Token Units
+# Kipseli PropAMM Exploit — A USDC Quote Is Paid Out as cbBTC Units
 
-> **Vulnerability classes:** vuln/arithmetic/decimal-mismatch · vuln/oracle/spot-price
+> **Vulnerability classes:** vuln/arithmetic/decimal-mismatch · vuln/logic/missing-validation
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). The fork state is served locally from `anvil_state.json`
@@ -22,7 +22,7 @@
 | **Attack tx** | [`0x96edeeb3d49d7a54c60d227bedce5bf64df5d52effd9fd80334175a9553db3bb`](https://basescan.org/tx/0x96edeeb3d49d7a54c60d227bedce5bf64df5d52effd9fd80334175a9553db3bb) |
 | **Chain / block / date** | Base (chainId 8453) / fork block 45,008,654 / April 2026 |
 | **Compiler / optimizer** | `PropAMMWrapper`: Solidity v0.8.28, optimizer **enabled, 200 runs** (from `_meta.json`); PoC harness compiled with Solc 0.8.34 |
-| **Bug class** | Decimal/unit-scale confusion — the WETH→cbBTC route returns a **USD-denominated, 8-decimal** quote, which the wrapper then transfers verbatim **as cbBTC units (also 8 decimals)**, turning a ~$92 quote into ~0.926 cbBTC (~$70K). |
+| **Bug class** | Unit confusion — the engine prices every route in **USDC (6 decimals)**, and on the unsupported WETH→cbBTC route that USDC amount is paid out verbatim **as cbBTC units (8 decimals)**, turning a 92.61 USDC quote into ~0.926 cbBTC (~$70K), about 756× too much. |
 
 ---
 
@@ -36,14 +36,14 @@
 
 2. For the route **WETH → cbBTC** with `amountIn = 0.04 WETH`, the PropAMM pricing engine returns
    `amountOut = 92,654,870` from `quote(...)` ([output.txt:2451](output.txt)) and `92,610,395` from
-   `swap(...)` ([output.txt:2599](output.txt)). These integers are the **USD value of the input scaled
-   to 8 decimals** — 0.04 WETH ≈ **$92.65** at the fork-block WETH price of `231,669,420,000`
+   `swap(...)` ([output.txt:2599](output.txt)). These integers are **USDC amounts (6
+   decimals)**: 92.654870 and 92.610395 USDC. 0.04 WETH is worth about **$92.67** at the fork-block WETH price of `231,669,420,000`
    (8-decimal Chainlink answer ≈ $2,316.69, [output.txt:2555](output.txt)).
 
-3. cbBTC also has **8 decimals**, so the wrapper transfers the raw integer `92,610,395` directly as a
+3. cbBTC has **8 decimals**, and nothing checks that `tokenOut` is USDC, so the wrapper transfers the raw integer `92,610,395` directly as a
    cbBTC quantity: `IERC20(tokenOut).safeTransfer(recipient, amountOut)`
    ([src_PropAMMWrapper.sol#L40](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L40)). A number
-   that *meant* "$92.65" is reinterpreted as **0.92610395 cbBTC**.
+   that *meant* 92.61 USDC is reinterpreted as **0.92610395 cbBTC**.
 
 4. At the fork-block cbBTC price (~$75,613, derived from the `7,561,397,865,916` 8-decimal feed answer
    at [output.txt:2563](output.txt)), that 0.926 cbBTC is worth ≈ **$70,026** — the attacker paid ~$92
@@ -73,12 +73,13 @@ wallet. The on-chain `PropAMMWrapper`
   ([src_PropAMMWrapper.sol#L28-L41](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L28-L41)).
 - **Settles** by transferring the engine's returned `amountOut` of the output token to the recipient.
 
-The pricing engine, traced through the call stack, computes the output as a **price oracle valuation**:
+The pricing engine, traced through the call stack, values the input in dollars:
 it reads a Chainlink-style feed for the input asset (WETH `latestAnswer = 231,669,420,000`,
-[output.txt:2555](output.txt)) and produces an integer that is the **USD value of `amountIn`, scaled to
-8 decimals**. For a *stablecoin* output (USDC/USDT, 6 decimals) or a USD-pegged unit this convention is
-internally consistent. For cbBTC — an 8-decimal, ~$75K-per-unit asset — it is catastrophically wrong:
-the engine's 8-decimal USD number is settled as if it were 8-decimal cbBTC.
+[output.txt:2555](output.txt)) and produces an integer that is a **USDC amount, 6
+decimals**. For a USDC output that is correct: sold for USDC through the same wrapper, 0.04 WETH returns exactly
+`92,610,395`, i.e. 92.610395 USDC. For cbBTC — an 8-decimal, ~$75K-per-unit asset — it is
+catastrophically wrong: the USDC number is settled as if it were cbBTC. BlockSec's analysis puts this in the
+unverified router and quoter behind the wrapper, which accept output tokens they do not price.
 
 On-chain parameters at the fork block (read directly from the trace):
 
@@ -88,15 +89,15 @@ On-chain parameters at the fork block (read directly from the trace):
 | WETH price feed (`latestAnswer`, 8dp) | `231,669,420,000` ≈ **$2,316.69** | [output.txt:2555](output.txt) |
 | 0.04 WETH USD value | 0.04 × $2,316.69 ≈ **$92.67** | derived |
 | cbBTC price feed (`latestAnswer`, 8dp) | `7,561,397,865,916` ≈ **$75,613.98** | [output.txt:2563](output.txt) |
-| `quote(...)` return (USD-scale, 8dp) | `92,654,870` ≈ "$92.65" | [output.txt:2451](output.txt) |
-| `swap(...)` return (USD-scale, 8dp) | `92,610,395` ≈ "$92.61" | [output.txt:2599](output.txt) |
+| `quote(...)` return (USDC, 6dp) | `92,654,870` = 92.654870 USDC | [output.txt:2451](output.txt) |
+| `swap(...)` return (USDC, 6dp) | `92,610,395` = 92.610395 USDC | [output.txt:2599](output.txt) |
 | cbBTC settled to attacker (interpreted as cbBTC units) | `92,610,395` = **0.92610395 cbBTC** ≈ $70,026 | [output.txt:2591](output.txt) |
 | cbBTC holder (`0xBEE3211a…`) balance before | `201,896,899` = **2.01896899 cbBTC** | [output.txt:1609](output.txt) |
 | cbBTC holder balance after | `109,286,504` = **1.09286504 cbBTC** | [output.txt:2625](output.txt) |
 | cbBTC `decimals()` | **8** | [output.txt:1600](output.txt) |
 
-The whole exploit lives in the fact that the engine's number is denominated in **USD/8dp** but settled
-in **cbBTC/8dp**, and cbBTC happens to be worth ~$75K.
+The whole exploit lives in the fact that the engine's number is a **USDC amount (6dp)** but is settled
+as **cbBTC (8dp)**: one cbBTC unit is worth about 756 times one USDC unit.
 
 ---
 
@@ -111,7 +112,7 @@ function swap(address tokenIn, uint amountIn, address tokenOut, uint minOutAmoun
 
     amountOut = ISwap(propAMM).swap(tokenIn, amountIn, tokenOut, minOutAmount, block.timestamp, new bytes(0));
 
-    IERC20(tokenOut).safeTransfer(recipient, amountOut);        // ⚠️ amountOut is a USD-scale integer, sent as tokenOut units
+    IERC20(tokenOut).safeTransfer(recipient, amountOut);        // ⚠️ amountOut is a USDC amount, sent as tokenOut units
 }
 ```
 ([src_PropAMMWrapper.sol#L34-L41](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L34-L41))
@@ -124,7 +125,7 @@ output amount to the input's value. If the engine's `amountOut` is denominated i
 ([output.txt:2525-2527](output.txt)), and the wrapper forwards it on
 ([output.txt:2591-2593](output.txt)).
 
-### 2. `quote()` returns the same USD-scale integer with no asset/decimals binding
+### 2. `quote()` returns the same USDC amount for any `tokenOut`
 
 ```solidity
 function quote(address tokenIn, uint amountIn, address tokenOut) external view returns(uint amountOut) {
@@ -166,42 +167,41 @@ the proximate cause of the loss here; the unit mismatch is.
 
 ## Root cause — why it was possible
 
-A **decimal/unit confusion** between the quote's denomination (**USD value, 8 decimals**) and the asset
-actually transferred (**cbBTC, 8 decimals, ~$75K/unit**).
+A **unit confusion** between the quote's denomination (**USDC, 6 decimals**) and the asset
+actually transferred (**cbBTC, 8 decimals, ~$75K per coin**).
 
 The PropAMM pricing engine values the input in USD: it reads the WETH/USD feed
-(`231,669,420,000` ≈ $2,316.69, [output.txt:2555](output.txt)) and emits the input's dollar value
-scaled to 8 decimals (`92,654,870` ≈ "$92.65"). The wrapper's `swap()` then hands that integer straight
+(`231,669,420,000` ≈ $2,316.69, [output.txt:2555](output.txt)) and emits a USDC amount
+(`92,654,870` = 92.654870 USDC). The wrapper's `swap()` then hands that integer straight
 to `IERC20(cbBTC).safeTransfer(recipient, amountOut)`
-([src_PropAMMWrapper.sol#L40](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L40)). Because cbBTC
-*also* uses 8 decimals, the raw integer is numerically valid as a cbBTC amount, so nothing reverts —
-but `92,610,395` "USD-cents-style 8dp units" silently becomes `0.92610395` cbBTC.
+([src_PropAMMWrapper.sol#L40](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L40)). A raw integer
+is valid as an amount of any token, and nothing checks `tokenOut`, so nothing reverts —
+but 92.610395 USDC silently becomes `0.92610395` cbBTC.
 
 The composing failures:
 
 1. **The output amount is never expressed in the output token's value.** A correct quote for
    WETH→cbBTC must answer "how many *cbBTC units* is 0.04 WETH worth," i.e. `usd_value / cbBTC_price`
-   = $92.65 / $75,613.98 ≈ **0.00122 cbBTC** (raw ~`122,500`). Instead the engine returns the *USD
-   value itself* (~`92,654,870`), inflating the payout by a factor of ≈ `cbBTC_price` (~75,600×).
+   = $92.65 / $75,613.98 ≈ **0.00122 cbBTC** (raw ~`122,500`). Instead the engine returns the *USDC
+   amount* (~`92,654,870`), inflating the payout about **756×** (the ~$75,600 cbBTC price, divided by 100
+   because cbBTC has two more decimals than USDC).
 2. **No decimals reconciliation in the wrapper.** `swap()` blindly forwards `amountOut` as `tokenOut`
    units. There is no `amountOut = amountOut * 10**outDec / price`-style conversion, no check that the
-   two assets share a denomination, and no awareness that USD-scale ≠ token-scale.
+   two assets share a denomination, and no check that `tokenOut` is the USDC the engine prices in.
 3. **No value-sanity bound.** Nothing caps the payout to the value of the input or to a fraction of the
    settlement wallet's balance. A swap of $92 of WETH yielding ~$70K of cbBTC passes silently.
 4. **`amountIn` is not part of the signed quote** ([src_Signer.sol#L333](sources/PropAMMWrapper_d35C67/src_Signer.sol#L333)),
    so even the signature layer never binds output to a sane priced input.
 
-The result is functionally a free-money faucet: any route where `tokenOut` is a high-unit-value,
-8-decimal asset (cbBTC) and the engine prices in 8-decimal USD lets the caller buy the output for its
-*dollar number* rather than its *dollar value*.
+The result is functionally a free-money faucet: any route where one unit of `tokenOut` is worth more than one
+unit of USDC lets the caller buy the output for its *USDC number* rather than its *value*.
 
 ---
 
 ## Preconditions
 
-- A PropAMM route configured for **WETH → cbBTC** whose pricing engine returns a **USD-scale (8dp)**
-  quote while cbBTC settlement uses **cbBTC units (8dp)** — the decimal collision that makes the raw
-  integer transfer-valid.
+- A PropAMM route configured for **WETH → cbBTC** whose pricing engine returns a **USDC (6dp)**
+  quote while settlement pays **cbBTC units (8dp)**, with no check that `tokenOut` is USDC.
 - The Kipseli settlement wallet (`0xBEE3211a…`) holding enough cbBTC inventory to cover the inflated
   payout. At the fork block it held `201,896,899` (≈2.019 cbBTC, [output.txt:1609](output.txt)), more
   than the `92,610,395` paid out.
@@ -219,17 +219,17 @@ quote signature internally with the public key, so the call is fully permissionl
 
 ## Attack walkthrough (with on-chain numbers from the trace)
 
-All figures are taken directly from the trace. Amounts marked "8dp" are raw integers with cbBTC's /
-the engine's 8 decimals; human approximations are in parentheses. The "settlement wallet cbBTC" column
+All figures are taken directly from the trace. The engine's return is a USDC
+amount (6 decimals), cbBTC amounts are raw 8-decimal integers; human values are in parentheses. The "settlement wallet cbBTC" column
 tracks the victim holder `0xBEE3211a…`.
 
-| # | Step | WETH in | Engine return (8dp) | cbBTC moved (8dp) | Settlement wallet cbBTC | Effect |
+| # | Step | WETH in | Engine return (USDC, 6dp) | cbBTC moved (8dp) | Settlement wallet cbBTC | Effect |
 |---|------|--------:|--------------------:|------------------:|------------------------:|--------|
 | 0 | **Initial state** — attacker holds dust cbBTC; holder funded | — | — | — | `201,896,899` (≈2.019 cbBTC) ([output.txt:1609](output.txt)) | Honest inventory. Attacker cbBTC = `45,757` ([output.txt:1596](output.txt)). |
 | 1 | **Wrap & approve** — `weth.deposit{value:0.04e18}()` then `approve(wrapper, 0.04e18)` | `40,000,000,000,000,000` (0.04 WETH) ([output.txt:1620](output.txt)) | — | — | unchanged | Attacker contract holds 0.04 WETH, approves the wrapper. |
-| 2 | **Probe** — `wrapper.quote(WETH, 0.04e18, cbBTC)` | — | `92,654,870` ("$92.65") ([output.txt:2451](output.txt)) | — | unchanged | Confirms USD-scale return ≈ 0.9265 if read as cbBTC. PoC asserts `> 90,000,000` ([output.txt:2613](output.txt)). |
-| 3 | **Swap** — `wrapper.swap(WETH, 0.04e18, cbBTC, 1, attackContract)`; wrapper pulls 0.04 WETH ([output.txt:2457](output.txt)) and forwards to PropAMM | `40,000,000,000,000,000` | engine `swap` returns `92,610,395` ("$92.61") ([output.txt:2599](output.txt)) | — | unchanged | WETH leaves attacker; routed into PropAMM engine. |
-| 4 | **Engine settlement** — `cbBTC.transferFrom(holder → wrapper, 92,610,395)` inside the engine | — | — | `92,610,395` out of holder ([output.txt:2525-2527](output.txt)) | `109,286,504` (≈1.093 cbBTC) ([output.txt:2559](output.txt)) | ⚠️ Holder debited the USD-number *as cbBTC*. |
+| 2 | **Probe** — `wrapper.quote(WETH, 0.04e18, cbBTC)` | — | `92,654,870` (92.65 USDC) ([output.txt:2451](output.txt)) | — | unchanged | Confirms the return reads as ≈ 0.9265 if taken as cbBTC. PoC asserts `> 90,000,000` ([output.txt:2613](output.txt)). |
+| 3 | **Swap** — `wrapper.swap(WETH, 0.04e18, cbBTC, 1, attackContract)`; wrapper pulls 0.04 WETH ([output.txt:2457](output.txt)) and forwards to PropAMM | `40,000,000,000,000,000` | engine `swap` returns `92,610,395` (92.61 USDC) ([output.txt:2599](output.txt)) | — | unchanged | WETH leaves attacker; routed into PropAMM engine. |
+| 4 | **Engine settlement** — `cbBTC.transferFrom(holder → wrapper, 92,610,395)` inside the engine | — | — | `92,610,395` out of holder ([output.txt:2525-2527](output.txt)) | `109,286,504` (≈1.093 cbBTC) ([output.txt:2559](output.txt)) | ⚠️ Holder debited the USDC number *as cbBTC*. |
 | 5 | **Wrapper forwards** — `cbBTC.safeTransfer(attackContract, 92,610,395)` | — | — | `92,610,395` to attack contract ([output.txt:2591-2593](output.txt)) | unchanged | Wrapper passes the cbBTC straight through. |
 | 6 | **Forward to attacker** — `cbBTC.transfer(ATTACKER, 92,610,395)` | — | — | `92,610,395` to EOA ([output.txt:2604-2606](output.txt)) | unchanged | Attacker EOA cbBTC: `45,757` → `92,656,152` ([output.txt:2619](output.txt)). |
 
@@ -255,7 +255,7 @@ three sides together: quote scale ([output.txt:2613](output.txt)), attacker gain
 The attacker paid **0.04 WETH (~$92.67)** and received **0.92610395 cbBTC (~$70,026** at the
 `7,561,397,865,916` feed price). The loss to the Kipseli inventory wallet equals the attacker's gain to
 the wei: **0.92610395 cbBTC**. The ~$92 of WETH the attacker spent was, by the engine's own logic, the
-exact dollar value that got mis-paid out as a whole-token-scale cbBTC amount.
+exact USDC amount that got paid out as a cbBTC amount.
 
 ---
 
@@ -283,19 +283,19 @@ sequenceDiagram
     end
 
     rect rgb(227,242,253)
-    Note over K,E: Probe — confirm USD-scale quote
+    Note over K,E: Probe — confirm the USDC quote
     K->>W: quote(WETH, 0.04e18, cbBTC)
     W->>E: quote(...)
-    E-->>W: 92,654,870  ("$92.65", 8dp)
+    E-->>W: 92,654,870  (92.65 USDC, 6dp)
     W-->>K: 92,654,870
     end
 
     rect rgb(255,235,238)
-    Note over K,H: Swap — engine prices in USD, settles in cbBTC
+    Note over K,H: Swap — engine prices in USDC, settles in cbBTC
     K->>W: swap(WETH, 0.04e18, cbBTC, minOut=1, K)
     W->>WETH: transferFrom(K → W, 0.04 WETH)
     W->>E: swap(...) returns 92,610,395
-    E->>H: cbBTC.transferFrom(holder → W, 92,610,395) ⚠️ USD number as cbBTC
+    E->>H: cbBTC.transferFrom(holder → W, 92,610,395) ⚠️ USDC number as cbBTC
     Note over H: 109,286,504 (1.093 cbBTC) — drained 0.926 cbBTC
     W->>K: cbBTC.safeTransfer(K, 92,610,395)
     end
@@ -310,13 +310,13 @@ sequenceDiagram
 flowchart TD
     S0["Stage 0 · Initial<br/>holder cbBTC 201,896,899 (2.019)<br/>attacker cbBTC 45,757"]
     S1["Stage 1 · After wrap+approve<br/>attacker holds 0.04 WETH<br/>inventory unchanged"]
-    S2["Stage 2 · After quote probe<br/>engine returns 92,654,870 (USD 8dp)<br/>inventory unchanged"]
+    S2["Stage 2 · After quote probe<br/>engine returns 92,654,870 (USDC, 6dp)<br/>inventory unchanged"]
     S3["Stage 3 · After swap settlement<br/>holder cbBTC 109,286,504 (1.093)<br/>−92,610,395 cbBTC, +0.04 WETH value only"]
     S4["Stage 4 · After forwarding<br/>attacker cbBTC 92,656,152 (0.9266)<br/>profit +0.92610395 cbBTC"]
 
     S0 -->|"deposit + approve 0.04 WETH"| S1
-    S1 -->|"quote(): USD-scale probe"| S2
-    S2 -->|"swap(): transferFrom holder<br/>USD number AS cbBTC"| S3
+    S1 -->|"quote(): USDC amount"| S2
+    S2 -->|"swap(): transferFrom holder<br/>USDC number AS cbBTC"| S3
     S3 -->|"safeTransfer → attacker"| S4
 
     style S3 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -329,11 +329,11 @@ flowchart TD
 flowchart TD
     Start(["swap(WETH, 0.04e18, cbBTC, 1, recipient) — PUBLIC"]) --> Pull["safeTransferFrom(caller → wrapper, 0.04 WETH)"]
     Pull --> Fwd["ISwap(propAMM).swap(...)"]
-    Fwd --> Engine{"engine values input<br/>in USD (8 decimals)"}
-    Engine --> Ret["amountOut = 92,610,395<br/>(means '$92.61')"]
-    Ret --> NoConv{"re-scale to cbBTC units?<br/>divide by cbBTC price?"}
-    NoConv -- "NO — raw integer reused" --> Xfer["⚠️ safeTransfer(cbBTC, recipient, 92,610,395)<br/>USD number sent AS cbBTC units"]
-    NoConv -. "correct path (absent) .-> 92,610,395 / 75,613.98 ≈ 122,500 (0.00122 cbBTC)" .-> Safe["~0.00122 cbBTC ≈ $92"]
+    Fwd --> Engine{"engine values input<br/>in USDC (6 decimals)"}
+    Engine --> Ret["amountOut = 92,610,395<br/>(means 92.61 USDC)"]
+    Ret --> NoConv{"is tokenOut USDC?<br/>or convert at the cbBTC price?"}
+    NoConv -- "NO — raw integer reused" --> Xfer["⚠️ safeTransfer(cbBTC, recipient, 92,610,395)<br/>USDC number sent AS cbBTC units"]
+    NoConv -. "correct path (absent) .-> 92.61 / 75,613.98 = 0.00122 cbBTC (raw ~122,500)" .-> Safe["~0.00122 cbBTC ≈ $92"]
     Xfer --> Broken(["0.92610395 cbBTC (~$70K) paid for $92 of WETH"])
 
     style Xfer fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -349,10 +349,10 @@ flowchart LR
         I["input 0.04 WETH<br/>= $92.65<br/>÷ cbBTC price $75,613.98<br/>= 0.00122 cbBTC (raw ~122,500)"]
     end
     subgraph Actual["What the wrapper transferred"]
-        Ac["USD value 92,654,870 (8dp)<br/>reused verbatim as cbBTC units<br/>= 0.92610395 cbBTC (raw 92,610,395)"]
+        Ac["USDC amount 92,610,395 (6dp)<br/>reused verbatim as cbBTC units<br/>= 0.92610395 cbBTC (raw 92,610,395)"]
     end
-    Intended -->|"engine returns USD value,<br/>wrapper skips ÷ price / re-scale"| Actual
-    Ac -->|"≈ 757× over-payment<br/>(factor ≈ cbBTC price)"| Drain(["Inventory wallet drained<br/>0.926 cbBTC ≈ $70K"])
+    Intended -->|"engine returns a USDC amount,<br/>nothing converts it or checks tokenOut"| Actual
+    Ac -->|"≈ 756× over-payment<br/>(cbBTC price ÷ 100)"| Drain(["Inventory wallet drained<br/>0.926 cbBTC ≈ $70K"])
 
     style Ac fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Drain fill:#c8e6c9,stroke:#2e7d32
@@ -363,7 +363,7 @@ flowchart LR
 ## Why each magic number
 
 - **`amountIn = 0.04 ether`** ([KipseliPropAMM_exp.sol#L61](test/KipseliPropAMM_exp.sol#L61)): chosen so
-  the USD value of the input (~$92.65) clears the PoC's `minimumImpact` probe (`90,000,000`) when read
+  the quote for the input (92.65 USDC) clears the PoC's `minimumImpact` probe (`90,000,000`) when read
   as 8-decimal cbBTC. Larger inputs scale the stolen cbBTC linearly but would over-draw the inventory
   wallet (which held only ~2.019 cbBTC); 0.04 WETH lands a clean ~0.926 cbBTC payout.
 - **`minimumImpact = 90_000_000`** ([KipseliPropAMM_exp.sol#L62](test/KipseliPropAMM_exp.sol#L62)):
@@ -374,8 +374,8 @@ flowchart LR
   historical attack calldata; a 1-unit minimum guarantees the swap never reverts on slippage. The
   attacker is the *beneficiary* of the inflated output, so any positive floor is fine.
 - **Engine returns `92,654,870` (quote) / `92,610,395` (swap)** ([output.txt:2451](output.txt),
-  [output.txt:2599](output.txt)): these are the USD value of 0.04 WETH at the WETH feed price scaled to
-  8 decimals (~$92.6). The tiny quote-vs-swap difference is the price feed drift between the two reads.
+  [output.txt:2599](output.txt)): the USDC amounts (6 decimals) the engine gives for 0.04 WETH,
+  92.654870 and 92.610395 USDC. `swap()` returns slightly less than `quote()`.
 - **`0x8888…8888` signer key** ([src_PropAMMWrapper.sol#L25](sources/PropAMMWrapper_d35C67/src_PropAMMWrapper.sol#L25)):
   the hard-coded, on-chain-public quote-signing key. It lets the wrapper produce a valid quote signature
   for any route without an off-chain backend — incidental to this exploit (the loss is the unit
@@ -390,7 +390,7 @@ flowchart LR
    Never transfer an engine integer whose denomination is not provably `tokenOut` units.
 2. **Reconcile decimals and denomination explicitly.** Bind each quote to `(asset, decimals,
    denomination)` and assert that the settled amount is in `tokenOut` units. A unit/scale type
-   (e.g. a tagged struct) would have made the USD-vs-cbBTC mismatch a compile-time error rather than a
+   (e.g. a tagged struct) would have made the USDC-vs-cbBTC mismatch a compile-time error rather than a
    silent transfer.
 3. **Add a value-sanity bound on `swap()`.** Reject any swap whose output value (output amount ×
    output price) exceeds the input value × `(1 + maxSlippageBps)`. A swap of ~$92 in producing ~$70K
@@ -443,9 +443,7 @@ recommended fix is exactly that check (or converting the quote into `tokenOut` u
 oracle). The router and quoter have no verified source, so the patch puts the check in the
 verified `PropAMMWrapper`, the whitelisted caller through which anyone could reach the router; no
 public fix commit or redeploy was found, so this placement is ours, and the router itself is not
-patched. One correction to the sections above: the engine's integer is a 6-decimal **USDC**
-amount, not an 8-decimal USD value (92.61 USD in 8 decimals would be `9,261,039,500`), so the
-overpayment factor is about 756x, not ~75,600x.
+patched.
 
 **Verified with Foundry.** The patched source
 ([patch/src/src/PropAMMWrapper.sol](patch/src/src/PropAMMWrapper.sol)) is compiled with the
@@ -489,7 +487,7 @@ _shared/run_poc.sh 2026-04-KipseliPropAMM_exp --mt testExploit -vvvvv
 - `foundry.toml` sets `evm_version = 'cancun'`; the `PropAMMWrapper` was compiled with Solc v0.8.28
   (optimizer enabled, 200 runs), and the harness compiles the PoC with Solc 0.8.34.
 - Result: `[PASS] testExploit()` — 0.92610395 cbBTC extracted from a 0.04 WETH input via the
-  USD-scale-as-cbBTC-units mismatch.
+  USDC-amount-as-cbBTC-units mismatch.
 
 Expected tail (from [output.txt:1562-1567](output.txt) and [output.txt:2645](output.txt)):
 

@@ -1,6 +1,6 @@
-# Venus (vTHE) Exploit — Donation-Inflated Exchange Rate + `borrowBehalf` Drains a Victim's Pre-Approved Delegate
+# Venus (vTHE) Exploit — A THE Donation Inflates the Exchange Rate and Venus Lends Against It
 
-> **Vulnerability classes:** vuln/logic/incorrect-order-of-operations · vuln/access-control/missing-auth
+> **Vulnerability classes:** vuln/defi/donation-attack · vuln/logic/price-calculation
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.) (the umbrella DeFiHackLabs repo contains several unrelated
@@ -15,15 +15,16 @@
 
 | | |
 |---|---|
-| **Loss** | **913,858.26 CAKE + 1,972.53 WBNB** borrowed onto the victim's account and walked off by the attacker (≈ low-seven-figures USD at CAKE≈$1.43 / WBNB≈$661). The victim is also saddled with **1,581,454.96 USDC** of debt (used as intra-tx fuel) and the original honest THE depositors lost their **THE** (drained from 6 EOAs that had pre-approved the attack contract). |
+| **Loss** | This transaction took **913,858.26 CAKE + 1,972.53 WBNB** out of Venus (≈ low-seven-figures USD at CAKE≈$1.43 / WBNB≈$661), borrowed against inflated vTHE collateral. It also borrowed **1,581,454.96 USDC**, used as fuel inside the same transaction. After the whole incident Venus was left with about **$2.15M of bad debt** ([BlockSec](https://blocksec.com/blog/venus-thena-donation-attack)). |
 | **Vulnerable contract** | Venus `VBep20Delegate` (vToken implementation) — [`0x1be1CE8352328278Ac4e0488436c0f1607282550`](https://bscscan.com/address/0x1be1CE8352328278Ac4e0488436c0f1607282550#code), reached via the **vTHE** proxy [`0x86e06EAfa6A1eA631Eab51DE500E3D474933739f`](https://bscscan.com/address/0x86e06EAfa6A1eA631Eab51DE500E3D474933739f#code) |
-| **Victim / pools** | Victim borrower `0x1A35bD28EFD46CfC46c2136f878777D69ae16231`; markets vTHE, vUSDC `0xecA88125a5ADbe82614ffC12D0DB554E2e2867C8`, vCAKE `0x86aC3974e2BD0d60825230fa6F355fF11409df5c`, vWBNB `0x6bCa74586218dB34cdB402295796b79663d816e9` |
+| **Victim / pools** | Venus Core Pool lenders; markets vTHE, vUSDC `0xecA88125a5ADbe82614ffC12D0DB554E2e2867C8`, vCAKE `0x86aC3974e2BD0d60825230fa6F355fF11409df5c`, vWBNB `0x6bCa74586218dB34cdB402295796b79663d816e9` |
 | **Attacker EOA** | [`0x43C743e316F40d4511762EEdf6f6D484F67b2F82`](https://bscscan.com/address/0x43C743e316F40d4511762EEdf6f6D484F67b2F82) |
+| **Attacker's main wallet** | [`0x1A35bD28EFD46CfC46c2136f878777D69ae16231`](https://bscscan.com/address/0x1A35bD28EFD46CfC46c2136f878777D69ae16231) — supplied THE over about nine months, held 84.4% of all vTHE and is the borrower in every `borrowBehalf`. The PoC calls it `VICTIM`; it is not one |
 | **Attacker contract** | [`0x737bc98F1D34E19539C074B8Ad1169d5d45dA619`](https://bscscan.com/address/0x737bc98F1D34E19539C074B8Ad1169d5d45dA619) |
 | **Attack tx** | [`0x4f477e941c12bbf32a58dc12db7bb0cb4d31d41ff25b2457e6af3c15d7f5663f`](https://bscscan.com/tx/0x4f477e941c12bbf32a58dc12db7bb0cb4d31d41ff25b2457e6af3c15d7f5663f) |
 | **Chain / block / date** | BSC / fork at **86,731,940** (attack block 86,731,941) / March 2026 |
 | **Compiler** | vToken impl Solidity **v0.8.25**, optimizer 200 runs |
-| **Bug class** | Exchange-rate (collateral) inflation via direct underlying donation — `getCashPrior()` reads raw `balanceOf` — compounded with a stale pre-approved `borrowBehalf` delegation |
+| **Bug class** | Exchange-rate (collateral) inflation via direct underlying donation — `getCashPrior()` reads raw `balanceOf` — the supply cap only guards `mint`, so donated THE is not counted |
 
 ---
 
@@ -42,25 +43,29 @@ where **`cash = IERC20(underlying).balanceOf(address(this))`** — the *raw* tok
 A direct `transfer` of THE into the vTHE contract therefore inflates `cash`, the exchange rate, and the dollar value of
 **every existing vTHE holder's** balance — without minting any new vTHE.
 
-The attacker found a victim, `0x1A35…6231`, who held **12,128,992 vTHE** *and had pre-approved the (counterfactually
-deployed) attack-contract address as a Venus delegate* (`comptroller.approvedDelegates(victim, attacker) == true`).
-That single approval let `borrowBehalf(victim, …)` borrow against the victim's collateral while sending the borrowed
-cash to the attacker ([VBep20.sol:128-131](sources/VBep20Delegate_1be1CE/contracts_Tokens_VTokens_VBep20.sol#L128-L131)).
+The attacker had prepared the position long before. Its main wallet `0x1A35…6231` held **12,128,992 vTHE**, bought
+and supplied over about nine months within the market's supply cap, *and had approved the attack-contract address as a
+Venus delegate* (`approvedDelegates(mainWallet, attackContract) == true`). So the attack contract could call
+`borrowBehalf(mainWallet, …)`: the debt goes to the main wallet and the borrowed cash to the contract
+([VBep20.sol:128-131](sources/VBep20Delegate_1be1CE/contracts_Tokens_VTokens_VBep20.sol#L128-L131)). The delegation is
+plumbing between two of the attacker's own addresses, not a stolen permission.
 
 The attacker, in one transaction:
 
-1. **Drained THE** from six EOAs (including the victim) that had each pre-approved the attack contract as an ERC-20
-   spender, dumping **36,096,716 THE** straight into the vTHE contract. This lifted vTHE's THE cash from
-   **11,174,449 → 47,271,165** (a **4.23×** inflation), so the victim's fixed 12.1M vTHE were now worth
-   ≈ **42.69M THE** of collateral.
-2. Used the inflated collateral to **`borrowBehalf(victim, 1,581,454 USDC)`**, sending the USDC to itself.
+1. **Donated THE** from six wallets (the main wallet is one of them) that had approved the attack contract as an ERC-20
+   spender, sending **36,096,716 THE** straight into the vTHE contract. This lifted vTHE's THE cash from
+   **11,174,449 → 47,271,165** (**4.23×**) and the exchange rate from 1.0087 to 3.5200 THE per vTHE (**3.49×**), so the
+   main wallet's fixed 12.1M vTHE counted as ≈ **42.69M THE** of collateral. A plain transfer skips the supply-cap check.
+2. Used the inflated collateral to **`borrowBehalf(mainWallet, 1,581,454 USDC)`**, sending the USDC to itself.
 3. Re-supplied that USDC (`mint` vUSDC) and `enterMarkets`, borrowed **4,628,903 THE** from vTHE on its own account,
-   and **donated the borrowed THE back into vTHE** to keep cash inflated for the next checks.
-4. Reused the still-overvalued vTHE collateral to **`borrowBehalf(victim, 913,858 CAKE)`** and
-   **`borrowBehalf(victim, 1,972 WBNB)`**, again sending the cash to itself.
+   and **donated the borrowed THE back into vTHE**. The borrow adds to `totalBorrows` and the
+   donation restores cash, so the exchange rate rises again, to 3.8420 (**3.81×** in total).
+4. Reused the still-overvalued vTHE collateral to **`borrowBehalf(mainWallet, 913,858 CAKE)`** and
+   **`borrowBehalf(mainWallet, 1,972 WBNB)`**, again sending the cash to itself.
 
-At the end the attacker contract holds **913,858 CAKE + 1,972 WBNB** of stolen liquidity, the victim is left with the
-USDC/CAKE/WBNB debt, and the THE depositors are wiped out.
+At the end the attacker contract holds **913,858 CAKE + 1,972 WBNB** of Venus liquidity. The
+debt sits on the attacker's own wallet, backed by THE that could not be sold for that much, and what the liquidations
+did not recover became Venus's bad debt.
 
 ---
 
@@ -89,12 +94,13 @@ On-chain state at the fork block (read from the trace):
 | Parameter | Value |
 |---|---|
 | vTHE THE cash (before) | **11,174,449.55 THE** |
-| vTHE THE cash (after 6 EOA donations) | **47,271,165.66 THE** |
-| Exchange-rate inflation | **4.23×** |
-| Victim vTHE balance (fixed) | **12,128,992.25 vTHE** |
-| Victim vTHE collateral value (post-inflation) | **≈ 42,693,733 THE** |
+| vTHE THE cash (after the 6 donations) | **47,271,165.66 THE** |
+| Cash inflation | **4.23×** |
+| Exchange rate, before → after the donations → after the re-donated borrow | 1.0087 → **3.5200** (3.49×) → **3.8420** (3.81×) THE per vTHE |
+| Main wallet's vTHE balance (fixed) | **12,128,992.25 vTHE** |
+| Main wallet's vTHE collateral (after the donations) | **≈ 42,693,733 THE** |
 | THE underlying price (oracle) | $0.27723881 |
-| `approvedDelegates(victim, attacker)` | **true** (pre-approved) |
+| `approvedDelegates(mainWallet, attackContract)` | **true** (set by the attacker) |
 
 ---
 
@@ -173,46 +179,46 @@ function borrowBehalf(address borrower, uint borrowAmount) external returns (uin
 
 ## Root cause — why it was possible
 
-Two independent issues compose into the loss:
+One protocol flaw makes the loss possible; the second point is only how the attacker used it.
 
-1. **Donation-inflatable exchange rate (the primary protocol flaw).**
+1. **Donation-inflatable exchange rate.**
    Because `getCashPrior()` returns the raw `balanceOf` of the vToken
    ([VBep20.sol:245-247](sources/VBep20Delegate_1be1CE/contracts_Tokens_VTokens_VBep20.sol#L245-L247)), anyone can
    push the exchange rate up by simply `transfer`-ing underlying into the contract. The exchange rate is then used by
    `getAccountSnapshot` → `ComptrollerLens` to value **all existing depositors'** collateral
    ([ComptrollerLens.sol:257-260](sources/ComptrollerLens_732138/contracts_Lens_ComptrollerLens.sol#L257-L260)).
-   The victim's fixed **12.1M vTHE** balance was thus revalued from its true worth to **≈ 42.69M THE** of borrowing
-   power, purely by a donation. This is the well-known Compound-fork "exchange rate / first-depositor donation" hazard,
+   The main wallet's fixed **12.1M vTHE** balance was thus revalued from 12.23M THE to **≈ 42.69M THE** of collateral,
+   purely by a donation. The market's supply cap did not help: it is checked in `mintAllowed()`, and a transfer never
+   calls it. This is the well-known Compound-fork "exchange rate / first-depositor donation" hazard,
    here weaponized at scale against a *whole pool's* worth of liquidity rather than a single share.
 
    Note the donation is *amplified* by the THE that was itself borrowed out of the same pool and re-donated (step 3),
    and the pool was thin to begin with — the 4.23× cash blow-up is large precisely because vTHE held relatively little
    underlying.
 
-2. **A stale, attacker-controllable `borrowBehalf` delegation.**
-   The victim (and five other EOAs) had previously **approved the future attack-contract address** — both as an ERC-20
-   `spender` for THE (enabling the donations) *and* as a Venus borrow delegate
-   (`approvedDelegates(victim, attacker) == true`, seen in the trace). The attacker deployed code to that exact
-   pre-approved address (the PoC reproduces this with `vm.etch`), and `borrowBehalf` happily borrowed against the
-   victim's now-overvalued collateral and routed the cash to the attacker
-   ([VBep20.sol:128-131](sources/VBep20Delegate_1be1CE/contracts_Tokens_VTokens_VBep20.sol#L128-L131)).
+2. **`borrowBehalf` as plumbing.** The main wallet and five other wallets had approved the future attack-contract address
+   as an ERC-20 `spender` for THE, and the main wallet had also approved it as a Venus borrow delegate. The contract was
+   then deployed at that address (the PoC reproduces this with `vm.etch`). `borrowBehalf` worked as designed: it checks
+   the delegate approval and lends against the borrower's collateral
+   ([VBep20.sol:128-131](sources/VBep20Delegate_1be1CE/contracts_Tokens_VTokens_VBep20.sol#L128-L131)). The same loan
+   could have been taken with a plain `borrow()` from the main wallet. BlockSec lists the main wallet, the attack EOA and
+   the attack contract together as attacker addresses, all funded from one Tornado Cash source.
 
-The oracle was *not* manipulated — the THE/USD price stayed at the honest ≈$0.277 throughout (the trace shows the
-ResilientOracle returning the same `0x…3d8f33a94008400` price before and after). The exploit lives entirely in the
-vToken's internal share accounting.
+In this transaction the oracle was *not* manipulated — the THE/USD price stayed at ≈$0.277 throughout (the trace shows the
+ResilientOracle returning the same `0x…3d8f33a94008400` price before and after). This step lives entirely in the
+vToken's internal share accounting. In later transactions the attacker also bought THE on the market with borrowed
+funds, which pushed the price up.
 
 ---
 
 ## Preconditions
 
-- A victim account holding a large vTHE collateral position that has **`enterMarkets`-ed vTHE** and has **approved the
-  attack contract as a Venus delegate** (`updateDelegate`). In the real incident this came from prior phishing /
-  approval-farming: six EOAs had granted both ERC-20 allowances and delegate rights to the (counterfactual) attack
-  address.
+- An account with a large vTHE collateral position that has **`enterMarkets`-ed vTHE**. The attacker built its own, up to
+  84.4% of all vTHE, and approved the attack contract as its Venus delegate (`updateDelegate`).
 - The vTHE market uses `balanceOf`-based cash (it does — standard Venus/Compound accounting), so a direct donation
   moves the exchange rate.
-- Enough THE to donate — sourced *for free* from the victims' own pre-approved THE allowances (`transferFrom`), so no
-  external capital was required. The single transaction is self-funding (the USDC borrowed in step 2 is recycled as
+- Enough THE to donate: 36.1M THE, collected beforehand in six wallets. This is real capital, and the attacker gave it
+  up: BlockSec counts $9.92M put into THE overall. Inside the transaction no flash loan is needed (the USDC borrowed in step 2 is recycled as
   collateral to enable the THE self-borrow in step 3).
 
 ---
@@ -225,37 +231,37 @@ All figures are taken directly from the `Transfer` / `Borrow` / `AccrueInterest`
 
 | # | Step | Trace | Effect |
 |---|------|-------|--------|
-| 0 | **Initial** vTHE cash | THE.balanceOf(vTHE) = **11,174,449.55 THE** | Honest pool; victim holds 12,128,992 vTHE. |
-| 1a | `transferFrom(0xf052…58AA → vTHE, 13,223,597.90 THE)` | [L1610](output.txt#L1610) | Drains donor #0's pre-approved THE into vTHE. |
+| 0 | **Initial** vTHE cash | THE.balanceOf(vTHE) = **11,174,449.55 THE** | The attacker's main wallet holds 12,128,992 vTHE. |
+| 1a | `transferFrom(0xf052…58AA → vTHE, 13,223,597.90 THE)` | [L1610](output.txt#L1610) | Donor wallet #0's approved THE goes into vTHE. |
 | 1b | `transferFrom(0x89E3…dDB6 → vTHE, 9,474,403.03 THE)` | [L1616](output.txt#L1616) | Donor #1. |
 | 1c | `transferFrom(0xbb37…ef87 → vTHE, 7,532,701.86 THE)` | [L1622](output.txt#L1622) | Donor #2. |
 | 1d | `transferFrom(0x564A…4591 → vTHE, 3,915,245.26 THE)` | [L1628](output.txt#L1628) | Donor #3. |
-| 1e | `transferFrom(victim → vTHE, 697,951.34 THE)` | [L1634](output.txt#L1634) | Donor #4 (the victim's own THE). |
+| 1e | `transferFrom(mainWallet → vTHE, 697,951.34 THE)` | [L1634](output.txt#L1634) | Donor #4 (the attacker's main wallet). |
 | 1f | `transferFrom(0x16f0…bF07 → vTHE, 1,252,816.73 THE)` | [L1640](output.txt#L1640) | Donor #5. **Sum = 36,096,716.11 THE donated.** |
-| 1g | vTHE cash now | THE.balanceOf(vTHE) = **47,271,165.66 THE** | **Exchange rate inflated 4.23×**; victim's 12.1M vTHE ≈ **42.69M THE** of collateral. |
-| 2 | `vUSDC.borrowBehalf(victim, 1,581,454.96 USDC)` → attacker | [L1646](output.txt#L1646), `Borrow` [L2021](output.txt#L2021) | Borrows USDC onto the **victim's** debt, cash sent to attacker. `approvedDelegates(victim, attacker)=true` checked at [L1648](output.txt#L1648). |
-| 3a | `USDC.approve(vUSDC)` + `vUSDC.mint(1,581,454.96)` | [L2041](output.txt#L2041), [L2048](output.txt#L2048) | Attacker re-supplies the stolen USDC, gets 6.00e15 vUSDC. |
-| 3b | `enterMarkets([vUSDC])` | [L2119](output.txt#L2119) | Attacker now has its own collateral. |
+| 1g | vTHE cash now | THE.balanceOf(vTHE) = **47,271,165.66 THE** | **Cash up 4.23×, exchange rate up 3.49×** (1.0087 → 3.5200); the main wallet's 12.1M vTHE ≈ **42.69M THE** of collateral. |
+| 2 | `vUSDC.borrowBehalf(mainWallet, 1,581,454.96 USDC)` → attacker | [L1646](output.txt#L1646), `Borrow` [L2021](output.txt#L2021) | Debt goes to the **main wallet**, cash to the attack contract. `approvedDelegates(mainWallet, attackContract)=true` checked at [L1648](output.txt#L1648). |
+| 3a | `USDC.approve(vUSDC)` + `vUSDC.mint(1,581,454.96)` | [L2041](output.txt#L2041), [L2048](output.txt#L2048) | The contract re-supplies the borrowed USDC, gets 6.00e15 vUSDC. |
+| 3b | `enterMarkets([vUSDC])` | [L2119](output.txt#L2119) | The contract now has its own collateral. |
 | 3c | `vTHE.borrow(4,628,903.90 THE)` → attacker | [L2130](output.txt#L2130), `Borrow` [L2405](output.txt#L2405) | Attacker borrows THE on its own account against the vUSDC collateral. |
-| 3d | `THE.transfer(vTHE, 4,628,903.90)` | [L2425](output.txt#L2425) | Re-donates the borrowed THE back into vTHE, keeping cash high for the next checks. |
-| 4a | `vCAKE.borrowBehalf(victim, 913,858.26 CAKE)` → attacker | [L2431](output.txt#L2431), `CAKE.transfer` [L2785](output.txt#L2785), `Borrow` [L2791](output.txt#L2791) | Borrows CAKE onto the victim; cash to attacker. |
-| 4b | `vWBNB.borrowBehalf(victim, 1,972.53 WBNB)` → attacker | [L2811](output.txt#L2811), `WBNB.transfer` [L3230](output.txt#L3230), `Borrow` [L3236](output.txt#L3236) | Borrows WBNB onto the victim; cash to attacker. |
-| 5 | **Final attacker balances** | CAKE = **913,858.26**, WBNB = **1,972.53** | Stolen liquidity walked off. |
+| 3d | `THE.transfer(vTHE, 4,628,903.90)` | [L2425](output.txt#L2425) | Re-donates the borrowed THE into vTHE; the exchange rate rises to 3.8420 (3.81× the start). |
+| 4a | `vCAKE.borrowBehalf(mainWallet, 913,858.26 CAKE)` → attacker | [L2431](output.txt#L2431), `CAKE.transfer` [L2785](output.txt#L2785), `Borrow` [L2791](output.txt#L2791) | Debt to the main wallet; cash to the attack contract. |
+| 4b | `vWBNB.borrowBehalf(mainWallet, 1,972.53 WBNB)` → attacker | [L2811](output.txt#L2811), `WBNB.transfer` [L3230](output.txt#L3230), `Borrow` [L3236](output.txt#L3236) | Debt to the main wallet; cash to the attack contract. |
+| 5 | **Final attacker balances** | CAKE = **913,858.26**, WBNB = **1,972.53** | Venus liquidity kept by the attack contract. |
 
 ### Profit / loss accounting
 
 | Party | Asset | Amount | Note |
 |---|---|---:|---|
-| **Attacker gains** | CAKE | **+913,858.263360521396654198** | borrowBehalf'd onto victim, transferred to attacker |
-| **Attacker gains** | WBNB | **+1,972.530910582753621682** | borrowBehalf'd onto victim, transferred to attacker |
-| Attacker (intermediate) | USDC | 1,581,454.96 borrowed → recycled into vUSDC | net-zero to attacker; remains as victim debt |
-| **Victim debt created** | USDC | 1,581,454.956604046563770845 | from `Borrow` event L2021 |
-| **Victim debt created** | CAKE | +913,858.26 (debt 902,984.70 → 1,816,843.20) | from `borrowBalanceStored` deltas |
-| **Victim debt created** | WBNB | +1,972.53 | from `borrowBalanceStored` deltas |
-| **Honest THE depositors lost** | THE | 36,096,716.11 (drained from 6 pre-approved EOAs) | the donations in step 1 |
+| **Attack contract gains** | CAKE | **+913,858.263360521396654198** | borrowed on the main wallet's account, kept by the attack contract |
+| **Attack contract gains** | WBNB | **+1,972.530910582753621682** | borrowed on the main wallet's account, kept by the attack contract |
+| Attacker (intermediate) | USDC | 1,581,454.96 borrowed → recycled into vUSDC | net-zero for the contract; the debt stays on the main wallet |
+| **Main wallet debt created** | USDC | 1,581,454.956604046563770845 | from `Borrow` event L2021 |
+| **Main wallet debt created** | CAKE | +913,858.26 (debt 902,984.70 → 1,816,843.20) | from `borrowBalanceStored` deltas |
+| **Main wallet debt created** | WBNB | +1,972.53 | from `borrowBalanceStored` deltas |
+| Six donor wallets | THE | −36,096,716.11 | the donations in step 1, the attacker's cost |
 | vTHE pool cash | THE | 11,174,449.55 → 47,271,165.66 | the inflated cash backing the bad debt |
 
-The PoC asserts each of these exactly (`assertEq` on CAKE/WBNB, `assertGe` on victim debt deltas, `assertEq` on the
+The PoC asserts each of these exactly (`assertEq` on CAKE/WBNB, `assertGe` on the borrower's debt deltas, `assertEq` on the
 36,096,716 THE donated): all pass.
 
 ---
@@ -273,20 +279,20 @@ sequenceDiagram
     participant VUSDC as "vUSDC"
     participant VCAKE as "vCAKE"
     participant VWBNB as "vWBNB"
-    participant V as "Victim 0x1A35…6231"
+    participant V as "Attacker main wallet 0x1A35…6231"
 
-    Note over VTHE: cash = 11,174,449 THE<br/>victim holds 12,128,992 vTHE
+    Note over VTHE: cash = 11,174,449 THE<br/>main wallet holds 12,128,992 vTHE
 
     rect rgb(255,243,224)
-    Note over A,VTHE: Step 1 — inflate exchange rate by donating victims' own THE
-    A->>THE: transferFrom(6 pre-approved EOAs → vTHE, 36,096,716 THE)
-    Note over VTHE: cash = 47,271,165 THE<br/>exchangeRate ×4.23<br/>victim collateral ≈ 42.69M THE
+    Note over A,VTHE: Step 1 — inflate the exchange rate by donating THE
+    A->>THE: transferFrom(6 donor wallets → vTHE, 36,096,716 THE)
+    Note over VTHE: cash = 47,271,165 THE<br/>exchangeRate 1.0087 → 3.5200<br/>main wallet collateral ≈ 42.69M THE
     end
 
     rect rgb(255,235,238)
-    Note over A,V: Step 2 — borrow USDC onto the victim
-    A->>VUSDC: borrowBehalf(victim, 1,581,454 USDC)
-    VUSDC->>VUSDC: approvedDelegates(victim, A) == true ✔
+    Note over A,V: Step 2 — borrow USDC on the main wallet's account
+    A->>VUSDC: borrowBehalf(mainWallet, 1,581,454 USDC)
+    VUSDC->>VUSDC: approvedDelegates(mainWallet, A) == true ✔
     VUSDC-->>A: 1,581,454 USDC (cash to delegate)
     Note over V: + 1,581,454 USDC debt
     end
@@ -299,31 +305,31 @@ sequenceDiagram
     end
 
     rect rgb(243,229,245)
-    Note over A,V: Step 4 — drain CAKE & WBNB onto the victim
-    A->>VCAKE: borrowBehalf(victim, 913,858 CAKE)
+    Note over A,V: Step 4 — borrow CAKE & WBNB on the main wallet's account
+    A->>VCAKE: borrowBehalf(mainWallet, 913,858 CAKE)
     VCAKE-->>A: 913,858 CAKE
-    A->>VWBNB: borrowBehalf(victim, 1,972 WBNB)
+    A->>VWBNB: borrowBehalf(mainWallet, 1,972 WBNB)
     VWBNB-->>A: 1,972 WBNB
     Note over V: + 913,858 CAKE debt + 1,972 WBNB debt
     end
 
-    Note over A: Net +913,858 CAKE +1,972 WBNB
+    Note over A: Holds 913,858 CAKE + 1,972 WBNB
 ```
 
 ### Collateral / exchange-rate inflation
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 · Initial<br/>vTHE cash = 11,174,449 THE<br/>victim 12,128,992 vTHE<br/>exchangeRate = E0"]
-    S1["Stage 1 · After 36.1M THE donated<br/>vTHE cash = 47,271,165 THE<br/>exchangeRate = 4.23 × E0<br/>victim collateral ≈ 42.69M THE"]
-    S2["Stage 2 · borrowBehalf(victim, USDC)<br/>victim debt +1,581,454 USDC<br/>cash to attacker"]
-    S3["Stage 3 · self-borrow 4.63M THE + re-donate<br/>cash kept inflated"]
-    S4["Stage 4 · borrowBehalf(victim, CAKE/WBNB)<br/>victim debt +913,858 CAKE +1,972 WBNB<br/>cash to attacker"]
+    S0["Stage 0 · Initial<br/>vTHE cash = 11,174,449 THE<br/>main wallet 12,128,992 vTHE<br/>exchangeRate = 1.0087"]
+    S1["Stage 1 · After 36.1M THE donated<br/>vTHE cash = 47,271,165 THE<br/>exchangeRate = 3.5200<br/>main wallet collateral ≈ 42.69M THE"]
+    S2["Stage 2 · borrowBehalf(mainWallet, USDC)<br/>main wallet debt +1,581,454 USDC<br/>cash to attacker"]
+    S3["Stage 3 · self-borrow 4.63M THE + re-donate<br/>exchangeRate = 3.8420"]
+    S4["Stage 4 · borrowBehalf(mainWallet, CAKE/WBNB)<br/>main wallet debt +913,858 CAKE +1,972 WBNB<br/>cash to attacker"]
 
     S0 -->|"transfer underlying into vTHE<br/>(getCashPrior = balanceOf)"| S1
     S1 -->|"inflated collateral passes<br/>getHypotheticalAccountLiquidity"| S2
     S2 -->|"recycle USDC as own collateral"| S3
-    S3 -->|"reuse victim's overvalued vTHE"| S4
+    S3 -->|"reuse the overvalued vTHE"| S4
 
     style S1 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style S4 fill:#c8e6c9,stroke:#2e7d32
@@ -334,13 +340,13 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph Before["Before donation"]
-        B["cash = 11,174,449 THE<br/>totalSupply fixed<br/>exchangeRate = E0<br/>victim collateral = 12.1M vTHE × E0"]
+        B["cash = 11,174,449 THE<br/>totalSupply fixed<br/>exchangeRate = 1.0087<br/>collateral = 12.1M vTHE ≈ 12.23M THE"]
     end
     subgraph After["After 36.1M THE donated"]
-        A["cash = 47,271,165 THE<br/>totalSupply UNCHANGED<br/>exchangeRate = 4.23 × E0<br/>victim collateral = 12.1M vTHE × 4.23E0 ≈ 42.69M THE"]
+        A["cash = 47,271,165 THE<br/>totalSupply UNCHANGED<br/>exchangeRate = 3.5200<br/>collateral = 12.1M vTHE ≈ 42.69M THE"]
     end
     Before -->|"_burn-free donation:<br/>transfer in, no mint"| After
-    A -->|"borrowBehalf(victim, …)"| Drain(["Attacker borrows CAKE/WBNB<br/>against value it never deposited"])
+    A -->|"borrowBehalf(mainWallet, …)"| Drain(["Attacker borrows CAKE/WBNB<br/>against value the supply cap never saw"])
 
     style A fill:#ffcdd2,stroke:#c62828,stroke-width:2px
     style Drain fill:#c8e6c9,stroke:#2e7d32
@@ -350,14 +356,14 @@ flowchart LR
 
 ## Why each magic number
 
-- **`THE_DONATION_TOTAL = 36,096,716.11 THE`** — the exact sum of the six victims' THE allowances; donated to push
+- **`THE_DONATION_TOTAL = 36,096,716.11 THE`** — the exact sum pulled from the six donor wallets; donated to push
   vTHE cash from 11.17M → 47.27M (`assertEq` in the PoC at [test/Venus_THE_exp.sol#L152](test/Venus_THE_exp.sol#L152)).
-- **`USDC_BORROW_AMOUNT = 1,581,454.96`** — the max USDC borrowable against the victim's inflated collateral in pass 2;
+- **`USDC_BORROW_AMOUNT = 1,581,454.96`** — borrowed against the main wallet's inflated collateral;
   recycled into vUSDC so the attacker can self-borrow THE.
 - **`THE_SELF_BORROW_AMOUNT = 4,628,903.90`** — THE the attacker borrows on its *own* account (now collateralized by the
-  recycled USDC) and immediately re-donates into vTHE, topping cash back up so the CAKE/WBNB liquidity checks still pass.
-- **`CAKE_BORROW_AMOUNT = 913,858.26` / `WBNB_BORROW_AMOUNT = 1,972.53`** — the remaining borrowing power against the
-  victim's overvalued vTHE, drained as the actual profit. These are the attacker contract's exact end balances
+  recycled USDC) and immediately re-donates into vTHE, which lifts the exchange rate from 3.5200 to 3.8420 before the CAKE/WBNB liquidity checks.
+- **`CAKE_BORROW_AMOUNT = 913,858.26` / `WBNB_BORROW_AMOUNT = 1,972.53`** — borrowed against the
+  main wallet's overvalued vTHE and kept. These are the attacker contract's exact end balances
   (`assertEq` at [test/Venus_THE_exp.sol#L135-L136](test/Venus_THE_exp.sol#L135-L136)).
 
 ---
@@ -369,15 +375,10 @@ flowchart LR
    donations cannot move the exchange rate. (This is the same fix pattern modern Compound forks adopt against the
    donation/first-depositor inflation class.)
 2. **Bound exchange-rate movement.** Reject collateral-valuation snapshots when the exchange rate has jumped beyond a
-   small per-block delta; a 4.23× cash change in one transaction is a red flag.
-3. **Treat delegate (`approvedDelegates`) grants as high-risk and revocable on suspicious activity.** `borrowBehalf`
-   sends funds to `msg.sender`, not the borrower — a stale delegation is equivalent to handing over the account.
-   Consider per-market delegation, expiring delegations, and front-end warnings; users should revoke delegate rights to
-   addresses that have no deployed code.
-4. **Front-end / wallet hygiene.** The donations were only possible because users had granted ERC-20 allowances *and*
-   Venus delegate rights to a counterfactual (not-yet-deployed) contract address — classic approval phishing. Revoke
-   unused allowances and delegations.
-5. **Consider a supply cap / utilization sanity check** on thin markets like vTHE, where the underlying held is small
+   small per-block delta; a 3.49× exchange-rate change in one transaction is a red flag.
+3. **Count donated tokens against the supply cap.** The cap only looked at `mint`. Whatever the exchange rate treats as
+   supplied must also be what the cap limits.
+4. **Limit collateral by market depth** on thin markets like vTHE, where the underlying held is small
    relative to a whale depositor's position, magnifying any donation's effect on the exchange rate.
 
 ---
@@ -445,7 +446,7 @@ left out above; the full diff is [patch/fix.diff](patch/fix.diff).)
 
 **Why it stops the exploit.** The attack's first step sends 36,096,716 THE straight to vTHE with
 `transferFrom`. On the original code that raises vTHE's cash from 11.17M to 47.27M THE and its
-exchange rate about 3.8x, so the account's 12,128,992 vTHE back the USDC, CAKE and WBNB borrows.
+exchange rate about 3.5x (3.8x after the later re-donation), so the account's 12,128,992 vTHE back the USDC, CAKE and WBNB borrows.
 With the fix no vToken function runs during the donation, so `internalCash` and the exchange rate
 stay where they were (1.0087 THE per vTHE; 12.23M THE of collateral). The first
 `vUSDC.borrowBehalf(…, 1,581,455 USDC)` then fails the Comptroller's liquidity check with a
@@ -464,9 +465,9 @@ one blank line between imports, which is left out to keep line numbers stable. A
 underlying balance; the PR documents this step as mandatory. The forge test runs that admin call
 on vTHE, vUSDC, vCAKE and vWBNB (all four delegate to this implementation). The Playground cannot
 run it, so its Patched mode writes the result directly: slot 26 of each market = its underlying
-balance at the fork block. Note: the post-mortem calls `0x1A35…6231`, which this write-up calls
-the victim, the "primary attacker address": an existing supplier holding 84.4% of vTHE that also
-donated THE.
+balance at the fork block. The post-mortem
+calls `0x1A35…6231` the "primary attacker address", and
+[BlockSec](https://blocksec.com/blog/venus-thena-donation-attack) lists it as the attacker's wallet.
 
 **Verified with Foundry.** The patched sources
 ([patch/src/contracts/Tokens/VTokens/VBep20.sol](patch/src/contracts/Tokens/VTokens/VBep20.sol),
@@ -530,4 +531,4 @@ Suite result: ok. 1 passed; 0 failed; 0 skipped
 
 *Vulnerable contract: Venus `VBep20Delegate` `0x1be1CE8352328278Ac4e0488436c0f1607282550` (vTHE proxy
 `0x86e06EAfa6A1eA631Eab51DE500E3D474933739f`), BSC. Class: exchange-rate inflation via donatable `balanceOf` cash,
-compounded with a stale `borrowBehalf` delegation.*
+with donated THE bypassing the supply cap.*

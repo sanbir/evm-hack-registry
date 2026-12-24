@@ -3,10 +3,10 @@ pragma solidity ^0.8.10;
 
 import "../basetest.sol";
 
-// Mutual Uniting System (MUS) - deposit() pays a first-deposit bonus twice: once as an immediate ETH
-// refund to the caller, and again as MUS allocation that withdraw() later redeems for ETH, with no cap
-// tying total ETH paid out to the ETH actually deposited. A single deposit-then-withdraw from a fresh
-// address therefore returns more ETH than was put in. Ethereum.
+// Mutual Uniting System (MUS) - deposit() books the early-deposit token bonus (0.75% on a pack's first day)
+// as ETH the depositor paid. The first-deposit refund and the same-pack withdraw() are both computed from
+// that inflated figure, so a single deposit-then-withdraw returns the deposit plus the bonus value.
+// Ethereum.
 //
 // Sample txs (attacker cycled 16 fresh sub-addresses per tx; all three are in block 26087602):
 //   0xfe28118e48c64b275b587c90da472fc13b8c3dbed9d3cded1e18c1e7a7fc0392  (16 cycles)
@@ -14,21 +14,21 @@ import "../basetest.sol";
 //   0x905af4e8cdaf32c183605358c97181e9ad57393bd4ed1d945baf6d6eebe983fe
 // Attacker EOA    : 0x1a083ADf234a8f67ad65A9B9B616853ACf5998E5
 // Attack contract : 0xD1a7A2A3c27962E80E9B6B46D54094F93267e988 (drives the fresh sub-address proxies)
-// Victim (MUS)    : 0x9bdf81e6066d32764b7e75a1b5577237e06d9364 (unverified - reversed from bytecode;
+// Victim (MUS)    : 0x9bdf81e6066d32764b7e75a1b5577237e06d9364 (verified as MUSystem, solc 0.6.4;
 //                   symbol "MUS", name "Mutual Uniting System", 14 decimals)
 //
-// ROOT CAUSE (confirmed against the decompiled bytecode + the real call trace):
-//   deposit() and withdraw(uint256,uint256,bool) carry NO owner/admin/caller gate - any address can call
-//   them (verified: no `require(caller == ...)` anywhere in either function). For a FRESH depositor,
-//   deposit{value: D}() does two things with the same first-deposit bonus:
-//     (a) immediately CALLs ETH back to the caller (the bonus refund, R), and
-//     (b) credits the caller a MUS allocation that withdraw() can redeem for ETH (W).
-//   withdraw() then pays W without ever capping (R + W) at D. Net per fresh cycle: R + W - D > 0, funded
-//   out of the pool's standing ETH. The attacker scaled it by repeating from many fresh addresses.
+// ROOT CAUSE (from the verified MUSystem source + the real call trace):
+//   deposit() adds a 0.75% token bonus, values it in ETH (bonusAmount = bonus * sellout price) and adds that
+//   value to UserFirstAmt and UserAmtDepositCurrentPackTRUE, the caller's recorded paid-in ETH.
+//     (a) a first deposit gets 60% of UserFirstAmt back at once (R), and
+//     (b) withdraw() in the same pack refunds the rest of UserAmtDepositCurrentPackTRUE (W).
+//   So R + W = D + bonusAmount. Net per cycle: bonusAmount > 0, funded out of the pool's standing ETH.
+//   The attacker repeated it from many fresh addresses: an address that already withdrew in the pack pays
+//   a 5% penalty on its next deposit.
 //
 // REAL CYCLE 1 (from the trace of the first sample tx, exact wei):
 //   deposit value D        = 53.355703172210117028 ETH
-//   bonus refund R (in dep)= 32.253522567601017211 ETH   (MUS -> caller, inside deposit())
+//   deposit refund R       = 32.253522567601017211 ETH   (MUS -> caller, inside deposit())
 //   withdraw payout W      = 21.502348378400678141 ETH   (MUS -> caller, inside withdraw())
 //   R + W                  = 53.755870946001695352 ETH  >  D
 //   net over-extraction    =  0.400167773791578324 ETH   per cycle

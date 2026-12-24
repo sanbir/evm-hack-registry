@@ -21,7 +21,7 @@
 | **Attack tx** | [`0x61293c6dd5211a98f1a26c9f6821146e12fb5e20c850ad3ed2528195c8d4c98e`](https://bscscan.com/tx/0x61293c6dd5211a98f1a26c9f6821146e12fb5e20c850ad3ed2528195c8d4c98e) |
 | **Chain / block / date** | BSC (chainId 56) / block **25,543,755** / Feb 2023 |
 | **Compiler** | Solidity **v0.8.2** (`v0.8.2+commit.661d1103`); optimizer **enabled**, **200 runs** (from [sources/CoinToken_0025B4/_meta.json](sources/CoinToken_0025B4/_meta.json)) |
-| **Bug class** | Reflective (r-space / t-space) token whose public `burn()` mutates `_rOwned` and `_tTotal` in mismatched units, letting an arbitrary caller inflate the AMM pair's `balanceOf` and then `sync()` the distorted reserve to break `x·y = k`. |
+| **Bug class** | Reflective (r-space / t-space) token whose public `burn()` mutates `_rOwned` and `_tTotal` in mismatched units, letting an arbitrary caller shrink the AMM pair's `balanceOf` and then `sync()` the distorted reserve to break `x·y = k`. |
 
 ---
 
@@ -37,23 +37,23 @@
    `_rOwned[msg.sender] -= _value;` and `_tTotal -= _value;`. **It subtracts the *t-space* amount directly from an
    *r-space* balance.** Because one t-unit equals `currentRate` r-units (an astronomically large number), each burn
    removes a negligible sliver of the burner's r-balance while shrinking `_tTotal` by a full t-unit. This drives
-   `currentRate = rSupply/tSupply` **up**, which inflates every remaining holder's `balanceOf` — for free.
+   `currentRate = rSupply/tSupply` **up**, which shrinks every holder's `balanceOf`, including the pair's.
 
-3. The attacker realises the SHEEP/WBNB PancakeSwap pair is *also* a SHEEP holder, so its `balanceOf` is inflated by
-   every burn even though **no tokens move into the pair**. The pair's *cached* reserves (`reserve0/reserve1`) are
-   unchanged, but its *actual* SHEEP `balanceOf` is now far higher than the cached reserve.
+3. The attacker realises the SHEEP/WBNB PancakeSwap pair is *also* a SHEEP holder, so every burn shrinks its
+   `balanceOf` even though **no tokens leave the pair**. The pair's *cached* reserves (`reserve0/reserve1`) are
+   unchanged, but its *actual* SHEEP `balanceOf` is now far lower than the cached reserve.
 
 4. Attack recipe (all in one tx, capital from a **DODO flash loan of 380 WBNB** — [output.txt:16](output.txt)):
    - `swapExactTokensForTokensSupportingFeeOnTransferTokens`: swap the 380 WBNB → SHEEP, receiving
      **25,909,852,936,496,774,794** (~25.910) SHEEP ([output.txt:71](output.txt)).
-   - Loop `SHEEP.burn(balanceOf(this))` while `SHEEP.balanceOf(pair) > 2` — ~280 iterations
-     ([output.txt:77](output.txt) … [output.txt:997](output.txt)). Each burn shrinks `_tTotal` and inflates the pair's
-     `balanceOf`; after the loop the pair's `balanceOf` reads **1** ([output.txt:1004](output.txt)) while its *cached*
+   - Loop `SHEEP.burn(balanceOf(this))` while `SHEEP.balanceOf(pair) > 2` — 93 iterations
+     ([output.txt:77](output.txt) … [output.txt:997](output.txt)). Each burn shrinks `_tTotal`, which raises the
+     rate and shrinks the pair's `balanceOf`; after the loop the pair's `balanceOf` reads **1** ([output.txt:1004](output.txt)) while its *cached*
      SHEEP reserve is still ~2.797 (line 63) and its WBNB reserve is the full **418.471 WBNB** ([output.txt:1009](output.txt)).
    - `Pair.sync()` — commits the distorted balances as the new reserves:
      `Sync(reserve0: 1, reserve1: 418470984903412245858)` ([output.txt:1010](output.txt)). The pair now believes it holds
      1 wei SHEEP against ~418.47 WBNB — `k` has collapsed.
-   - Sell the leftover **18 SHEEP** ([output.txt:1020](output.txt)) back through the router; the swap pulls
+   - Sell the leftover **18 wei of SHEEP** ([output.txt:1020](output.txt)) back through the router; the swap pulls
      **396,393,908,411,541,380,869** (~396.394) WBNB out of the pair ([output.txt:1038](output.txt)).
 
 5. Repay DODO **380 WBNB** ([output.txt:1057](output.txt)); keep the surplus. The PoC logs a final attacker balance of
@@ -133,11 +133,10 @@ _tTotal        = _tTotal.sub(_value);
 Because the contract forgets to (a) scale by `currentRate` and (b) decrement `_rTotal` at all, every `burn` leaves
 `_rTotal` essentially intact while `_tTotal` shrinks — so `_getRate() = rSupply / tSupply` rises. Since
 `balanceOf(acc) = _rOwned[acc] / currentRate` ([CoinToken.sol:519-522](sources/CoinToken_0025B4/CoinToken.sol#L519-L522),
-[:594-598](sources/CoinToken_0025B4/CoinToken.sol#L594-L598)), a larger `currentRate` would *decrease* `balanceOf` —
-**but** the attacker burns from their *own* `_rOwned`, and because the r-subtraction is in tiny t-units while
-`_tTotal` shrinks in full t-units, the proportional shrinkage of `_tTotal` vastly outpaces the proportional shrinkage
-of the pair's `_rOwned`. The net observable effect, confirmed by the trace, is that the pair's `balanceOf` *grows*
-toward the cached reserve after each burn — see the walkthrough.
+[:594-598](sources/CoinToken_0025B4/CoinToken.sol#L594-L598)), a larger `currentRate` *decreases* the `balanceOf`
+of every holder. The attacker's own `_rOwned` barely moves either, because the burn takes only `_value` r-units from
+it. The net observable effect, confirmed by the trace, is that the pair's `balanceOf` *falls* after each burn, from
+~2.797 SHEEP to 1 wei, while its cached reserve stays at ~2.797 — see the walkthrough.
 
 ### 3. `balanceOf` derives from the distorted rate (what the AMM sees)
 
@@ -213,8 +212,8 @@ parentheses.
 | 0 | **Initial pool** (`getReserves` before the attack) | 30,014,300,506,936,992,470 (~30.014) | 38,470,984,903,412,245,858 (~38.471) ([output.txt:41](output.txt)) | Honest, balanced pool. |
 | 1 | **DODO flash loan** — borrow 380 WBNB to the attacker contract | — | — | `flashLoan(380e18, 0, …)` ([output.txt:16](output.txt)); `transfer` of 380e18 ([output.txt:17-18](output.txt)). |
 | 2 | **Buy SHEEP** — `swapExactTokensForTokensSupportingFeeOnTransferTokens(380 WBNB → SHEEP)`. Router calls `Pair.swap(27248739628707193147, 0, …)` ([output.txt:44](output.txt)). After SHEEP's transfer fees, attacker receives **25,909,852,936,496,774,794** (~25.910) SHEEP ([output.txt:71](output.txt)). | **2,797,524,497,609,081,132** (~2.797) ([output.txt:63](output.txt)) | **418,470,984,903,412,245,858** (~418.471) ([output.txt:63](output.txt)) | Pool's SHEEP reserve shrinks ~91%; attacker holds ~25.91 SHEEP. Pair cached reserves updated via the swap's `Sync` (line 63). |
-| 3 | **Burn loop** — repeat `SHEEP.burn(balanceOf(this))` while `SHEEP.balanceOf(pair) > 2`. ~280 iterations; first burn is `burn(25909852936496774794)` ([output.txt:77](output.txt)), monotonically decreasing. Each burn shrinks `_tTotal` and distorts `_getRate`, inflating the pair's `balanceOf` toward its cached reserve without any transfer to the pair. | cached `reserve0` unchanged (~2.797) | cached `reserve1` unchanged (~418.471) | When the loop exits, `SHEEP.balanceOf(pair)` reads **1** ([output.txt:1004](output.txt)) — i.e. the distortion has pushed the pair's *perceived* SHEEP holding down to a single wei. The attacker's own `balanceOf` reads **18** wei of SHEEP ([output.txt:1020](output.txt)). |
-| 4 | **`Pair.sync()`** — commit the distorted balances as the new reserves. | **1** ([output.txt:1010](output.txt)) | **418,470,984,903,412,245,858** (~418.471) ([output.txt:1010](output.txt)) | ⚠️ **Invariant broken.** The pair now believes 1 wei SHEEP backs ~418.47 WBNB. `k` has collapsed from ~1.15·10²¹ to ~4.18·10²⁰ in raw terms — but more importantly the *price* of SHEEP is now astronomically high in WBNB. |
+| 3 | **Burn loop** — repeat `SHEEP.burn(balanceOf(this))` while `SHEEP.balanceOf(pair) > 2`. 93 iterations; first burn is `burn(25909852936496774794)` ([output.txt:77](output.txt)), monotonically decreasing. Each burn shrinks `_tTotal` and raises `_getRate`, shrinking the pair's `balanceOf` far below its cached reserve without any transfer out of the pair. | cached `reserve0` unchanged (~2.797) | cached `reserve1` unchanged (~418.471) | When the loop exits, `SHEEP.balanceOf(pair)` reads **1** ([output.txt:1004](output.txt)) — i.e. the distortion has pushed the pair's *perceived* SHEEP holding down to a single wei. The attacker's own `balanceOf` reads **18** wei of SHEEP ([output.txt:1020](output.txt)). |
+| 4 | **`Pair.sync()`** — commit the distorted balances as the new reserves. | **1** ([output.txt:1010](output.txt)) | **418,470,984,903,412,245,858** (~418.471) ([output.txt:1010](output.txt)) | ⚠️ **Invariant broken.** The pair now believes 1 wei SHEEP backs ~418.47 WBNB. `k` has collapsed from ~1.17·10³⁹ to ~4.18·10²⁰ in raw terms — but more importantly the *price* of SHEEP is now astronomically high in WBNB. |
 | 5 | **Sell SHEEP → WBNB** — `swapExactTokensForTokensSupportingFeeOnTransferTokens(18 SHEEP → WBNB)` ([output.txt:1021](output.txt)). Router pulls 18 wei SHEEP from the attacker ([output.txt:1022-1025](output.txt)) and `Pair.swap(0, 396393908411541380869, …)` sends **~396.394 WBNB** to the attacker ([output.txt:1038-1040](output.txt)). | **19** ([output.txt:1049](output.txt)) | **22,077,076,491,870,864,989** (~22.077) ([output.txt:1049](output.txt)) | Almost the entire WBNB reserve is extracted for a dust input. |
 | 6 | **Repay DODO** — `WBNB.transfer(dodo, 380e18)` ([output.txt:1057-1058](output.txt)). | 19 | ~22.077 | Attacker keeps `396.394 − 380.000 = 16.394 WBNB`. |
 
@@ -270,7 +269,7 @@ sequenceDiagram
     end
 
     rect rgb(255,243,224)
-    Note over A,T: Step 3 — burn loop (~280 iterations)
+    Note over A,T: Step 3 — burn loop (93 iterations)
     loop while SHEEP.balanceOf(pair) > 2
         A->>T: burn(balanceOf(this))
         T->>T: _rOwned[A] -= v (t-units!)#59; _tTotal -= v#59; _rTotal unchanged
@@ -345,12 +344,12 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph Before["Before burn loop (Stage 1)"]
-        B["reserveSHEEP = 2.797<br/>reserveWBNB = 418.471<br/>price ≈ 149.6 WBNB/SHEEP<br/>k ≈ 1.17e21"]
+        B["reserveSHEEP = 2.797<br/>reserveWBNB = 418.471<br/>price ≈ 149.6 WBNB/SHEEP<br/>k ≈ 1.17e39 (raw)"]
     end
     subgraph After["After burn loop + sync() (Stage 3)"]
-        Aa["reserveSHEEP = 1 wei<br/>reserveWBNB = 418.471 (unchanged)<br/>price ≈ 4.18e20 WBNB/SHEEP<br/>k ≈ 4.18e20 (one side annihilated)"]
+        Aa["reserveSHEEP = 1 wei<br/>reserveWBNB = 418.471 (unchanged)<br/>price ≈ 4.18e20 WBNB/SHEEP<br/>k ≈ 4.18e20 (raw, one side annihilated)"]
     end
-    Before -->|"~280 burn() calls distort balanceOf,<br/>no SHEEP transferred to the pair"| After
+    Before -->|"93 burn() calls shrink balanceOf,<br/>no SHEEP leaves the pair"| After
     After -->|"sell 18 wei SHEEP into the<br/>SHEEP-empty pool"| Drain(["Attacker pulls ~396.4 WBNB<br/>(nearly the whole WBNB reserve)"])
 
     style Aa fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -451,8 +450,7 @@ token-generator `CoinToken`, and the incident references are the BlockSec alerts
 name the unit mismatch in `_burn()` but publish no code. The code fix is ours. It follows the
 token's own reflection arithmetic (`deliver()` and `_reflectFee()` take `tAmount * currentRate` off
 `_rOwned` and `_rTotal`), and adds the `_tOwned` debit that remediation item 1 leaves out, so an
-excluded burner's `balanceOf` also drops. The trace shows 93 `burn` calls in the original attack,
-not ~280 as the walkthrough above says.
+excluded burner's `balanceOf` also drops.
 
 **Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
 is compiled with the on-chain contract's exact compiler settings (v0.8.2, 200 runs) and etched over

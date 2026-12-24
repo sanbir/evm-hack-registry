@@ -55,8 +55,8 @@ The attacker:
 
 1. **Flash-borrows 40 WBNB** from DODO's `DPP` pool.
 2. **Repeatedly buys 1.3M SLURPY** from the pool (16 rounds) while, between buys, feeding the contract 100k
-   SLURPY at a time so its `BuyOrSell` keeps **selling 100k SLURPY into the pool for BNB** — done **194 times**,
-   driving the internal `counter` up to the `timeToSlurp = 200` threshold. The contract quietly accrues
+   SLURPY at a time so its `BuyOrSell` keeps **selling 100k SLURPY into the pool for BNB** — done **188 times**,
+   driving the internal `counter` from 12 up to the `timeToSlurp = 200` threshold. The contract quietly accrues
    **28.66 BNB**.
 3. When `counter` hits 200, the next `BuyOrSell` flips to **`swapEthForTokens`** and spends the contract's
    28.66 BNB to buy 2.78M SLURPY (sent to the owner) and **burn 2.64M** of it — and this fires **reentrantly
@@ -180,7 +180,7 @@ pool's price.** SlurpyCoin does exactly that, and hands the trigger to anyone:
    `swapEthForTokens` route through PancakeSwap at the current price. The attacker first skews that price
    (by cornering SLURPY) and then lets the contract trade at the skewed price.
 3. **`counter`/`timeToSlurp` is a free reserve pump the attacker can schedule.** By firing the cheap "sell"
-   path 194 times the attacker (a) loads the contract with 28.66 BNB and (b) winds `counter` up to 200, so
+   path 188 times the attacker (a) loads the contract with 28.66 BNB and (b) winds `counter` from 12 up to 200, so
    the *next* fire is the expensive **buy-back-and-burn**. The attacker then triggers that fire **reentrantly,
    in the middle of its own large SLURPY→WBNB sell**, so the contract dumps 28.66 BNB *into* the pool — pushing
    the WBNB reserve from 32.67 → 61.33 — exactly while the attacker is selling SLURPY for that WBNB.
@@ -214,7 +214,7 @@ events in [output.txt](output.txt).
 |---|------|---------------:|-------------:|--------|
 | 0 | **Initial** ([output.txt:33](output.txt)) | 16,796,897.21 | 10.9657 | Honest pool. |
 | 1 | **Flash loan**: borrow 40 WBNB from DODO `DPP` | 16,796,897.21 | 10.9657 | Working capital acquired. |
-| 2 | **Cycle loop** (16× buy 1.3M SLURPY + 194× contract self-sells of 100k SLURPY) | ~5,957,273 | ~32.67 ([output.txt:12117](output.txt)) | Attacker corners SLURPY; contract self-sells dump SLURPY in & pull BNB out → contract holds **28.66 BNB**; `counter` reaches 200. |
+| 2 | **Cycle loop** (16× buy 1.3M SLURPY + 188× contract self-sells of 100k SLURPY) | ~5,957,273 | ~32.67 ([output.txt:12117](output.txt)) | Attacker corners SLURPY; contract self-sells dump SLURPY in & pull BNB out → contract holds **28.66 BNB**; `counter` reaches 200. |
 | 3 | **Attacker sells 574,574 SLURPY** → triggers reentrant `BuyOrSell` (now buy-back path) | — | — | Sell of SLURPY *also* trips the contract-balance gate mid-swap. |
 | 3a | ↳ contract `swapEthForTokens(28.66 BNB)`: buys 2,779,946 SLURPY → owner, **burns 2,640,949** ([output.txt:12153-12171](output.txt)) | 3,177,326 | **61.33** ([output.txt:12165](output.txt)) | ⚠️ Contract pumps 28.66 BNB **into** the pool, WBNB reserve nearly doubles, mid-attacker-sell. |
 | 3b | ↳ attacker's sell completes: receives **9.2113 WBNB** ([output.txt:12191-12203](output.txt)) | 3,740,246 | 52.12 | Attacker sells at the inflated WBNB reserve. |
@@ -344,14 +344,15 @@ flowchart TD
 
 - **40 WBNB flash loan** — working capital to corner the pool and cover the cycle; the pool only had ~11
   WBNB initially, so the attacker also *injects* WBNB by buying, then recovers it.
-- **16 outer × ~15 inner cycles** — sized so the contract self-sells fire **194 times**, pushing `counter`
-  from its on-chain start to exactly `timeToSlurp = 200`, so the **next** `BuyOrSell` is the buy-back-and-burn.
+- **16 outer × ~15 inner cycles** — sized so the contract self-sells fire **188 times**, pushing `counter`
+  from 12, its value at the fork block, to exactly `timeToSlurp = 200`, so the **next** `BuyOrSell` is the buy-back-and-burn. (The
+  trace has 194 self-sells in all; the last 6 fire after the buy-back, during the final sells.)
 - **100,000 SLURPY per transfer** — exactly `numTokensToSell`, the minimum to trip the `BuyOrSell` gate each
   cycle while loading the contract with BNB.
 - **1.3M SLURPY corner buys** — large enough to make SLURPY scarce in the pool (corner-buy cost climbs
   0.92 → 5.87 WBNB) so the contract's self-sells return more BNB and the later pump is more violent.
 - **574,574 SLURPY first sell** — the sell that, combined with the fee-accrued contract balance, trips the
-  200th `BuyOrSell`, firing the 28.66-BNB buy-back-and-burn *while the attacker is selling*.
+  `BuyOrSell` that follows `counter` reaching 200, firing the 28.66-BNB buy-back-and-burn *while the attacker is selling*.
 
 ---
 
@@ -435,9 +436,7 @@ scheduling or speeding up the buy-back, but adds no slippage protection. When `c
 income counted) still swaps all of the contract's BNB with `amountOutMin` 0. `counter` is readable
 from storage, so an attacker can wait for that moment and sandwich the buy-back in one
 transaction: buy, fire the gate with their own transfer, sell. Remediation items 1 and 2 address that
-remaining risk. One correction to the walkthrough
-above: the trace shows 194 self-sells in total, but only 188 of them run before the buy-back
-(`counter` 12 → 200). The rest fire afterwards, during the final sells.
+remaining risk.
 
 **Verified with Foundry.** The patched source ([patch/src/SlurpyCoin.sol](patch/src/SlurpyCoin.sol))
 is compiled with the on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer 200

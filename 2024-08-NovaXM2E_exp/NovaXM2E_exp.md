@@ -47,18 +47,17 @@ Because the staked pool used (`poolId = 0`) has `duration = 0`, the stake has **
 
 The attacker therefore sandwiches their own stake/withdraw:
 
-1. **Flash-borrow** 500,000 USDT and dump it into the NovaX/USDT pair, **crashing the NovaX price**
-   (NovaX now appears cheap → 1 USD buys many NovaX).
-2. **Stake** 40,654 NovaX while the price is depressed. With NovaX cheap, `tokenToUsd` records an
+1. **Flash-borrow** 500,000 USDT and buy NovaX with it, **pumping the NovaX price** from about 1.75 to
+   about 21.6 USDT.
+2. **Stake** half of the bought NovaX, 40,654, while the price is pumped. `tokenToUsd` records an
    **inflated** stored value of **877,910 USD** for those tokens.
-3. **Buy NovaX back** from the pair, **restoring (over-shooting) the NovaX price** (NovaX now
-   expensive → 1 USD buys few NovaX).
-4. **Withdraw** the stake. `usdToToken` converts the stored 877,910 USD back into tokens at the
-   *restored* high price, paying out **124,973 NovaX** — three times what was staked.
+3. **Sell the other 40,654 NovaX** into the pair, which **drops the NovaX price** to about 7.0 USDT.
+4. **Withdraw** the stake. `usdToToken` converts the stored 877,910 USD back into tokens at the *lower*
+   price, paying out **124,973 NovaX** — three times what was staked.
 5. **Dump** the extra NovaX and the rest of the position back into the pair for USDT, repay the flash
    loan, and keep the difference.
 
-The contract effectively buys NovaX from the attacker at the low price and sells it back at the high
+The contract effectively credits the attacker's NovaX at a high price and pays it back in NovaX at a low
 price within one transaction. Net profit: **25,223.19 USDT**, drawn out of the staking contract's
 NovaX reserves.
 
@@ -91,8 +90,8 @@ On-chain state at the fork block (read from the trace):
 |---|---|
 | `oracle.typeConvert` | **2 ("only pancake")** — price = NovaX/USDT pair reserve ratio |
 | Oracle `pairAddress` | `0x05a911…` (NovaX/USDT PancakeSwap pair) |
-| NovaX/USDT pair reserves (pre-attack) | 198,380 NovaX / 113,649 USDT *(reserves shift heavily during the attack)* |
-| NovaX held by `TokenStake` (payout reserve) | ~1,587,299 NovaX |
+| NovaX/USDT pair reserves (pre-attack) | 198,380 USDT / 113,649 NovaX, about 1.75 USDT per NovaX *(reserves shift heavily during the attack)* |
+| NovaX held by `TokenStake` (payout reserve) | 1,546,645 NovaX |
 | Pool used by attacker | `poolId = 0` → `duration = 0` → `unlockTime = 0` (no lock) |
 
 The `Oracle` source ships with a default `typeConvert = 1` (the *fixed* internal-swap rate from
@@ -198,7 +197,7 @@ single swap can move arbitrarily within one transaction. Three design facts comp
    same manipulable pair. The attacker controls the price at *each* of those two moments
    independently, in the same transaction.
 2. **The USD valuation is frozen at deposit but redeemed at the current price.** Staking at a
-   *depressed* NovaX price mints an *inflated* stored USD value; withdrawing at a *restored* price
+   *pumped* NovaX price records an *inflated* USD value; withdrawing after the price has dropped
    turns that inflated USD value into *more tokens* than were deposited. The asymmetry between the two
    prices is pure profit.
 3. **Pool 0 has no lock (`duration = 0 ⇒ unlockTime = 0`).** This collapses the entire stake→withdraw
@@ -207,11 +206,11 @@ single swap can move arbitrarily within one transaction. Three design facts comp
 
 Mechanically (numbers verified against the trace):
 
-> **Stake:** at the depressed price, `convertUsdBalanceDecimalToTokenDecimal(1e6) = 46,308`
-> (i.e. 1 USD ≈ 46,308 token-units worth, NovaX very cheap), so staking 40,654 NovaX records
+> **Stake:** at the pumped price, `convertUsdBalanceDecimalToTokenDecimal(1e6) = 46,308`
+> (1 USD buys only 0.0463 NovaX, so 1 NovaX ≈ 21.6 USD), so staking 40,654 NovaX records
 > `totalValueStakeUsd = 1e6 × 40,654e18 / 46,308 = 877,910 USD`.
 >
-> **Withdraw:** at the restored price, the same oracle is re-queried with the stored 877,910 USD and
+> **Withdraw:** at the lower price (1 NovaX ≈ 7.0 USD), the same oracle is re-queried with the stored 877,910 USD and
 > returns `usdToToken = 877,910 × tokenReserve/stableReserve = 124,973 NovaX`.
 >
 > The contract paid out **124,973 NovaX for a 40,654 NovaX deposit — a 3.07× multiplier** funded
@@ -229,7 +228,7 @@ combined with an unprotected AMM oracle — a known critical anti-pattern.
 - A staking pool with **no lock period** so stake and withdraw fit in one transaction. Pool 0
   (`duration = 0`) satisfies this.
 - The `TokenStake` contract must hold enough NovaX to pay the inflated withdrawal (it held
-  ~1.59M NovaX; the payout was 124,973 NovaX).
+  ~1.55M NovaX before the stake; the payout was 124,973 NovaX).
 - Liquidity to swing the NovaX/USDT pair both ways and back — supplied here by a **flash swap** of
   500,000 USDT from the USDT/USDC pair, so **zero up-front capital** is required.
 
@@ -242,12 +241,12 @@ in [output.txt](output.txt). Token amounts are 18-decimal; "NovaX/USDT pair" is 
 
 | # | Step | NovaX/USDT pair state | Effect |
 |---|------|-----------------------|--------|
-| 0 | **Flash-borrow** 500,000 USDT from the USDT/USDC pair `0x7EFa…` ([output.txt:46-52](output.txt)) | NovaX 198,380 / USDT 113,649 *(pre-swap)* | Attacker holds 500,000 USDT, owes ~501,253 back. |
-| 1 | **Swap 500,000 USDT → 81,308 NovaX** (USDT into the pair) ([output.txt:61-96](output.txt)) | NovaX **32,340** / USDT **698,380** | NovaX price **crashed**: pair now token-scarce, USDT-rich. |
+| 0 | **Flash-borrow** 500,000 USDT from the USDT/USDC pair `0x7EFa…` ([output.txt:46-52](output.txt)) | NovaX 113,649 / USDT 198,380 *(pre-swap)* | Attacker holds 500,000 USDT, owes ~501,253 back. |
+| 1 | **Swap 500,000 USDT → 81,308 NovaX** (USDT into the pair) ([output.txt:61-96](output.txt)) | NovaX **32,340** / USDT **698,380** | NovaX price **pumped** from ~1.75 to ~21.6 USDT: the pair is short of NovaX and rich in USDT. |
 | 2 | **Stake 40,654 NovaX into pool 0** ([output.txt:106-141](output.txt)). Oracle `convert(1e6)=46,308` ⇒ `totalValueStakeUsd = 877,910 USD` (storage slot `…080e`) | unchanged | Inflated USD value locked in; `unlockTime = 0`. |
-| 3 | **Swap 40,654 NovaX → 299,840 USDT** (sell remaining NovaX back) ([output.txt:149-184](output.txt)) | NovaX **398,539** / USDT **56,733** | NovaX price **restored/over-shot**: pair now token-rich, USDT-scarce. |
+| 3 | **Swap 40,654 NovaX → 299,840 USDT** (sell the other half) ([output.txt:149-184](output.txt)) | NovaX **56,733** / USDT **398,539** | NovaX price **drops** to ~7.0 USDT. The token taxes the sell 40%: 24,392 NovaX reach the pair, 16,262 go to `0xb45Fe3…`. |
 | 4 | **`withdraw(692)`** ([output.txt:187-217](output.txt)). Oracle `convert(877,910 USD)=124,973 NovaX` ⇒ pays out **124,973 NovaX** | unchanged | Contract returns **3.07×** the staked tokens. |
-| 5 | **Swap 124,973 NovaX → 226,635 USDT** (dump the windfall) ([output.txt:225-260](output.txt)) | NovaX **171,903** / USDT **131,717** | Converts the extra NovaX to USDT. |
+| 5 | **Swap 124,973 NovaX → 226,635 USDT** (dump the windfall) ([output.txt:225-260](output.txt)) | NovaX **131,717** / USDT **171,903** | Converts the NovaX to USDT; again 40% (49,989 NovaX) goes to `0xb45Fe3…`. |
 | 6 | **Repay flash swap** — transfer **501,253.13 USDT** back to `0x7EFa…` ([output.txt:261-278](output.txt)) | — | Loan + 0.25% fee repaid. |
 | 7 | **Final balance** ([output.txt:279-281](output.txt)) | — | Attacker USDT = **25,223.19** (profit). |
 
@@ -255,27 +254,27 @@ in [output.txt](output.txt). Token amounts are 18-decimal; "NovaX/USDT pair" is 
 
 | Moment | Pair reserves (NovaX / USDT) | `convertUsdBalanceDecimalToTokenDecimal(1e6)` | Interpretation |
 |---|---|---|---|
-| **Stake** (after USDT dump) | 32,340 / 698,380 | **46,308** | NovaX dirt-cheap → small USD/token → records *huge* stored USD value |
-| **Withdraw** (after buy-back) | 56,733 / 398,539 | **142,361** *(implied)* | NovaX expensive → stored USD buys *more* tokens back |
+| **Stake** (after the 500,000 USDT buy) | 32,340 / 698,380 | **46,308** | 1 NovaX ≈ 21.6 USDT → the stake records a *huge* USD value |
+| **Withdraw** (after selling the other half) | 56,733 / 398,539 | **142,353** *(implied)* | 1 NovaX ≈ 7.0 USDT → the stored USD buys *more* tokens back |
 
 > Staking 40,654 NovaX recorded **877,910 USD**; that USD redeemed for **124,973 NovaX** at withdrawal.
 > Net NovaX siphoned from the staking contract: **84,319 NovaX**, monetised to **25,223 USDT** after
-> swap slippage, the 0.5% NovaX transfer tax (paid to `0xb45Fe3…`), and the flash-loan fee.
+> swap slippage, the 40% NovaX sell tax (paid to `0xb45Fe3…`), and the flash-loan fee.
 
 ### Profit accounting (USDT)
 
 | Direction | Amount (USDT) |
 |---|---:|
 | Flash-borrowed | 500,000.00 |
-| Received — sell of staked NovaX (step 3) | 299,840.55 |
-| Received — sell of withdrawal windfall (step 5) | 226,635.77 |
-| **Total USDT in hand before repay** | **1,026,476.32** |
-| Repaid — flash swap + 0.25% fee (step 6) | 501,253.13 |
-| Returned to pair (capital that came from borrowed funds, net) | — |
+| Spent — buy 81,308 NovaX (step 1) | −500,000.00 |
+| Received — sell of the unstaked half (step 3) | 299,840.55 |
+| Received — sell of the withdrawn NovaX (step 5) | 226,635.77 |
+| **USDT in hand before repay** | **526,476.33** |
+| Repaid — flash swap + 0.25% fee (step 6) | −501,253.13 |
 | **Net profit** | **+25,223.19** |
 
 The profit equals the NovaX the staking contract overpaid (84,319 NovaX) converted to USDT, minus AMM
-slippage, the NovaX 0.5% sell tax, and the flash-loan fee — matching the trace's final attacker
+slippage, the 40% NovaX sell tax, and the flash-loan fee — matching the trace's final attacker
 balance of **25,223.193129471138 USDT** to the wei.
 
 ---
@@ -294,37 +293,37 @@ sequenceDiagram
     participant TS as TokenStake
     participant OR as "Oracle (typeConvert=2)"
 
-    Note over NP: Initial 198,380 NovaX / 113,649 USDT
+    Note over NP: Initial 113,649 NovaX / 198,380 USDT
 
     A->>FP: flash-swap 500,000 USDT (pancakeCall)
     FP-->>A: 500,000 USDT (must repay ~501,253)
 
     rect rgb(255,235,238)
-    Note over A,NP: Step 1 — crash NovaX price
+    Note over A,NP: Step 1 — pump the NovaX price
     A->>R: swap 500,000 USDT -> NovaX
     R->>NP: swap()
     NP-->>A: 81,308 NovaX
-    Note over NP: 32,340 NovaX / 698,380 USDT  (NovaX cheap)
+    Note over NP: 32,340 NovaX / 698,380 USDT  (NovaX ~21.6 USDT)
     end
 
     rect rgb(255,243,224)
-    Note over A,OR: Step 2 — stake at depressed price
+    Note over A,OR: Step 2 — stake at the pumped price
     A->>TS: stake(0, 40,654 NovaX)
     TS->>OR: convertUsdBalanceDecimalToTokenDecimal(1e6)
     OR->>NP: getReserves()
-    OR-->>TS: 46,308  (1 USD ~ 46,308 units)
+    OR-->>TS: 46,308  (1 NovaX ~ 21.6 USD)
     Note over TS: stores totalValueStakeUsd = 877,910 USD<br/>unlockTime = 0 (pool 0, no lock)
     end
 
     rect rgb(232,245,233)
-    Note over A,NP: Step 3 — restore/over-shoot NovaX price
+    Note over A,NP: Step 3 — sell the other half, the price drops
     A->>R: swap 40,654 NovaX -> 299,840 USDT
     R->>NP: swap()
-    Note over NP: 398,539 NovaX / 56,733 USDT  (NovaX expensive)
+    Note over NP: 56,733 NovaX / 398,539 USDT  (NovaX ~7.0 USDT)
     end
 
     rect rgb(227,242,253)
-    Note over A,OR: Step 4 — withdraw at restored price
+    Note over A,OR: Step 4 — withdraw at the lower price
     A->>TS: withdraw(692)
     TS->>OR: convertUsdBalanceDecimalToTokenDecimal(877,910 USD)
     OR->>NP: getReserves()
@@ -345,17 +344,17 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    S0["Stage 0 - Initial<br/>NovaX/USDT pair: 198,380 / 113,649<br/>oracle price 'normal'"]
-    S1["Stage 1 - After USDT dump<br/>pair: 32,340 NovaX / 698,380 USDT<br/>NovaX CHEAP (oracle 1e6 -> 46,308)"]
+    S0["Stage 0 - Initial<br/>pair: 113,649 NovaX / 198,380 USDT<br/>NovaX ~1.75 USDT"]
+    S1["Stage 1 - After the USDT buy<br/>pair: 32,340 NovaX / 698,380 USDT<br/>NovaX ~21.6 USDT (oracle 1e6 -> 46,308)"]
     S2["Stage 2 - Stake 40,654 NovaX<br/>stored totalValueStakeUsd = 877,910 USD<br/>unlockTime = 0 (no lock)"]
-    S3["Stage 3 - After NovaX buy-back<br/>pair: 398,539 NovaX / 56,733 USDT<br/>NovaX EXPENSIVE"]
+    S3["Stage 3 - After selling the other half<br/>pair: 56,733 NovaX / 398,539 USDT<br/>NovaX ~7.0 USDT"]
     S4["Stage 4 - withdraw(692)<br/>877,910 USD -> 124,973 NovaX paid out<br/>3.07x the deposit"]
     S5["Stage 5-6 - dump windfall + repay<br/>+25,223.19 USDT profit"]
 
     S0 -->|"swap 500k USDT in"| S1
-    S1 -->|"stake at low price"| S2
-    S2 -->|"swap NovaX out (price up)"| S3
-    S3 -->|"withdraw stored USD at high price"| S4
+    S1 -->|"stake at the pumped price"| S2
+    S2 -->|"sell 40,654 NovaX (price down)"| S3
+    S3 -->|"withdraw stored USD at the lower price"| S4
     S4 -->|"sell NovaX, repay flash loan"| S5
 
     style S2 fill:#fff3e0,stroke:#ef6c00
@@ -367,11 +366,11 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    subgraph Stake["At STAKE (NovaX cheap)"]
-        ST["deposit 40,654 NovaX<br/>price: 1 NovaX ~ 0.046 USD wait... cheap<br/>stored value = 877,910 USD"]
+    subgraph Stake["At STAKE (NovaX pumped)"]
+        ST["deposit 40,654 NovaX<br/>1 NovaX ~ 21.6 USD<br/>stored value = 877,910 USD"]
     end
-    subgraph Withdraw["At WITHDRAW (NovaX expensive)"]
-        WD["redeem 877,910 USD<br/>price restored<br/>pays 124,973 NovaX"]
+    subgraph Withdraw["At WITHDRAW (NovaX dropped)"]
+        WD["redeem 877,910 USD<br/>1 NovaX ~ 7.0 USD<br/>pays 124,973 NovaX"]
     end
     Stake -->|"same stored USD,<br/>two different spot prices"| Withdraw
     WD -->|"84,319 extra NovaX<br/>from contract reserves"| Profit(["Sell for USDT<br/>+25,223 USDT net"])
@@ -385,12 +384,12 @@ flowchart LR
 ## Why each magic number
 
 - **Flash-borrow 500,000 USDT** ([NovaXM2E_exp.sol:39-40](test/NovaXM2E_exp.sol#L39-L40)): large
-  enough to dominate the NovaX/USDT pair's ~113k-USDT reserve and swing the price hard in both
+  enough to dominate the NovaX/USDT pair's ~198k-USDT reserve and swing the price hard in both
   directions, yet repayable from the proceeds. Repaid as `swapamount * 10_000 / 9_975 + 1000`
   ([:57](test/NovaXM2E_exp.sol#L57)) — the PancakeSwap 0.25% flash-swap fee.
 - **Stake `balance / 2`** ([NovaXM2E_exp.sol:52](test/NovaXM2E_exp.sol#L52)): the attacker stakes half
-  the NovaX bought at the low price; the *other half* is immediately sold to push the price back up
-  before withdrawal. Staking the full balance would leave nothing to move the price with.
+  the NovaX it bought; the *other half* is sold right after to push the price back down
+  before the withdrawal. Staking the full balance would leave nothing to move the price with.
 - **Pool id `0`** ([:52](test/NovaXM2E_exp.sol#L52)): chosen precisely because `duration = 0` ⇒
   `unlockTime = 0`, the only pool that allows same-transaction withdrawal.
 
@@ -457,12 +456,7 @@ cause. The patch removes the principal drain only: reward accrual (`calculateUsd
 the USD value stored at the stake-time spot price, so a stake made at a flash-pumped price still
 accrues rewards on its inflated USD value, and claims, `payDirectCommission` and the Marketplace
 stake value still read the spot oracle. Replacing the oracle with a manipulation-resistant price
-(item 1) is a larger change outside this patch. Corrections to the sections above: the trace shows
-NovaX sells into the pair taxed at 40% (16,262 of each 40,654 NovaX sold go to `0xb45Fe3…`), not
-0.5%; and the price moves the other way from what the TL;DR, walkthrough, diagrams and magic-number notes say. In the
-pair `reserve0` is USDT, so the 500,000 USDT buy pumps NovaX (stake at about 21.6 USDT per NovaX)
-and selling the other half drops it (withdraw at about 7.0), not "crash" then "restore"; the walkthrough's
-step 0, 3 and 5 reserve cells (and the matching diagram notes) have the NovaX and USDT amounts swapped.
+(item 1) is a larger change outside this patch.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/token_stake/TokenStake.sol](patch/src/contracts/token_stake/TokenStake.sol))
 is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces

@@ -2,14 +2,14 @@
 
 > **Vulnerability classes:** vuln/logic/reward-calculation · vuln/oracle/price-manipulation
 
-> One-line: ZABU Finance's MasterChef farm computes rewards-per-share from its **live** SPORE balance, and SPORE is a 6%-fee deflationary token — so an attacker repeatedly deposit/withdraws to bleed the farm's SPORE balance down to **3 wei**, making `accZABUPerShare` explode and letting a tiny legitimate stake harvest the farm's **entire 4.53 billion ZABU** reward reserve.
+> One-line: ZABU Finance's MasterChef farm computes rewards-per-share from its **live** SPORE balance, and SPORE is a 6%-fee deflationary token — so an attacker repeatedly deposit/withdraws to bleed the farm's SPORE balance down to **3 wei**, making `accRewardPerShare` explode and letting a tiny legitimate stake harvest the farm's **entire 4.53 billion ZABU** reward reserve.
 
 > **Reproduction:** the PoC compiles & runs in an isolated Foundry project at
 > [this project folder](.). Full verbose trace: [output.txt](output.txt).
 > Verified vulnerable token source: [SPORE.sol](sources/SPORE_6e7f5C/SPORE.sol).
-> The ZABU MasterChef (`0xf61b…`) source was not verified on-chain; its behavior is
-> reconstructed directly from the on-chain trace (a textbook un-modified SushiSwap
-> MasterChef that uses `lpToken.balanceOf(address(this))` as `lpSupply`).
+> The farm (`0xf61b…`) is verified on Snowtrace as `ZABUFarm` (solc 0.6.12, optimizer
+> off): [ZABUFarm.sol](patch/verified/ZABUFarm.sol). It is a SushiSwap-style MasterChef that uses
+> `lpToken.balanceOf(address(this))` as `lpSupply`.
 
 ---
 
@@ -18,14 +18,14 @@
 | | |
 |---|---|
 | **Loss** | **4,526,636,431 ZABU** drained from the farm, dumped for **+1,089.39 WAVAX** net profit (≈ $70K at the time) |
-| **Vulnerable contract** | ZABU `MasterChef` farm — [`0xf61b4f980A1F34B55BBF3b2Ef28213Efcc6248C4`](https://snowtrace.io/address/0xf61b4f980A1F34B55BBF3b2Ef28213Efcc6248C4) (pid **38** = SPORE pool) |
+| **Vulnerable contract** | `ZABUFarm` (MasterChef-style farm) — [`0xf61b4f980A1F34B55BBF3b2Ef28213Efcc6248C4`](https://snowtrace.io/address/0xf61b4f980A1F34B55BBF3b2Ef28213Efcc6248C4) (pid **38** = SPORE pool) |
 | **Enabling token** | SPORE (`Spore.Finance`, 6% fee-on-transfer) — [`0x6e7f5C0b9f4432716bDd0a77a3601291b9D9e985`](https://snowtrace.io/address/0x6e7f5C0b9f4432716bDd0a77a3601291b9D9e985#code) |
 | **Reward token (stolen)** | ZABU — [`0xDd453dBD253fA4E5e745047d93667Ce9DA93bbCF`](https://snowtrace.io/address/0xDd453dBD253fA4E5e745047d93667Ce9DA93bbCF) |
 | **Pools touched** | Pangolin SPORE/WAVAX `0x0a63179a8838b5729E79D239940d7e29e40A0116`; Pangolin SPORE/PNG `0xad24a72ffE0466399e6F69b9332022a71408f10b` (flash-swap sources) |
 | **Router** | Pangolin Router `0xE54Ca86531e17Ef3616d22Ca28b0D458b6C89106` |
 | **Attacker** | EOA `0xC5bf657eF53e3F61f1a8a07A3c7b3F4271e4D5db` (per SlowMist); helper contract created in PoC via `create2` |
 | **Chain / fork block / date** | Avalanche C-Chain / **4,177,751** / Sept 12, 2021 |
-| **Compilers** | SPORE: Solidity **v0.7.6** (optimizer 1, 200 runs); Pangolin pairs / PNG: v0.5.16; PoC harness: ^0.8.10 |
+| **Compilers** | ZABUFarm: Solidity **v0.6.12** (optimizer off); SPORE: Solidity **v0.7.6** (optimizer 1, 200 runs); Pangolin pairs / PNG: v0.5.16; PoC harness: ^0.8.10 |
 | **Bug class** | Accounting integrity — MasterChef reward-per-share derived from manipulable live LP-token balance + fee-on-transfer mismatch |
 
 ---
@@ -36,7 +36,7 @@ ZABU Finance ran a standard SushiSwap-style **MasterChef** farm. For each pool, 
 reward accumulator is updated as
 
 ```
-accZABUPerShare += (zabuReward * 1e12) / lpSupply
+accRewardPerShare += (reward * 1e12) / lpSupply
 ```
 
 where the MasterChef reads `lpSupply = lpToken.balanceOf(address(this))` **at the moment of the
@@ -47,17 +47,18 @@ Pool **38** accepted **SPORE**, a deflationary token that charges **6% on every 
 Two independent flaws compose:
 
 1. **Deposit/withdraw accounting mismatch.** The farm credits `user.amount += _amount` (the *stated*
-   amount) and on withdrawal sends `_amount` back, but each SPORE transfer through the farm loses
-   6%. So an attacker can `deposit(x)` then `withdraw(x)` in a loop: the farm's recorded liabilities
-   stay fixed while its **actual SPORE balance bleeds ~12% per round-trip** (6% in, 6% out). After a
+   amount) and on withdrawal sends `_amount` back, but only 94% of a deposit
+   arrives. So an attacker can `deposit(x)` then `withdraw(x)` in a loop: the farm's recorded liabilities
+   stay fixed while its **actual SPORE balance drops by about 6% of `x` per round-trip** (it receives
+   `0.94·x` and sends out `x`), with `x` far larger than the farm's own balance. After a
    handful of cycles the farm's SPORE balance — i.e. `lpSupply` — collapses from **383,898 SPORE to 3
    wei**.
 
-2. **`accZABUPerShare` derives from that collapsed balance.** With `lpSupply ≈ 0`, the divisor in
-   the accumulator update becomes minuscule, so `accZABUPerShare` blows up to an astronomical value.
+2. **`accRewardPerShare` derives from that collapsed balance.** With `lpSupply ≈ 0`, the divisor in
+   the accumulator update becomes minuscule, so `accRewardPerShare` blows up to an astronomical value.
 
 The attacker had earlier parked a tiny **legitimate** SPORE stake in the same pool. When that stake
-finally harvests, `pending = user.amount * accZABUPerShare / 1e12` is computed against the inflated
+finally harvests, `pending = user.amount * accRewardPerShare / 1e12` is computed against the inflated
 accumulator and pays out the farm's **entire ZABU treasury — 4,526,636,431 ZABU**. The attacker
 swaps the ZABU for WAVAX and walks away with **+1,089.39 WAVAX** of pure profit, after fully
 repaying the Pangolin flash-swaps that funded the loop.
@@ -83,16 +84,17 @@ holder that sends `x` SPORE delivers only `0.94·x` to the recipient. This is th
 whole attack hinges on: **`SPORE.balanceOf(farm)` shrinks every time SPORE moves in or out of the
 farm.**
 
-**ZABU MasterChef (`0xf61b…`, pid 38)** is an un-modified MasterChef clone. From the trace, each
+**`ZABUFarm` (`0xf61b…`, pid 38)** is a MasterChef clone. Each
 `deposit`/`withdraw`:
-- calls `updatePool(38)`, which mints/streams ZABU into the farm and does
-  `accZABUPerShare += reward·1e12 / SPORE.balanceOf(farm)`;
+- calls `updatePool(38)`, which does `accRewardPerShare += reward·1e12 / SPORE.balanceOf(farm)`. It
+  mints nothing: `safeTokenTransferReward()` checks that the farm holds enough ZABU and pays an extra
+  25% of the reward out of it, 15% to the dev address and 10% to the community address;
 - on deposit, pulls SPORE via `transferFrom` and credits `user.amount += _amount` (the argument,
   **not** the net amount received);
-- on withdraw, sends `user.amount`-worth of SPORE back and pays `pending` ZABU.
+- on withdraw, sends `_amount` SPORE back and pays `pending` ZABU.
 
 Critically the farm pays its ZABU rewards out of a **pre-funded balance it holds** — at the fork
-block it custodied **4,526,637,643 ZABU** ([output.txt:150](output.txt)) — and `safeZABUTransfer`
+block it custodied **4,526,637,643 ZABU** ([output.txt:150](output.txt)) — and `safeTokenTransfer`
 caps a payout at "whatever ZABU the farm currently holds." So an inflated `pending` simply drains the
 whole reserve rather than reverting.
 
@@ -124,26 +126,32 @@ function _getTValues(uint256 tAmount) private pure returns (uint256, uint256) {
 The trace shows this directly: when the farm `transferFrom`s `2,999,659,059…` SPORE from the
 attacker, only `2,819,679,515…` is delivered (a 6% haircut)
 ([output.txt:166-167](output.txt)). When the farm later `transfer`s the same `_amount` back, again
-only 94% arrives ([output.txt:189-190](output.txt)). The farm's SPORE balance is the casualty of
-both legs.
+only 94% arrives ([output.txt:189-190](output.txt)). The fee on the way in is the farm's loss: it was
+credited as if it had arrived. The fee on the way out is the attacker's.
 
-### 2. ZABU MasterChef — `lpSupply` taken from the live balance (the bug)
+### 2. `ZABUFarm` — `lpSupply` taken from the live balance, deposits credited by argument (the bug)
 
-The ZABU farm is the canonical MasterChef. The two offending lines (reconstructed; identical to every
-SushiSwap MasterChef fork, and consistent with the trace's behavior) are:
+The offending lines, from the verified source
+([ZABUFarm.sol:733-782](patch/verified/ZABUFarm.sol#L733-L782), shortened):
 
 ```solidity
-// ZABU MasterChef.updatePool(_pid)  —  0xf61b…  (un-verified on-chain; standard MasterChef)
-uint256 lpSupply = pool.lpToken.balanceOf(address(this));   // ⚠️ live, manipulable balance
-if (lpSupply == 0) { pool.lastRewardBlock = block.number; return; }
-uint256 zabuReward = multiplier * zabuPerBlock * pool.allocPoint / totalAllocPoint;
-pool.accZABUPerShare += zabuReward * 1e12 / lpSupply;        // ⚠️ divisor → 0 inflates the accumulator
+function updatePool(uint256 _pid) public {
+    ...
+    uint256 lpSupply = pool.lpToken.balanceOf(address(this));   // ⚠️ live, manipulable balance
+    if (lpSupply == 0) { pool.lastRewardBlock = block.number; return; }
+    uint256 multiplier = getMultiplier(pool.lastRewardBlock, block.number);
+    uint256 reward = multiplier.mul(rewardPerBlock).mul(pool.allocPoint).div(totalAllocPoint);
+    safeTokenTransferReward(reward);                            // 15% dev + 10% community share
+    pool.accRewardPerShare = pool.accRewardPerShare.add(reward.mul(1e12).div(lpSupply)); // ⚠️ tiny divisor inflates it
+    pool.lastRewardBlock = block.number;
+}
 
-// ZABU MasterChef.deposit(_pid, _amount)
-updatePool(_pid);
-// pending paid out of the farm's held ZABU
-pool.lpToken.safeTransferFrom(msg.sender, address(this), _amount);
-user.amount = user.amount + _amount;                        // ⚠️ credits stated amount, not net-of-fee
+function deposit(uint256 _pid, uint256 _amount) public {
+    ...
+    pool.lpToken.safeTransferFrom(address(msg.sender), address(this), _amount);
+    user.amount = user.amount.add(_amount);                     // ⚠️ credits the stated amount, not net-of-fee
+    user.rewardDebt = user.amount.mul(pool.accRewardPerShare).div(1e12);
+}
 ```
 
 Two assumptions break at once:
@@ -160,7 +168,7 @@ Two assumptions break at once:
 > **A MasterChef must never treat a fee-on-transfer token's live `balanceOf` as the authoritative
 > share supply.** SPORE's 6% transfer fee lets an attacker make the farm's recorded liabilities and
 > its actual token balance diverge without limit. Because the reward accumulator divides by that
-> shrinking balance, the attacker manufactures an unbounded `accZABUPerShare` and redeems it against a
+> shrinking balance, the attacker manufactures an unbounded `accRewardPerShare` and redeems it against a
 > stake they pre-positioned — converting the farm's entire reward treasury into their own.
 
 The composition of design decisions:
@@ -185,7 +193,7 @@ The composition of design decisions:
   its own balance (4.53B ZABU held).
 - SPORE is fee-on-transfer (always true — fee is a hard-coded 6%).
 - The attacker needs an existing **small legitimate stake** in the pool to harvest against the
-  inflated accumulator. The PoC seeds this with `depositSPORE()` (≈357 SPORE net) one step before the
+  inflated accumulator. The PoC seeds this with `depositSPORE()` (380 SPORE credited, ≈357 received) one step before the
   loop ([ZABU_exp.sol:34-45](test/ZABU_exp.sol#L34-L45)).
 - Working SPORE to run the deposit/withdraw collapse loop. The PoC sources it **flash-loan-style**
   via two nested Pangolin flash-swaps (`PangolinPair1.swap` → `pangolinCall` → `PangolinPair2.swap`),
@@ -205,14 +213,14 @@ finally harvests.
 | # | Step | What happens | Ground-truth numbers (trace) |
 |---|------|--------------|------------------------------|
 | 0 | **Read state** | Snapshot Pangolin reserves; farm holds 4.53B ZABU, 383,898 SPORE | Pair1 2.117M SPORE/5,220 WAVAX; Pair2 66,963 SPORE/1.069M PNG ([:27-29](output.txt)); farm SPORE 383,898 ([:139](output.txt)) |
-| 1 | **Seed legit stake** — `depositSPORE()` buys SPORE with 1 WAVAX and stakes it | Helper buys 380.0 SPORE (404.2 received pre-buy-fee), stakes; farm credits net 357.2 SPORE | swap out 380.0 SPORE ([:88](output.txt)); `deposit(38, 380.0)` → farm receives 357.2 ([:97-99](output.txt)) |
+| 1 | **Seed legit stake** — `depositSPORE()` buys SPORE with 1 WAVAX and stakes it | Helper buys 380.0 SPORE (404.2 received pre-buy-fee), stakes them; the farm receives 357.2 but credits the full 380.0 | swap out 380.0 SPORE ([:88](output.txt)); `deposit(38, 380.0)` → farm receives 357.2 ([:97-99](output.txt)) |
 | 2 | **roll +900 blocks** | Let emissions accrue for the seeded stake | `roll(4178651)` ([:114](output.txt)) |
 | 3 | **Flash-swap Pair1** — borrow ~2.116M SPORE from SPORE/WAVAX pair | `PangolinPair1.swap(2,116,985 SPORE, 0, …)` triggers `pangolinCall` | swap out 2.116M SPORE ([:118-120](output.txt)) |
 | 4 | **Nested flash-swap Pair2** — inside callback, borrow 1.069M PNG-worth → 1.005M SPORE from SPORE/PNG pair | second `pangolinCall` now holds bulk SPORE to churn | swap out 1.069M SPORE ([:128-130](output.txt)) |
-| 5 | **Collapse loop** — `while(SPORE.balanceOf(farm) > 1000) { deposit(x); withdraw(x); }` | Each round-trip burns ~12% of the farm's SPORE | farm SPORE: 383,898 → 210,073 → 45,529 → 19,929 → 345.8 → 0.0199 → **3 wei** ([:203,246,336,381,426](output.txt)) |
+| 5 | **Collapse loop** — `while(SPORE.balanceOf(farm) > 1000) { deposit(x); withdraw(x); }` | Each round-trip takes about 6% of `x` out of the farm's SPORE | farm SPORE: 383,898 → 210,073 → 45,529 → 19,929 → 345.8 → 0.0199 → **3 wei** ([:203,246,336,381,426](output.txt)) |
 | 6 | **Repay both flash-swaps** | Return PNG to Pair2 and WAVAX to Pair1 with fee | `Sync` Pair2 / Pair1 repaid ([:429-436, tail](output.txt)) |
 | 7 | **roll +1001 blocks** | More emissions accrue — now against `lpSupply ≈ 3 wei` | `roll(4179652)` (tail [output.txt](output.txt)) |
-| 8 | **Harvest** — `withdrawSPORE()` withdraws the seeded 3-wei position | `updatePool` inflates `accZABUPerShare` (÷ ~3 wei); `pending` drains the farm's whole ZABU balance | farm `transfer(helper, 4,526,636,431 ZABU)` ([:546](output.txt)) |
+| 8 | **Harvest** — `withdrawSPORE()` withdraws 3 wei of the seeded position (all the SPORE the farm has left) | `updatePool` inflates `accRewardPerShare` (÷ ~3 wei); `pending` drains the farm's whole ZABU balance | farm `transfer(helper, 4,526,636,431 ZABU)` ([:546](output.txt)) |
 | 9 | **Dump ZABU** — `sellZABU()` swaps all 4.53B ZABU → WAVAX | Sold via ZABU/WAVAX pair `0xe741…` | `swap` out 3,589.39 WAVAX ([tail](output.txt)) |
 
 Net WAVAX after repaying everything and netting the 2,500 WAVAX bankroll the harness pre-funded:
@@ -220,20 +228,20 @@ Net WAVAX after repaying everything and netting the 2,500 WAVAX bankroll the har
 
 ### Why the loop drains the farm
 
-Each iteration: `deposit(x)` sends `x` SPORE in → farm receives `0.94x` (6% fee); `withdraw(x)` sends
-`x` back out of the farm → only `0.94x` leaves, but the farm's *own* balance was debited by the full
-internal transfer and the 6% on the outbound leg is destroyed too. Net effect per round-trip: the
-farm's real SPORE balance falls by roughly 12% while every `user.amount` it records nets to zero
-(deposit then immediate withdraw of the same nominal). The `while` guard
+Each iteration: `deposit(x)` sends `x` SPORE in → the farm receives `0.94x` (6% fee) but books `x`;
+`withdraw(x)` then sends the full `x` out of the farm. Net effect per round-trip: the farm's real SPORE
+balance falls by about 6% of `x`. The first two rounds churn 3.0M and 2.8M SPORE, so each removes about
+170,000 SPORE from a farm that held 383,898, while every `user.amount` it records nets to zero.
+The `while` guard
 ([ZABU_exp.sol:129](test/ZABU_exp.sol#L129)) runs until the farm's SPORE balance is below 1000 wei —
 the trace shows it reaching **3 wei**.
 
 ### Why one tiny stake harvests billions
 
 After the loop, `lpSupply = SPORE.balanceOf(farm) ≈ 3 wei`. The next `updatePool` does
-`accZABUPerShare += zabuReward·1e12 / 3`, an enormous increment. The seeded position's
-`pending = user.amount · accZABUPerShare / 1e12` therefore exceeds the farm's entire ZABU reserve, and
-`safeZABUTransfer` pays out everything the farm holds: **4,526,636,431 ZABU**.
+`accRewardPerShare += reward·1e12 / 3`, an enormous increment. The seeded position's
+`pending = user.amount · accRewardPerShare / 1e12` therefore exceeds the farm's entire ZABU reserve, and
+`safeTokenTransfer` pays out everything the farm holds: **4,526,636,431 ZABU**.
 
 ---
 
@@ -264,7 +272,7 @@ sequenceDiagram
     participant P1 as "Pair SPORE/WAVAX"
     participant P2 as "Pair SPORE/PNG"
     participant S as "SPORE (6% fee)"
-    participant F as "ZABU MasterChef (pid 38)"
+    participant F as "ZABUFarm (pid 38)"
 
     Note over F: "Holds 4.53B ZABU rewards<br/>SPORE balance = 383,898 (= lpSupply)"
 
@@ -289,7 +297,7 @@ sequenceDiagram
     loop "while SPORE.balanceOf(farm) > 1000"
         A->>F: "deposit(38, x)"
         A->>F: "withdraw(38, x)"
-        Note over F: "~12% of SPORE burned each round-trip"
+        Note over F: "farm loses ~6% of x each round-trip"
     end
     Note over F: "SPORE balance: 383,898 -> 3 wei  (lpSupply ~= 0)"
     end
@@ -302,9 +310,9 @@ sequenceDiagram
     end
 
     rect rgb(243,229,245)
-    Note over A,F: "Step 5 — harvest against inflated accZABUPerShare"
-    A->>F: "withdraw(38, 3 wei)  (the seeded stake)"
-    F->>F: "updatePool: accZABUPerShare += reward*1e12 / 3"
+    Note over A,F: "Step 5 — harvest against inflated accRewardPerShare"
+    A->>F: "withdraw(38, 3 wei)  (from the seeded stake)"
+    F->>F: "updatePool: accRewardPerShare += reward*1e12 / 3"
     F-->>A: "pending = 4,526,636,431 ZABU"
     A->>R: "sell 4.53B ZABU -> 3,589 WAVAX"
     end
@@ -318,10 +326,10 @@ sequenceDiagram
 flowchart TD
     Start(["deposit / withdraw on pid 38 — permissionless"]) --> UP["updatePool(38)"]
     UP --> LS{"lpSupply = SPORE.balanceOf(farm)"}
-    LS -->|"normal: 383,898"| Acc1["accZABUPerShare += reward*1e12 / 383,898<br/>(tiny, correct increment)"]
-    LS -->|"after churn: 3 wei"| Acc2["⚠️ accZABUPerShare += reward*1e12 / 3<br/>(astronomical increment)"]
-    Acc2 --> Pend["pending = user.amount * accZABUPerShare / 1e12<br/>≥ entire ZABU reserve"]
-    Pend --> Pay["safeZABUTransfer(user, min(pending, farmBalance))<br/>= 4,526,636,431 ZABU"]
+    LS -->|"normal: 383,898"| Acc1["accRewardPerShare += reward*1e12 / 383,898<br/>(tiny, correct increment)"]
+    LS -->|"after churn: 3 wei"| Acc2["⚠️ accRewardPerShare += reward*1e12 / 3<br/>(astronomical increment)"]
+    Acc2 --> Pend["pending = user.amount * accRewardPerShare / 1e12<br/>≥ entire ZABU reserve"]
+    Pend --> Pay["safeTokenTransfer(user, min(pending, farmBalance))<br/>= 4,526,636,431 ZABU"]
     Pay --> Drain(["Farm reward treasury emptied"])
 
     style Acc2 fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -342,7 +350,7 @@ stateDiagram-v2
     S4: "345.8"
     S5: "0.0199"
     S6: "3 wei  (lpSupply ~= 0)"
-    S0 --> S1: "deposit(x)+withdraw(x)<br/>-6% in, -6% out"
+    S0 --> S1: "deposit(x)+withdraw(x)<br/>receives 0.94x, sends x"
     S1 --> S2: "round-trip"
     S2 --> S3: "round-trip"
     S3 --> S4: "round-trip"
@@ -370,7 +378,7 @@ stateDiagram-v2
 3. **Guard against same-block churn / sandwiching.** Add a per-account deposit→withdraw cooldown, or
    a minimum staking duration, so an attacker cannot collapse the balance and harvest in one
    transaction.
-4. **Bound reward payouts to honest emissions.** `safeZABUTransfer` happily paying out the entire
+4. **Bound reward payouts to honest emissions.** `safeTokenTransfer` happily paying out the entire
    reserve masks the bug; a sanity cap (e.g. `pending` cannot exceed expected emissions since
    `lastRewardBlock`) would have reverted the inflated harvest.
 5. **Maintain a token allow-list / risk review** for which assets a farm accepts; deflationary and
@@ -416,13 +424,8 @@ same. ZABU's own response was operational (rewards set to zero so users could wi
 and farm announced) and no fixed farm source was published, so this code change is ours, following
 that recommendation. Remediation item 2 above (a stored per-pool total instead of
 `balanceOf(address(this))`) would need a new `PoolInfo` field, which shifts every `poolInfo[]`
-entry; once deposits credit only what arrives it is not needed to stop this attack. Correction to
-the sections above: the farm is not unverified. Its source is verified on Snowtrace/Routescan as
-`ZABUFarm` (solc 0.6.12, optimizer off) and recompiles to the deployed runtime apart from the
-metadata hash. Its names differ from the reconstruction (`accRewardPerShare`, `safeTokenTransfer`,
-`pendingRewards`), and `updatePool()` also pays a 25% dev/community share through
-`safeTokenTransferReward()`; the two lines this fix concerns (`lpSupply = balanceOf(address(this))`
-and `user.amount = user.amount.add(_amount)`) are as described.
+entry; once deposits credit only what arrives it is not needed to stop this attack. The verified
+source recompiles to the deployed runtime apart from the metadata hash.
 
 **Verified with Foundry.** The original verified source is
 [patch/verified/ZABUFarm.sol](patch/verified/ZABUFarm.sol), the patched copy
@@ -443,7 +446,7 @@ _shared/run_poc.sh 2021-09-ZABU_exp -vv
 | `test_patched_honestStakeCreditsReceivedAndHarvests` (functionality) | PASS: 380.02 SPORE sent, 357.30 received and credited; after 900 blocks the full position withdraws and harvests 2.14 ZABU, equal to `pendingRewards()` |
 
 The EVM Playground above has no Patched mode for this page: the farm's source is verified on
-Snowtrace/Routescan but not available through the explorer API the Playground uses, so the
+Snowtrace but not available through the explorer API the Playground uses, so the
 Playground has no source view of the farm to patch.
 
 ---

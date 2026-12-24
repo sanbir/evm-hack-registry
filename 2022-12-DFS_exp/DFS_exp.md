@@ -20,7 +20,7 @@
 | **Attacker contract** | `0x87bfd80c2a05ee98cfe188fd2a0e4d70187db137` |
 | **Attack tx** | [`0xcddcb447d64c2ce4b3ac5ebaa6d42e26d3ed0ff3831c08923c53ea998f598a7c`](https://bscscan.com/tx/0xcddcb447d64c2ce4b3ac5ebaa6d42e26d3ed0ff3831c08923c53ea998f598a7c) |
 | **Chain / block / date** | BSC / 24,349,821 / Dec 30, 2022 |
-| **Compiler** | Solidity v0.8.0 (DFS token) |
+| **Compiler** | Solidity v0.8.17 (DFS token) |
 | **Bug class** | Broken ERC20 accounting in fee-on-transfer `_transfer` — missing sender debit when the AMM pair is `from`/`to` and the fee branch is skipped |
 
 ---
@@ -34,7 +34,8 @@ the sender's balance is never debited at all** — yet the recipient is always
 credited at the end of the function
 ([sources/DFS_2B806e/DFS.sol:826-848](sources/DFS_2B806e/DFS.sol#L826-L848)).
 
-That asymmetry is harmless for ordinary `from → to` transfers, but it is fatal
+Transfers that do not touch the pair are debited normally. A buy already leaves the
+pair's DFS balance undiminished, and the flaw is fatal
 when `from == to == pair`: calling `pair.skim(pair)` makes the pair send its own
 excess DFS to itself, and on every such call the pair's DFS balance grows by the
 full excess amount while its stored reserve stays unchanged. Repeating `skim` to
@@ -196,10 +197,10 @@ The DFS/USDT pair has `token0 = DFS`, `token1 = USDT`, so `reserve0 = DFS`,
 | # | Step | Pair DFS balance | Pair USDT balance | DFS reserve0 | Effect |
 |---|------|-----------------:|------------------:|-------------:|--------|
 | 0 | **Flash-swap** 1,462.55 USDT out of USDT/CCDS pair (callback `pancakeCall`) | 198.83 | 1,462.55 | 198.83 | Borrowed seed capital; owed back + 0.5 % fee. |
-| 1 | **Send** 1,462.55 USDT to DFS/USDT pair, then `swap(99.22 DFS out, 0, self)` | 99.61 | 2,925.09 | 198.83 | Bought 99.22 DFS for ~1,462 USDT; pair USDT reserve doubles. After `sync()`, `reserve0 = 198.83 DFS`. |
+| 1 | **Send** 1,462.55 USDT to DFS/USDT pair, then `swap(99.22 DFS out, 0, self)` | 198.83 | 2,925.09 | 198.83 | Bought 99.22 DFS for ~1,462 USDT; pair USDT reserve doubles. The pair is in `exclusiveFromFee`, so the buy does not debit it and its DFS balance stays at 198.83. After `sync()`, `reserve0 = 198.83 DFS`. |
 | 2 | **Transfer** 97.23 DFS (98 % of the 99.22 bought) to the pair | 198.83 + 97.23 = 296.06 | 2,925.09 | 198.83 | Seed the "excess": `balance − reserve0 = 97.23 DFS`. |
-| 3 | **`skim(pair)` × 12** — self-loop | doubles each call | 2,925.09 | 198.83 (unchanged) | Excess grows 97.23 → 194.46 → 388.93 → … → 199,132 DFS. Pair DFS balance ≈ 398,264 DFS, all conjured by the accounting bug. |
-| 4 | **`skim(attacker)`** once | 198.83 | 2,925.09 | 198.83 | Forwards the final 199,132-equivalent surplus (the whole excess above reserve0, ≈ 398,265 − 198 ≈ **398,066 DFS**) to the attacker contract. |
+| 3 | **`skim(pair)` × 12** — self-loop | doubles each call | 2,925.09 | 198.83 (unchanged) | Excess grows 97.23 → 194.46 → 388.93 → … → 199,132 → 398,264 DFS. Pair DFS balance ≈ 398,463 DFS, almost all conjured by the accounting bug. |
+| 4 | **`skim(attacker)`** once | ≈ 398,463 (again not debited) | 2,925.09 | 198.83 | Forwards the whole excess above `reserve0`, **398,264 DFS**, to the attacker contract. |
 | 5 | **Transfer** 95 % of the minted DFS (≈ 378,352 DFS) back into the pair | ≈ 776,815 | 2,925.09 | 198.83 | Floods the DFS side of the pool relative to USDT — DFS price collapses to ~dust. |
 | 6 | **`swap(0, 2,922.17 USDT out, self)`** — sell the freshly-minted DFS | ≈ 776,815 | 2.92 | 776,815 | Pulls 99.9 % of the pair's USDT (2,925.09 × 999/1000 = **2,922.17 USDT**). After `sync`, `reserve1` collapses to ~2.92 USDT. |
 | 7 | **Repay flash-swap**: transfer 1,469.86 USDT (1,462.55 × 1.005) back to USDT/CCDS pair | — | — | — | Flash-loan settled. |
@@ -283,12 +284,12 @@ sequenceDiagram
         DFS-->>P: excess credited for free
         Note over P: excess doubles each call
     end
-    Note over P: pair DFS balance ≈ 398,264 DFS<br/>(minted from nothing)
+    Note over P: pair DFS balance ≈ 398,463 DFS<br/>(minted from nothing)
     end
 
     rect rgb(243,229,245)
     Note over A,DFS: Steps 4-6 — drain the USDT side
-    A->>P: skim(attacker)  ⇒ attacker gets ~398,066 DFS
+    A->>P: skim(attacker)  ⇒ attacker gets ~398,264 DFS
     A->>DFS: transfer(DFS_USDT_LP, 378,352 DFS) [95%]
     A->>P: swap(0, 2922.17 USDT out, self)
     P-->>A: 2922.17 USDT
@@ -306,13 +307,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Call(["DFS._transfer(from, to, amount)"]) --> Self{"from == to == pair?"}
-    Self -- "no (normal)" --> OK["real balance move"]
-    Self -- "yes (skim self-loop)" --> A{"to==pair OR from==pair?"}
-    A -- yes --> B{"takeFee AND not excluded?"}
+    Call(["DFS._transfer(from, to, amount)"]) --> A{"to==pair OR from==pair?"}
+    A -- "no (normal)" --> OK["real balance move"]
+    A -- "yes (buy, sell, skim)" --> B{"takeFee AND from not excluded?"}
     B -- "yes" --> C1["_balance[from] -= amount + fee<br/>_balance[to] += amount<br/>(net -fee, small bleed)"]
     B -- "NO — fee skipped" --> Gap["⚠️ NO debit executed<br/>(else branch unreachable)"]
-    Gap --> D["_balance[pair] += amount"]
+    Gap --> D["_balance[to] += amount<br/>(skim to self: to = pair)"]
     D --> Grown(["pair balance grows by full amount<br/>reserve0 unchanged ⇒ excess doubles"])
     C1 --> End(["done"])
 
@@ -426,10 +426,7 @@ constant-product check with `Diffusion: K`. That reverts the whole flash-swap: t
 public reference is the [CertiK alert](https://twitter.com/CertiKAlert/status/1608788290785665024)
 linked from the DeFiHackLabs entry ("Insufficient validation + flashloan"). The patch is the
 minimal code change that removes the root cause named above: the missing sender debit on the
-pair path when no fee is taken. (Two small corrections to the sections above, checked against
-[output.txt](output.txt) and [sources/DFS_2B806e/_meta.json](sources/DFS_2B806e/_meta.json):
-in the vulnerable run the 99.22 DFS buy does not debit the pair either, so its DFS balance stays
-at 198.83 rather than 99.61; and DFS was compiled with Solidity v0.8.17, not v0.8.0.)
+pair path when no fee is taken.
 
 **Verified with Foundry.** The patched source ([patch/src/DFS.sol](patch/src/DFS.sol)) is compiled
 with the on-chain contract's exact compiler settings and etched over the live DFS token at the

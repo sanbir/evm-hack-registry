@@ -14,7 +14,7 @@
 
 | | |
 |---|---|
-| **Loss** | ~$4.5M across affected resolvers (this PoC reproduces **1,000,000 USDC** drained from a single victim resolver) |
+| **Loss** | ~$4.5M across affected resolvers (in this PoC one victim resolver loses **2,000,000 USDC**; 1,000,000 reaches the attacker's receiver and 1,000,000 stays in `Settlement`) |
 | **Vulnerable contract** | 1inch Fusion V1 `Settlement` — [`0xA88800CD213dA5Ae406ce248380802BD53b47647`](https://etherscan.io/address/0xa88800cd213da5ae406ce248380802bd53b47647#code) |
 | **Victim** | `TrustedVolumes` resolver — [`0xB02F39e382c90160Eb816DE5e0E428ac771d77B5`](https://etherscan.io/address/0xB02F39e382c90160Eb816DE5e0E428ac771d77B5) (a whitelisted Fusion resolver that had approved USDC to the Settlement) |
 | **Attacker EOA / deployer** | [`0xA7264a43A57Ca17012148c46AdBc15a5F951766e`](https://etherscan.io/address/0xA7264a43A57Ca17012148c46AdBc15a5F951766e) |
@@ -60,10 +60,13 @@ The attacker uses this to plant a **forged `DynamicSuffix.Data`** whose `resolve
 1,000,000-USDC amount. When the finalizing interaction runs
 ([contracts_Settlement.sol:75-79](sources/Settlement_a88800/contracts_Settlement.sol#L75-L79)),
 `Settlement` calls `IResolver(victim).resolveOrders(victim, allTokensAndAmounts, data)` with this
-forged data. The victim resolver dutifully `transfer`s **1,000,000 USDC** to the Settlement, which
-then forwards it to the attacker's `FUNDS_RECEIVER`.
+forged data. The amount is in the list twice: the forged array already holds it, and `Settlement`
+appends it again. The victim resolver dutifully `transfer`s **1,000,000 USDC twice** to the Settlement,
+which then forwards 1,000,000 to the attacker's `FUNDS_RECEIVER`. The other 1,000,000 stays in the
+`Settlement`.
 
-The attacker only needed **1 USDT** of seed capital. Net theft in this PoC run: **1,000,000 USDC**.
+The attacker only needed **1 USDT** of seed capital. In this PoC run the attacker gains **1,000,000 USDC** and the victim
+loses **2,000,000 USDC**.
 
 ---
 
@@ -278,10 +281,10 @@ plumbing; order 6 is the theft.
 | 3 | fill #3 | 1-wei USDT self-ping; recurse | 1 (self) | — |
 | 4 | fill #4 | 1-wei USDT self-ping; recurse | 1 (self) | — |
 | 5 | fill #5 | 1-wei USDT self-ping; recurse | 1 (self) | — |
-| 6 | fill #6 — **finalize** ([output.txt L1658](output.txt)) | `takingAmount = 1e12`; forged suffix → `resolveOrders` on **victim `0xB02F…77B5`** | — | **1,000,000** |
-| 6a | `TrustedVolumes.resolveOrders(...)` ([L1659](output.txt)) | Victim transfers **1,000,000 USDC** to Settlement: `Transfer(from: 0xB02F…77B5, to: Settlement, 1e12)` ([L1662](output.txt)) | — | 1,000,000 (out of victim) |
-| 6b | `approve(router, 1e12)` ([L1681](output.txt)) | Settlement approves router for the stolen amount | — | — |
-| 6c | `transferFrom(Settlement → FUNDS_RECEIVER, 1e12)` ([L1689](output.txt)) | **1,000,000 USDC sent to attacker's receiver** `0xBbb5…22c0` | — | 1,000,000 (to attacker) |
+| 6 | fill #6 — **finalize** ([output.txt L1658](output.txt)) | `takingAmount = 1e12`; forged suffix → `resolveOrders` on **victim `0xB02F…77B5`** | — | **2,000,000** (out of victim) |
+| 6a | `TrustedVolumes.resolveOrders(...)` ([L1659](output.txt)) | Victim transfers 1,000,000 USDC to Settlement **twice**: `Transfer(from: 0xB02F…77B5, to: Settlement, 1e12)` ([L1662 and L1672](output.txt)) | — | 2,000,000 (out of victim) |
+| 6b | `approve(router, 1e12)` ([L1681](output.txt)) | Settlement approves the router for 1,000,000 USDC | — | — |
+| 6c | `transferFrom(Settlement → FUNDS_RECEIVER, 1e12)` ([L1689](output.txt)) | **1,000,000 USDC sent to attacker's receiver** `0xBbb5…22c0`; the other 1,000,000 stays in Settlement | — | 1,000,000 (to attacker) |
 | 7 | final assertion ([L1804](output.txt)) | `USDC.balanceOf(FUNDS_RECEIVER) == 1000000000000` → **`Stolen 1000000000000 USDC`** | — | — |
 
 The decisive lines in the trace:
@@ -291,6 +294,8 @@ The decisive lines in the trace:
   [40814] 0xB02F39e382c90160Eb816DE5e0E428ac771d77B5::resolveOrders(0xB02F…77B5, <…>)
     FiatTokenV2_2::transfer(Settlement, 1000000000000 [1e12])
       emit Transfer(from: 0xB02F…77B5, to: Settlement, value: 1000000000000 [1e12])  ← victim drained
+    FiatTokenV2_2::transfer(Settlement, 1000000000000 [1e12])
+      emit Transfer(from: 0xB02F…77B5, to: Settlement, value: 1000000000000 [1e12])  ← and again
   FiatTokenV2_2::transferFrom(Settlement, 0xBbb587E59251D219a7a05Ce989ec1969C01522C0, 1000000000000)
       emit Transfer(from: Settlement, to: 0xBbb5…22c0, value: 1000000000000)          ← attacker paid
 ...
@@ -305,9 +310,10 @@ console::log("Stolen %d USDC", 1000000000000 [1e12])
 | Attacker contract | USDC | 0 | 0 | 0 |
 | Attacker contract | USDT | 1.00 | 1.00 | 0 (the 1-wei pings net to self) |
 | **Funds receiver** `0xBbb5…22c0` | USDC | 0 | **1,000,000.00** | **+1,000,000.00 USDC** |
-| **Victim** `TrustedVolumes` | USDC | ≥ 1,000,000.00 | −1,000,000.00 | **−1,000,000.00 USDC** |
+| `Settlement` | USDC | | | +1,000,000.00 USDC (left behind) |
+| **Victim** `TrustedVolumes` | USDC | 2,953,577.80 | 953,577.80 | **−2,000,000.00 USDC** |
 
-The PoC reproduces a single victim drain of **1,000,000 USDC**. The full incident (~**$4.5M**) was the
+The PoC takes **2,000,000 USDC** from a single victim, and half of it reaches the attacker. The full incident (~**$4.5M**) was the
 attacker repeating this against the standing approvals of multiple whitelisted Fusion resolvers.
 
 ---
@@ -349,8 +355,8 @@ sequenceDiagram
     R-->>S: "fillOrderInteraction(takingAmount = 1e12, FINALIZE)"
     S->>S: "decodeSuffix() → forged (resolver=VICTIM, token=USDC, tokensAndAmounts=[VICTIM,1e12])"
     S->>V: "resolveOrders(VICTIM, allTokensAndAmounts, data)"
-    V->>U: "transfer(Settlement, 1,000,000 USDC)"
-    U-->>S: "1,000,000 USDC (drained from victim)"
+    V->>U: "transfer(Settlement, 1,000,000 USDC) x2"
+    U-->>S: "2,000,000 USDC (drained from victim)"
     S->>U: "transferFrom(Settlement → FundsReceiver, 1,000,000 USDC)"
     U-->>FR: "1,000,000 USDC"
     end
@@ -373,7 +379,7 @@ flowchart TD
     Forge --> CallRouter["call fillOrderTo on Router V5"]
     CallRouter --> Cb["Router calls back Settlement.fillOrderInteraction"]
     Cb --> Decode["decodeSuffix() reads forged suffix from tail"]
-    Decode --> Resolve(["resolveOrders(VICTIM, ...) ⇒ victim transfers 1,000,000 USDC"])
+    Decode --> Resolve(["resolveOrders(VICTIM, ...) ⇒ victim transfers 1,000,000 USDC twice"])
 
     style Patch fill:#ffe0b2,stroke:#ef6c00,stroke-width:2px
     style Off fill:#ffcdd2,stroke:#c62828,stroke-width:2px
@@ -387,15 +393,15 @@ flowchart TD
 ```mermaid
 stateDiagram-v2
     [*] --> Seeded
-    Seeded: Attack contract<br/>1 USDT, 0 USDC<br/>Victim#58; greater-than 1,000,000 USDC approved to Settlement
+    Seeded: Attack contract<br/>1 USDT, 0 USDC<br/>Victim#58; holds 2,953,577.80 USDC, approved to Settlement
     Seeded --> PingPong: settleOrders → orders 1-5
     PingPong: 5 nested fills<br/>1-wei USDT self-pings<br/>tokensAndAmounts.length grows
     PingPong --> Finalize: order 6 with interactionLength = -512
     Finalize: Yul underflow forges suffix<br/>resolver=VICTIM, token=USDC, amount=1e12
-    Finalize --> Drained: resolveOrders(VICTIM) → victim transfers 1,000,000 USDC to Settlement
-    Drained: Settlement holds 1,000,000 USDC
+    Finalize --> Drained: resolveOrders(VICTIM) → victim transfers 1,000,000 USDC twice to Settlement
+    Drained: Settlement holds 2,000,000 USDC
     Drained --> Paid: transferFrom(Settlement → FundsReceiver)
-    Paid: Funds receiver +1,000,000 USDC<br/>Victim -1,000,000 USDC
+    Paid: Funds receiver +1,000,000 USDC<br/>Settlement keeps 1,000,000 USDC<br/>Victim -2,000,000 USDC
     Paid --> [*]
 ```
 
@@ -414,11 +420,12 @@ stateDiagram-v2
   why the 1–5 ping-pong fills exist: to grow `tokensAndAmounts.length` until the math lines up.)
 - **`dynamicSuffix = abi.encode(0, VICTIM, USDC, 0, 0, USDC, AMOUNT_TO_STEAL, 0x40)`** — the forged
   `DynamicSuffix.Data` + `tokensAndAmounts`: `resolver = VICTIM`, `token = USDC`, and a
-  `tokensAndAmounts` entry of `(USDC, 1,000,000)` so `resolveOrders` pulls exactly that from the victim.
+  `tokensAndAmounts` entry of `(USDC, 1,000,000)`. `Settlement` appends a second `(USDC, 1,000,000)` entry
+  of its own, so `resolveOrders` pulls 2,000,000 from the victim.
 - **`_FINALIZE_INTERACTION = 0x01`** prefix on `finalOrderInteraction`** — selects the
   `resolveOrders` branch (L75-79) instead of recursing, executing the actual drain.
-- **`AMOUNT_TO_STEAL = 0xE8D4A51000 = 1,000,000,000,000` units = 1,000,000 USDC** — the per-victim drain
-  reproduced here.
+- **`AMOUNT_TO_STEAL = 0xE8D4A51000 = 1,000,000,000,000` units = 1,000,000 USDC** — the amount
+  that reaches the funds receiver; the victim pays it twice.
 
 ---
 
@@ -485,8 +492,7 @@ wrote itself. Bounding both values by `data.length` first also keeps the third t
 `interactionOffset + interactionLength`, from wrapping. Orders 1 to 5 are well-formed and pass the
 check; order 6 reverts with `IncorrectCalldataParams()`, which unwinds the whole chain:
 `TrustedVolumes` keeps its 2,953,577.80 USDC and the funds receiver gets nothing. On the original
-code the same calldata takes **2,000,000** USDC from the victim, not 1,000,000 as the accounting
-table above says: the forged `tokensAndAmounts` already holds `(USDC, 1e12)` and `Settlement`
+code the same calldata takes **2,000,000** USDC from the victim: the forged `tokensAndAmounts` already holds `(USDC, 1e12)` and `Settlement`
 appends `(USDC, 1e12)` again, the resolver pays both entries, 1,000,000 goes to the funds receiver
 and 1,000,000 stays in `Settlement` (the trace in [output.txt](output.txt) shows the two transfers
 at L1662 and L1672).
