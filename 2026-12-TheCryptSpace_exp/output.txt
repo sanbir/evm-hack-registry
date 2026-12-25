@@ -1,0 +1,22 @@
+Compiling 20 files with Solc 0.8.38
+Solc 0.8.38 finished in 384.55ms
+Compiler run successful!
+
+Ran 2 tests for test/TheCryptSpace_exp.sol:TheCryptSpace_exp
+[PASS] testControl_NoForcedPayoutsNoProfit() (gas: 616570)
+Logs:
+  control WBNB in: 370.000000000000000000
+  control WBNB out: 369.420836838596255258
+
+[PASS] testExploit() (gas: 13249674)
+Logs:
+  distributor BNB before: 2.734121207580269072
+  distributor BNB after: 1.063520824020136347
+  pending dividends of the 60 holders (BNB): 1.670600383560132725
+  ALU that BNB buys before the attack: 347815.427645647053068455
+  ALU the 60 holders received for it: 34228.922660210781773315
+  attacker WBNB profit: 0.889746247966638010
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 61.25ms (60.90ms CPU time)
+
+Ran 1 test suite in 61.63ms (61.25ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

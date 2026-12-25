@@ -1,0 +1,19 @@
+Compiling 21 files with Solc 0.8.27
+Solc 0.8.27 finished in 385.18ms
+Compiler run successful!
+
+Ran 2 tests for test/PositionExchange_exp.sol:PositionExchange_exp
+[PASS] testControl_NoCancelRefundNoProfit() (gas: 12490096)
+Logs:
+  control net USDT (no cancelAllLimitOrder): -75.127197663061766893
+
+[PASS] testExploit() (gas: 12300061)
+Logs:
+  PairManager BUSD before: 779.791553125880659854
+  PairManager BUSD after: 0.000023528844825800
+  attacker BUSD profit: 701.589139942358330284
+  attacker USDT profit: 4.825362856470787636
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 291.78ms (574.58ms CPU time)
+
+Ran 1 test suite in 292.04ms (291.78ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

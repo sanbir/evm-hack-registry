@@ -1,0 +1,21 @@
+Compiling 21 files with Solc 0.8.27
+Solc 0.8.27 finished in 390.23ms
+Compiler run successful!
+
+Ran 2 tests for test/CHANGE_exp.sol:CHANGE_exp
+[PASS] testControl_NoInviteDrainNoProfit() (gas: 1505366)
+Logs:
+  control net USDT (no invite drain): -63.570878962359766857
+
+[PASS] testExploit() (gas: 6334065)
+Logs:
+  safeSwapWithInvite calls: 40
+  reward pool CHANG'E before: 2011912.574590301200878681
+  reward pool CHANG'E after: 0.000000000000000000
+  pair USDT before: 6293.883664675413149741
+  pair USDT after: 400.517292856368891040
+  attacker USDT profit: 5858.512565472497960840
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 34.86ms (56.51ms CPU time)
+
+Ran 1 test suite in 35.16ms (34.86ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

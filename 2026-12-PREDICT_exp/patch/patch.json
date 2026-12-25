@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make balanceOf honest: return the real stored balance instead of 0 below 800,000 PREDICT",
+  "summary": "PREDICT imports a fake `@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol` whose only change from the real OpenZeppelin ERC20 is a threshold-gated `balanceOf` view that returns `_balances[account]` only when it is >= 800,000e18 and returns 0 otherwise. The fix removes that branch so `balanceOf` always returns the real stored balance, exactly like the standard ERC20. Uniswap v4 settles ERC20 payments by the difference `balanceOf(now) - sync-snapshot`; with a truthful `balanceOf`, borrowing PREDICT below 800,000 no longer makes the snapshot read 0, so each borrow-and-return cycle credits only what was actually delivered (net zero) and the swap's PREDICT debt can never be paid for free. One line in the ERC20 view; no storage, interface or other logic change.",
+  "provenance": {
+    "type": "analysis",
+    "url": "https://bscscan.com/address/0xfab8d3b7830aceec3475cdab5d5fd7a482d52c57#code",
+    "note": "PREDICT is a deliberately trojaned token: the threshold-gated balanceOf is the mechanism the deployer used to make the Uniswap v4 pool mis-settle, not an accidental bug. It is visible in the verified source on BscScan (linked), which reproduces the deployed bytecode. No fixed redeploy exists (the token is the attacker's own), so the honest balanceOf here is the corrective patch — the only change that makes PREDICT behave as the standard ERC20 it claims to import. A protocol listing arbitrary tokens in a v4 pool cannot assume balanceOf is faithful; the defensive counterpart is to never settle third-party tokens purely by trusting their balanceOf difference."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfab8d3b7830aceec3475cdab5d5fd7a482d52c57",
+      "chainId": 56,
+      "contractName": "Predict",
+      "files": ["@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol"]
+    }
+  ],
+  "test": "test/PREDICT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "label": "The exploit reverts: with an honest balanceOf the sync snapshot is truthful, so each borrow-and-return cycle credits only what it returned. The swap's PREDICT debt stays open and v4 reverts the unlock with CurrencyNotSettled. No BNB leaves the pool."
+  },
+  "fix": {
+    "contract": "0xfab8d3b7830aceec3475cdab5d5fd7a482d52c57",
+    "file": "@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol",
+    "line": 88,
+    "occurrence": 1,
+    "title": "Fix: balanceOf returns the real stored balance",
+    "text": "balanceOf now returns _balances[account] unconditionally. v4's sync() snapshots the real (reduced) balance after a take(), so settle() credits balanceOf(now) - snapshot = exactly the amount returned, never the manager's whole balance."
+  },
+  "story": [
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 68,
+      "title": "Same attack: open a v4 lock",
+      "text": "run() calls PoolManager.unlock() exactly as in the vulnerable run. The fix does not touch the lock."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 79,
+      "title": "Sell the whole PREDICT reserve for BNB",
+      "text": "The exact-input swap still dumps all 1,151,981.02 PREDICT, opening the same PREDICT debt and BNB credit. Swaps are unchanged."
+    },
+    {
+      "contract": "0xfab8d3b7830aceec3475cdab5d5fd7a482d52c57",
+      "file": "@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol",
+      "line": 88,
+      "occurrence": 1,
+      "title": "Fix: balanceOf is honest, so the snapshot is honest",
+      "text": "Inside each phantom-credit cycle, sync() reads balanceOf after the take() dropped the manager below 800,000. With the fix that read returns the real reduced balance, not 0, so settle credits only the PREDICT actually returned."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 98,
+      "title": "No free credit: the debt is never covered",
+      "text": "The two cycles now net to zero PREDICT each, so the swap's whole debt stays open. take(BNB) runs, but when the unlock finalizes the non-zero PREDICT delta makes v4 revert with CurrencyNotSettled. The attacker gets nothing."
+    }
+  ]
+}

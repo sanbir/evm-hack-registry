@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Write rewardDebt before handing back the staked NFT (checks-effects-interactions)",
+  "summary": "RootNFTStaking.withdraw() paid the pending reward, decremented amountStaked, called nftToken.safeTransferFrom(this, msg.sender, ...) — an ERC-1155 transfer that invokes the receiver's onERC1155Received — and only AFTER that external call wrote user.rewardDebt. The receiver re-entered withdraw() while rewardDebt was still its stale pre-withdraw value and was paid the inflated reward again, one NFT less each level. The fix moves the user.rewardDebt write ahead of the safeTransferFrom, so by the time the receiver callback fires rewardDebt already equals amountStaked * accRewardPerShare / 1e12 for the reduced stake and a re-entrant withdraw() computes pending == 0. No storage, modifier or interface change — only statement ordering.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/_sikk718/status/2133222287130415203",
+    "note": "The incident was flagged by @_sikk718. RootNFTStaking's source is verified on BscScan (solc 0.5.17, optimizer off). No fixed redeploy was found, so the one-point checks-effects-interactions reorder here is ours, written to the post-mortem's description of the withdraw() re-entrancy; the original source reproduces the deployed bytecode. The sibling reward-inflation issue (updatePool crediting any WBNB sent to the contract as reward) is the enabler that sizes the stolen reward and is out of scope for this minimal fix."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9b64414532837ce2a72c19e4f7dfdab8d234bec2",
+      "chainId": 56,
+      "contractName": "RootNFTStaking",
+      "files": ["RootNFTStaking.sol"]
+    }
+  ],
+  "test": "test/RootNFTStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "label": "The re-entrancy is closed, so one honest withdraw returns only the attacker's pro-rata share; the staking contract is not drained and the flash loan can no longer be repaid, so the whole attack reverts and the attacker gets nothing."
+  },
+  "fix": {
+    "contract": "0x9b64414532837ce2a72c19e4f7dfdab8d234bec2",
+    "file": "RootNFTStaking.sol",
+    "line": 155,
+    "occurrence": 1,
+    "title": "Fix: rewardDebt is written before the NFT is handed back",
+    "text": "user.rewardDebt is now set to amountStaked * accRewardPerShare / 1e12 for the already-reduced stake BEFORE nftToken.safeTransferFrom runs. When onERC1155Received re-enters withdraw(), pending = amountStaked * accRewardPerShare / 1e12 - rewardDebt evaluates to 0, so nothing extra is paid and the drain collapses to a single honest claim."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 90,
+      "title": "Same attack: flash-borrow the WBNB",
+      "text": "run() takes the same PancakeSwap V3 flash loan as in the vulnerable run."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 115,
+      "title": "Send WBNB in to inflate accRewardPerShare",
+      "text": "updatePool() still counts the donated WBNB as reward, so the reward-per-share is pumped exactly as before — the fix does not touch this."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 116,
+      "title": "withdraw(pool, 1): the entry that used to re-enter",
+      "text": "The first withdraw pays the attacker's pro-rata share and hands back one NFT, calling onERC1155Received as before."
+    },
+    {
+      "contract": "0x9b64414532837ce2a72c19e4f7dfdab8d234bec2",
+      "file": "RootNFTStaking.sol",
+      "line": 155,
+      "occurrence": 1,
+      "title": "Fix: rewardDebt is written before the callback",
+      "text": "rewardDebt is set for the reduced stake here, before the NFT transfer. So when the receiver re-enters, pending is 0."
+    },
+    {
+      "contract": "0x9b64414532837ce2a72c19e4f7dfdab8d234bec2",
+      "file": "RootNFTStaking.sol",
+      "line": 159,
+      "occurrence": 1,
+      "title": "The NFT is handed back only after rewardDebt is current",
+      "text": "safeTransferFrom now runs after rewardDebt is up to date, so the onERC1155Received re-entry claims nothing and the loop collapses."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 108,
+      "title": "The attack reverts: the flash loan cannot be repaid",
+      "text": "The contract was not drained, so there is not enough WBNB to repay the flash loan. The repay reverts and the whole attack is rolled back; the attacker keeps nothing."
+    }
+  ]
+}

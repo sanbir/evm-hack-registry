@@ -1,0 +1,21 @@
+Compiling 20 files with Solc 0.8.27
+Solc 0.8.27 finished in 673.41ms
+Compiler run successful!
+
+Ran 2 tests for test/LIBERO_exp.sol:LIBERO_exp
+[PASS] testControl_NoReferralBonusNoProfit() (gas: 11180074)
+Logs:
+  control WBNB capital in: 373.722905229642969590
+  control WBNB left after round trip: 373.311754741361297761
+  payer LIBERO before: 2637046619.266272345570240897
+  payer LIBERO after: 2637046619.266272345570240897
+
+[PASS] testExploit() (gas: 9382688)
+Logs:
+  payer LIBERO before: 2637046619.266272345570240897
+  payer LIBERO after: 2563515234.974130420965887222
+  attacker WBNB profit: 1.298651937590782138
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 70.80ms (125.69ms CPU time)
+
+Ran 1 test suite in 71.17ms (70.80ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

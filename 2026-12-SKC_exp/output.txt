@@ -1,0 +1,20 @@
+Compiling 20 files with Solc 0.8.38
+Solc 0.8.38 finished in 355.68ms
+Compiler run successful!
+
+Ran 2 tests for test/SKC_exp.sol:SKC_exp
+[PASS] testControl_BenignRoundTripNoProfit() (gas: 2677861)
+Logs:
+  control WBNB in: 2.000000000000000000
+  control WBNB out: 1.141298107496296955
+  control net WBNB (no helper removal): -0.858701892503703045
+
+[PASS] testExploit() (gas: 32259413)
+Logs:
+  Pair WBNB before: 112.489543107186382561
+  Pair WBNB after: 0.000000000000000001
+  Attacker net WBNB: 37.826264225630315797
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 271.02ms (291.13ms CPU time)
+
+Ran 1 test suite in 271.37ms (271.02ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

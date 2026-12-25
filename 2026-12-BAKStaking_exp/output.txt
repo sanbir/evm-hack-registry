@@ -1,0 +1,26 @@
+Compiling 20 files with Solc 0.8.38
+Solc 0.8.38 finished in 370.10ms
+Compiler run successful!
+
+Ran 2 tests for test/BAKStaking_exp.sol:BAKStaking_exp
+[PASS] testControl_NoWaitNoDrain() (gas: 3060319)
+Logs:
+  control BAK earned with no wait: 0.000000000000000000
+  staking contract DOT before: 3583.985255167318440446
+  staking contract DOT after: 3583.985255167318440446
+
+[PASS] testExploit() (gas: 2810379)
+Logs:
+  BNB spent on the attacker's own USDT (stakes + loan fee): 3.147924312422076212
+  seconds between the stake and the claim: 527715
+  BAK paid by claimRewards: 24156.877034628595008000
+  BAK left after the exchange: 2.816414800868719394
+  staking contract DOT before: 3583.985255167318440446
+  staking contract DOT after: 0.296735905044510386
+  attacker DOT: 3583.688519262273930060
+  DOT sold on PancakeSwap V2 would give USDT: 1786.321684384145929293
+  attacker net USDT after the flash loan fee: 1386.321684384145929293
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.69ms (22.97ms CPU time)
+
+Ran 1 test suite in 14.95ms (14.69ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)
