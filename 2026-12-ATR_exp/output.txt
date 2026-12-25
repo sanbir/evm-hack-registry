@@ -1,0 +1,23 @@
+Compiling 21 files with Solc 0.8.38
+Solc 0.8.38 finished in 382.29ms
+Compiler run successful with warnings:
+Ran 2 tests for test/ATR_exp.sol:ATR_exp
+[PASS] testControlNoReclaimLoopNoProfit() (gas: 1824012)
+Logs:
+  attacker net USDT, benign round trip: -1368.135643854967086019
+
+[PASS] testExploit() (gas: 73666455)
+Logs:
+  LP minted: 658980.057190012274193775
+  ATR credited to the helpers: 112026609.722302086612941750
+  LP minted: 296077.644919429630644488
+  ATR credited to the helpers: 100666399.272606074419125920
+  attacker net USDT, first run: 2475.852014202496329595
+  attacker net USDT, second run: 463.975018025454105044
+  pair USDT before: 3995.380069106675197266
+  pair USDT after: 1046.739412053284309211
+  attacker total USDT profit: 2966.369193850171472836
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 125.95ms (134.92ms CPU time)
+
+Ran 1 test suite in 126.33ms (125.95ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

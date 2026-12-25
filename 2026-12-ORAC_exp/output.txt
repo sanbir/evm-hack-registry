@@ -1,0 +1,22 @@
+Compiling 21 files with Solc 0.8.27
+Solc 0.8.27 finished in 381.95ms
+Compiler run successful!
+
+Ran 2 tests for test/ORAC_exp.sol:ORAC_exp
+[PASS] testControl_NoRecyclePairNoProfit() (gas: 718668)
+Logs:
+  control net USDT (no recyclePair): -378.634222090558718638
+
+[PASS] testExploit() (gas: 2507335)
+Logs:
+  ORAC collected through buyORAC(0,0): 568432821.014872269507232894
+  recyclePair calls: 192
+  pair ORAC reserve before the calls: 6132579.773929698693322049
+  pair ORAC reserve after the calls: 3792458.553256909500091395
+  pair USDT before: 6612.241423147409203222
+  pair USDT after: 4341.888951113130154526
+  attacker net USDT: 2270.352472034279048696
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 10.56ms (9.94ms CPU time)
+
+Ran 1 test suite in 10.85ms (10.56ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)
