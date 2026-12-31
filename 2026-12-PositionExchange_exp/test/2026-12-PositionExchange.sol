@@ -8,9 +8,9 @@ pragma solidity 0.8.27;
 //
 // Position Exchange's spot order book marks one bit per price step (pip). A taker that
 // eats a whole pip clears the consumed range with unsetBitsRange(first, last), which
-// masks a single word. Run downwards across a word boundary (first = 256*n, last =
-// 256*n - 1) it clears only bit 0 of word n and leaves bit 255 of word n-1 set, and the
-// order at that pip is never marked filled. The attacker buys at the last pip of a word
+// shifts both ends up by one before it masks. When the lowest swept pip is the last pip
+// of a word (first = 256*n, last = 256*n - 1) it clears only bit 0 of word n and leaves
+// bit 255 of word n-1 set: the only fill record. The attacker buys at the last pip of a word
 // and at the first pip of the next, sells across the boundary to take both, then calls
 // cancelAllLimitOrder(): the filled buy still reads as resting, so its BUSD is refunded a
 // second time, draining the BUSD the PairManager held for other traders.

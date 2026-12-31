@@ -13,18 +13,18 @@ import {Test} from "forge-std/Test.sol";
 // Swerve Finance swUSD pool StableSwap-invariant manipulation on Ethereum, 2026-12-28.
 // The pool is a Curve y-pool fork holding DAI/USDC/USDT/TUSD. It had been abandoned down to a thin
 // ~301K of total reserves (DAI 69,717 / USDC 69,976 / USDT 75,462 / TUSD 86,039 at the parent block),
-// which is what made the attack economical. The Curve yPool at 0xA5407eAE... was NOT touched by this
-// transaction; the drained victim resolved from the trace is the Swerve pool.
+// which is what made the attack economical. The pool delegatecalls Curve's sUSD swap logic at
+// 0xA5407eAE... for every swap; Curve's own pool is not drained, the victim is the Swerve pool.
 //
 // Mechanism (replayed against the real deployed pool on the fork):
 //   1. Layered flash loans gather four-coin capital: SparkLend (DAI 46M + USDT 12M), a nested
 //      Uniswap V3 USDC/USDT flash (USDC 7M + USDT 14M), and a nested Aave V2 flash (TUSD 123k).
-//   2. 37 exchanges push coin 1 (USDC) out of the pool until its balance is driven to ~1 wei.
-//      The pool prices every exchange / add_liquidity / remove_liquidity_imbalance solely from its own
-//      instantaneous self.balances, with no oracle, TWAP or deviation bound. In get_D the term
-//      D_P = D_P * D / (_x * N_COINS + 1) degenerates toward ~D_P*D once one coin's xp approaches 1 wei,
-//      distorting the invariant D.
-//   3. add_liquidity([0, 7,000,000 USDC, 0, 0]) against that degenerate D mints an outsized LP amount
+//   2. 37 exchanges push coin 1 (USDC) out of the pool until its recorded balance is a single unit.
+//      The swap logic stores the bought coin's balance rounded down to a whole token unit, and nothing
+//      checks that a swap leaves the invariant D no lower. From the 24th swap the dropped fraction
+//      outweighs the swap fee and D falls from 302,844 to 236,033 while the LP supply stays at
+//      281,176. (The "+ 1" in get_D's divisor is not the cause.)
+//   3. add_liquidity([0, 7,000,000 USDC, 0, 0]) against that deflated D mints an outsized LP amount
 //      (minted via token_supply * (D2 - D0) / D0).
 //   4. remove_liquidity_imbalance pulls the imbalanced four-coin set back out, netting more value than
 //      was supplied.
