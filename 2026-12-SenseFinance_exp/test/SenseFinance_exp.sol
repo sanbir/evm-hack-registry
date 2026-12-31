@@ -6,13 +6,13 @@ import "forge-std/Test.sol";
 // @KeyInfo - Total Lost : ~1.3K USD (Sense wstETH adapter -0.6892 wstETH, +0.25 WETH sponsor stake; attacker +0.4806 wstETH + 0.0112 WETH)
 // Attacker : https://etherscan.io/address/0x64c0d6c4868ae2da060ef9ef7a059fb878a1e68b
 // Attack Contract : https://etherscan.io/address/0x16b48b96c0168523f8296a2320ccb6f8f6994ef0
-// Vulnerable Contract : https://etherscan.io/address/0xab55bf4dfbf469ebfe082b7872557d1f87692fe6 (Lido stETH safe price feed, proxy)
+// Vulnerable Contract : https://etherscan.io/address/0x36c744dd2916e9e04173bee9d93d554f955a999d (Sense Finance wstETH adapter; its scale() reads Lido stETH safe price feed 0xab55bf4dfbf469ebfe082b7872557d1f87692fe6)
 // Victim : https://etherscan.io/address/0x36c744dd2916e9e04173bee9d93d554f955a999d (Sense Finance wstETH adapter)
 // Attack Tx : https://etherscan.io/tx/0x42209bb2e5ca0622f9540623331e500aff7886ebe67b0c467cc784eca0c7edb6 (block 26731346, index 0)
 
 // @Analysis
-// The adapter's scale is safe_price_value() * stEthPerToken. safe_price_value is stored by anyone calling
-// update_safe_price(), which reads get_dy of the Curve stETH/ETH pool. While remove_liquidity is sending ETH, the pool is
+// The adapter's scale is safe_price_value() * getPooledEthByShares(1 ether). safe_price_value is stored by anyone calling
+// update_safe_price(), which accepts get_dy of the Curve stETH/ETH pool within 5% of Lido's oracle price. While remove_liquidity is sending ETH, the pool is
 // in the middle of updating its balances (read-only reentrancy), so a price stored from the ETH receive callback is
 // too low (0.9583 instead of 0.999).
 // 1. Flash loan WETH and wstETH from SparkLend, add_liquidity, remove_liquidity; in receive() store the low price.

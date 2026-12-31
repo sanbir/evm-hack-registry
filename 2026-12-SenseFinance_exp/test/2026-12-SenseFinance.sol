@@ -6,9 +6,9 @@ pragma solidity ^0.8.10;
 // and wstETH supplies all the working capital, so the contract starts empty and
 // the wstETH/WETH left after the loan is repaid is the profit.
 //
-// The Sense wstETH adapter's scale is safe_price_value() * stEthPerToken.
-// safe_price_value is whatever was last stored by anyone calling update_safe_price(),
-// which reads get_dy of the Curve stETH/ETH pool. While remove_liquidity is sending
+// The Sense wstETH adapter's scale is safe_price_value() * getPooledEthByShares(1 ether).
+// safe_price_value is the last price stored by anyone calling update_safe_price(), which
+// accepts get_dy of the Curve stETH/ETH pool within 5% of Lido's oracle price. While remove_liquidity is sending
 // ETH out, the pool is mid-update of its own balances (read-only reentrancy), so a
 // price stored from inside that ETH receive() callback is too low (0.9583 vs 0.999).
 // The attacker stores the low price, issues PT/YT at the normal scale, stores the low

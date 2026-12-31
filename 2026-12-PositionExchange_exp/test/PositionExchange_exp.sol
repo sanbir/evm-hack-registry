@@ -26,8 +26,8 @@ import {Test} from "forge-std/Test.sol";
 //
 // Position Exchange's spot order book keeps one bit per price step (pip) that says "this pip has resting orders",
 // 256 pips to a word. A taker order that eats several pips does not clear them one by one: the pips it consumes
-// whole are cleared afterwards in one call, unsetBitsRange(first pip, last pip). That function shifts both ends by
-// one and masks a single word, so when the range runs downwards across a word boundary (first pip = 256 * n, last
+// whole are cleared afterwards in one call, unsetBitsRange(first pip, last pip). That function shifts both ends up
+// by one before it masks, so when the lowest swept pip is the last pip of a word (first pip = 256 * n, last
 // pip = 256 * n - 1) it clears only bit 0 of word n and leaves bit 255 of word n - 1 set. No fill is recorded on
 // the orders of a pip consumed whole either, so the order at 256 * n - 1 still reads as unfilled and resting
 // although the taker took all of it.

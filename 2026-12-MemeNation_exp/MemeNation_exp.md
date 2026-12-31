@@ -17,7 +17,9 @@
 
 ## TL;DR
 
-MemeNation pays its holders BNB dividends and, to "auto-compound" them, periodically swaps those dividends for a reward token (SHIB) and forwards the reward to holders. That swap is driven from the token's own `_transfer`: **every** transfer that is not from or to an excluded address ends in `_autoPayout()`, which sums the unpaid BNB dividends of the next `AutoPayoutCount` (5) holders and buys SHIB with `swapExactETHForTokensSupportingFeeOnTransferTokens(0, ...)` — **amountOutMin 0**. A transfer of **0 tokens** still satisfies the trigger, so anyone can make the contract buy SHIB as many times as they like, at whatever price the SHIB/WBNB pool has at that instant, with no slippage floor.
+MemeNation swaps holders' BNB dividends for a reward token with a minimum output of 0, and anyone can trigger that swap by transferring 0 tokens. An attacker raised the reward token's price with a flash loan, forced 49 such buys at that price and sold into them, keeping 0.345491803392314564 WBNB.
+
+MemeNation credits its holders with BNB dividends and pays them out in the current reward token (SHIB at the attack block; the contract rotates between three reward tokens every 5 minutes): it swaps the dividends for that token and forwards it to the holders. That swap is driven from the token's own `_transfer`: **every** transfer that is not from or to an excluded address ends in `_autoPayout()`, which sums the unpaid BNB dividends of the next `AutoPayoutCount` (5) holders and buys SHIB with `swapExactETHForTokensSupportingFeeOnTransferTokens(0, ...)` — **amountOutMin 0**. A transfer of **0 tokens** still satisfies the trigger, so anyone can make the contract buy SHIB again and again, for as long as the next holders in the payout list have unpaid dividends, at whatever price the SHIB/WBNB pool has at that instant, with no slippage floor.
 
 That is a textbook sandwich. The attacker flash-borrows 82.78 WBNB from Aave V3, buys SHIB to push the SHIB/WBNB price up, then sends `transfer(recipient, 0)` 49 times. Each 0-token transfer forces MemeNation to spend up to five holders' BNB dividends buying SHIB at the inflated price, with no minimum-output check to stop it. The attacker then sells the SHIB back into the pool those forced buys paid into and repays the loan.
 
@@ -25,32 +27,86 @@ Reproduction: one flash-loaned round trip has MemeNation spend **0.590718 BNB** 
 
 ## The call
 
-`_autoPayout()` is reached from the token's own transfer hook and buys the reward token with a zero minimum output:
+`_autoPayout()` is reached from the token's own transfer path and buys the reward token with a zero minimum output. From the verified source of `MemeNation` (`MemeNation.sol`), trimmed: `_transfer`, `_transferTaxed`, `_autoPayout` and `swapForToken`.
 
 ```solidity
-function _transfer(address from, address to, uint256 amount) internal override {
-    super._transfer(from, to, amount);
-    if (!isExcluded[from] && !isExcluded[to]) {
-        _autoPayout();                       // @> runs on EVERY non-excluded transfer, even amount == 0
-    }
-}
+contract MemeNation is IBEP20, Ownable {
+    // ...
+    function _transfer(
+        address sender,
+        address recipient,
+        uint256 amount
+    ) private {
+        // ...
+        if (excluded[sender] || excluded[recipient]) {
+            _feelessTransfer(sender, recipient, amount);
+            return;
+        }
 
-function _autoPayout() internal {
-    // ... advance through the next AutoPayoutCount (5) holders in the payout list,
-    //     summing their unpaid BNB dividends into `bnbToSpend` ...
-    address[] memory path = new address[](2);
-    path[0] = router.WETH();                 // WBNB
-    path[1] = rewardToken;                   // SHIB
-    router.swapExactETHForTokensSupportingFeeOnTransferTokens{value: bnbToSpend}(
-        0,                                   // @> amountOutMin = 0: no slippage floor
-        path,
-        holder,
-        block.timestamp
-    );
+        require(block.timestamp >= LaunchTimestamp, "trading not yet enabled");
+        _regularTransfer(sender, recipient, amount);
+    }
+
+    // ...
+    function _transferTaxed(
+        address sender,
+        address recipient,
+        uint256 amount,
+        uint256 tax
+    ) private {
+        uint256 totalTaxedToken = (amount * tax) / TaxDenominator;
+        uint256 taxedAmount = amount - totalTaxedToken;
+
+        _removeToken(sender, amount);
+        _addToken(address(this), totalTaxedToken);
+        _addToken(recipient, taxedAmount);
+        emit Transfer(sender, recipient, taxedAmount);
+        if (!autoPayoutDisabled) _autoPayout();
+    }
+
+    // ...
+    function _autoPayout() private Lock {
+        // ...
+        uint256 currentTotalPayout;
+        uint256[MAX_PAYOUTS] memory payouts;
+        IBEP20 RewardsToken = IBEP20(getCurrentReward());
+        for (uint256 i = 0; i < AutoPayoutCount; i++) {
+            uint256 currentIndex = currentPayoutIndex + i;
+            if (currentIndex >= _autoPayoutList.length()) break;
+            address current = _autoPayoutList.at(currentIndex);
+            uint256 payout = getDividents(current);
+            currentTotalPayout += payout;
+            payouts[i] = payout;
+        }
+
+        if (currentTotalPayout == 0) return;
+        uint256 tokens = swapForToken(
+            currentTotalPayout,
+            address(RewardsToken)
+        );
+        // ...
+    }
+
+    function swapForToken(uint256 amount, address RewardsToken)
+        private
+        returns (uint256 newAmount)
+    {
+        address[] memory path = new address[](2);
+        path[0] = _pancakeRouter.WETH(); //BNB
+        path[1] = address(RewardsToken);
+
+        _pancakeRouter.swapExactETHForTokensSupportingFeeOnTransferTokens{
+            value: amount
+        }(0, path, address(this), block.timestamp);
+        newAmount = IBEP20(RewardsToken).balanceOf(address(this));
+    }
+    // ...
 }
 ```
 
-Two independent defects compose: the trigger is free (a 0-value transfer reaches `_autoPayout`, so there is no cost or rate limit to forcing a buy), and the forced buy has `amountOutMin = 0` (so it fills at any price, including one the same attacker just manipulated). Either guard alone — a non-zero minimum output, or refusing to pay out on dust/zero transfers — removes the profit.
+A transfer between two non-excluded addresses goes from `_transfer` to `_regularTransfer`, which ends in `_transferTaxed`. Its last line calls `_autoPayout()` whatever the amount, 0 included; the only switch is the owner's `autoPayoutDisabled` flag, which was not set. `_autoPayout()` adds up `getDividents()` for the next `AutoPayoutCount` (5) holders in the payout list and hands the total to `swapForToken`, where the first argument of the router call, `amountOutMin`, is the literal `0`. The reward tokens bought go to the contract, and the rest of `_autoPayout()` splits them between those holders in proportion to their dividends.
+
+Two independent defects compose: the trigger is free (a 0-value transfer reaches `_autoPayout`, so there is no cost or rate limit to forcing a buy), and the forced buy has `amountOutMin = 0` (so it fills at any price, including one the same attacker just manipulated). Refusing to pay out on zero transfers would not be enough on its own: a transfer of 1 unit, or `AddFundsAndRedistribute()` called with no value, reaches the same swap. A minimum output only helps if it comes from a price the caller cannot set in the same transaction, and the contract holds no such reference.
 
 ## Diagram
 

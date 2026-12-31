@@ -1,6 +1,6 @@
 # Position Exchange — the order book refunds a filled buy left marked resting across a bitmap word boundary
 
-> **Vulnerability classes:** vuln/logic/missing-fill-flag · vuln/defi/order-book-double-refund · vuln/arithmetic/bitmap-word-boundary
+> **Vulnerability classes:** vuln/logic/off-by-one · vuln/defi/order-book-double-refund · vuln/arithmetic/bitmap-word-boundary
 > **Reproduction:** the PoC compiles and runs in an isolated Foundry project at [this folder](.). Full verbose trace: [output.txt](output.txt). It forks BNB Chain at block 139,771,335 and `[PASS] testExploit` plus `[PASS] testControl_NoCancelRefundNoProfit`.
 
 ---
@@ -17,11 +17,13 @@
 
 ## TL;DR
 
-Position Exchange's spot order book is price-time: each price step (pip) holds a queue of resting orders, and a liquidity bitmap keeps one bit per pip, 256 pips to a word, saying "this pip has resting orders." When a taker eats a pip in full, the pip's orders must be flagged filled and its bit cleared.
+Position Exchange's order book marks a price step (pip) as fully taken only by clearing its bit in a bitmap, and the routine that clears a swept range misses a pip that is the last of a 256-pip word. A buy taken there still reads as unfilled, so `cancelAllLimitOrder()` refunds it a second time.
 
-The matching loop (`MatchingEngineCore`) has three branches per pip. The partial-fill branch calls `partiallyFill`; the exact-fill branch calls `tickPosition[pip].fullFillLiquidity()` and clears the bit. The middle branch — the pip is consumed **whole** and the taker keeps going — advances past the pip with `moveForward1Pip` but **never calls `fullFillLiquidity()`**. The orders at a pip consumed whole therefore keep `isFilled = false` and their full size. The pips swept this way are supposed to be cleared afterwards in bulk by `LiquidityBitmap.unsetBitsRange(startPip, endPip)`, but that routine masks a single 256-pip word, so when the swept range crosses a word boundary downward it clears the bit in the upper word and leaves the matching pip's bit in the lower word set.
+Position Exchange's spot order book is price-time: each price step (pip) holds a queue of resting orders, and a liquidity bitmap keeps one bit per pip, 256 pips to a word, saying "this pip has resting orders." A pip a taker eats in full is marked filled only by clearing its bit.
 
-So a resting buy taken in full can be left reading as pending **and** marked as still having liquidity. `cancelAllLimitOrder()` walks the trader's stored orders and refunds any that are not filled — so it pays the taken buy's BUSD out a second time, out of the BUSD the PairManager custodied for everyone else.
+The matching loop (`PairManager._internalOpenMarketOrderWithMaxFindingWord`) has three branches per pip. The partial-fill branch calls `partiallyFill`, which records the fill in the pip's order queue; the exact-fill branch clears the pip's bit with `toggleSingleBit`. The middle branch — the pip is consumed **whole** and the taker keeps going — only adds up the traded amounts and steps to the next pip: it writes nothing to the pip's orders and does not touch its bit. The pips swept this way are cleared afterwards in bulk by `LiquidityBitmap.unsetBitsRange(startPip, lastPip)`, and the cleared bit is their only fill record: `getPendingOrderDetail` reports `isFilled = true` for every order at a pip whose bit is clear. But that routine shifts both ends of the range up by one before it masks, so when the lowest swept pip is the last pip of a word (pip `256 * n - 1`) the mask starts at bit 0 of word `n` and the pip's own bit — bit 255 of word `n - 1` — stays set.
+
+So a resting buy taken in full just below a word boundary stays marked as having liquidity, and therefore still reads as pending with its full size. `cancelAllLimitOrder()` walks the trader's stored orders and refunds any that are not filled — so it pays the taken buy's BUSD out a second time, out of the BUSD the PairManager custodied for everyone else.
 
 The attacker is on both sides of its own pair. With the price parked at pip 1,126,401 (word 4,400 begins at pip 1,126,400):
 
@@ -34,29 +36,133 @@ Reproduction: one flash-loaned round trip drains all **779.79 BUSD** the PairMan
 
 ## The call
 
-`MatchingEngineCore`'s per-pip matching loop. The exact-fill branch marks the pip filled; the branch that consumes a pip whole does not:
+The per-pip matching loop is in `PairManager._internalOpenMarketOrderWithMaxFindingWord` (verified source of the PairManager implementation, `contracts/spot-exchange/PairManager.sol`). Only the partial-fill branch writes to the pip's orders. The branch that consumes a pip whole just moves on, and the exact-fill branch only clears the bit:
 
 ```solidity
-if (liquidity > remainingQuantity) {
-    // pip partially filled and stop here
-    tickPosition[step.pipNext].partiallyFill(remainingQuantity.Uint256ToUint128());
-    state.updateTradedSize(remainingQuantity, step.pipNext, true);
-    ...
-} else if (remainingQuantity > liquidity) {
+if (liquidity > baseAmount) {
+    // pip position will partially filled and stop here
+    tickPosition[step.pipNext].partiallyFill(
+        baseAmount.Uint256ToUint128()
+    );
+    // ...
+} else if (baseAmount > liquidity) {
     // order in that pip will be fulfilled
-    state.updateTradedSize(liquidity, step.pipNext, false);     // @> traded size only
-    state.moveForward1Pip(step.pipNext);                        // @> no fullFillLiquidity(), no bit toggle
+    if (_isBase) {
+        state.remainingSize -= liquidity;
+        openOtherSide += calculatingQuoteAmountV2(
+            liquidity,
+            step.pipNext,
+            state.baseBasisPoint,
+            state.basisPoint
+        );
+    } else {
+        // ...
+    }
+    state.pip = _isBuy
+        ? step.pipNext + 1
+        : step.pipNext - 1;
 } else {
     // remaining size = liquidity
+    // only 1 pip should be toggled, so we call it directly here
     liquidityBitmap.toggleSingleBit(step.pipNext, false);
-    state.updateTradedSize(liquidity, step.pipNext, true);
-    tickPosition[step.pipNext].fullFillLiquidity();             // <- the fill flag the middle branch omits
+    // ...
 }
 ```
 
-The pips the middle branch walks over are meant to be cleared in one shot afterwards by `LiquidityBitmap.unsetBitsRange(state.startPip, ...)`, which masks a single word and reaches into the previous word only through one `if (fromBitPos == 0) toggleSingleBit(_fromPip - 1, false)` special case. Across a 256-pip word boundary the matching pip in the lower word is left set. Either way the order's own `isFilled` flag, which `cancelAllLimitOrder` reads, was never set.
+After the loop the same function clears the pips the middle branch walked over, in one call:
 
-After the sell the PoC asserts the bug directly: `hasLiquidity(1,126,400) == false`, `hasLiquidity(1,126,399) == true`, and `getPendingOrderDetail(1,126,399, 1)` returns `isFilled = false, size = 69.3839e18, partialFilled = 0` — a fully-taken order still reading as untouched.
+```solidity
+// all ticks in shifted range must be marked as filled
+if (
+    !(state.remainingLiquidity > 0 &&
+        state.startPip == state.pip)
+) {
+    if (_maxPip != 0) {
+        state.pip = state.lastMatchedPip;
+    }
+    liquidityBitmap.unsetBitsRange(
+        state.startPip,
+        state.remainingLiquidity > 0
+            ? (_isBuy ? state.pip - 1 : state.pip + 1)
+            : state.pip
+    );
+}
+```
+
+That cleared bit is the only fill record such a pip gets: the stored order (`LimitOrder.Data`) holds `isBuy`, `size` and `partialFilled` and no fill flag. `PairManager.getPendingOrderDetail` turns a clear bit into `isFilled = true`, and `SpotHouse.cancelAllLimitOrder` uses it, through `getPendingLimitOrders`, to pick the orders it cancels and refunds:
+
+```solidity
+(isFilled, isBuy, size, partialFilled) = tickPosition[pip]
+    .getQueueOrder(orderId);
+
+if (!liquidityBitmap.hasLiquidity(pip)) {
+    isFilled = true;
+}
+if (size != 0 && size == partialFilled) {
+    isFilled = true;
+}
+```
+
+The range clear is `LiquidityBitmap.unsetBitsRange` (`contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol`) with its helper `unsetBitsFromLToR`:
+
+```solidity
+function unsetBitsRange(
+    mapping(uint128 => uint256) storage self,
+    uint128 fromPip,
+    uint128 toPip
+) internal {
+    if (fromPip == toPip) return toggleSingleBit(self, fromPip, false);
+    fromPip++;
+    toPip++;
+    if (toPip < fromPip) {
+        uint128 n = fromPip;
+        fromPip = toPip;
+        toPip = n;
+    }
+    (uint128 fromMapIndex, uint8 fromBitPos) = position(fromPip);
+    (uint128 toMapIndex, uint8 toBitPos) = position(toPip);
+    if (toMapIndex == fromMapIndex) {
+        // ...
+        self[toMapIndex] &= unsetBitsFromLToR(
+            MAX_UINT256,
+            fromBitPos,
+            toBitPos
+        );
+    } else {
+        //TODO check overflow here
+        fromBitPos--;
+        self[fromMapIndex] &= ~toggleLastMBits(MAX_UINT256, fromBitPos);
+        for (uint128 i = fromMapIndex + 1; i < toMapIndex; i++) {
+            self[i] = 0;
+        }
+        self[toMapIndex] &= toggleLastMBits(MAX_UINT256, toBitPos);
+    }
+}
+
+// ...
+
+function unsetBitsFromLToR(
+    uint256 _n,
+    uint8 _l,
+    uint8 _r
+) private returns (uint256) {
+    if (_l == 0) {
+        // NOTE this code support unset at index 0 only
+        // avoid overflow in the next line (_l - 1)
+        _n |= 1;
+        _l++;
+    }
+    // ...
+    uint256 num = ((1 << _r) - 1) ^ ((1 << (_l - 1)) - 1);
+
+    // ...
+    return (_n ^ num);
+}
+```
+
+The attack's sell ends with `unsetBitsRange(1,126,400, 1,126,399)`. Both ends are shifted up by one and put in order, so `fromPip = 1,126,400` (word 4,400, bit 0) and `toPip = 1,126,401` (word 4,400, bit 1). Both are in one word, so `unsetBitsFromLToR(MAX_UINT256, 0, 1)` runs: it turns `_l = 0` into 1 and builds `num = 1`, which clears bit 0 of word 4,400 — pip 1,126,400 — and nothing else. Pip 1,126,399 is bit 255 of word 4,399, which the call never touches, so the buy resting there keeps reading as unfilled.
+
+After the sell the PoC asserts the bug directly: `hasLiquidity(1,126,400) == false`, `hasLiquidity(1,126,399) == true`, and `getPendingOrderDetail(1,126,399, 1)` returns `isFilled = false`, `size` equal to the buy's full 69.383931208805339180 USDT and `partialFilled = 0` — a fully-taken order still reading as untouched.
 
 ## Diagram
 
@@ -71,7 +177,7 @@ sequenceDiagram
     A->>K: swap 800 USDT to BUSD
     A->>S: buy at pip 1126399 and 1126400
     A->>S: sell across the word boundary
-    S->>P: take both buys, bit and fill flag left stale
+    S->>P: take both buys, lower pip bit left set
     A->>S: cancelAllLimitOrder
     S->>P: refund the already filled buy again
     A->>K: swap BUSD to repay
@@ -99,7 +205,7 @@ sequenceDiagram
 
 The same range start also broke the multi-word branch of the routine: `fromBitPos--` underflows there, so a taker order whose swept range has pip `256 * n - 1` as its lowest pip and spans more than one word reverted with an arithmetic panic, whoever sent it. After the lowest pip is cleared, `fromBitPos = 1` makes that branch clear word `n` from bit 0, and the order executes.
 
-**Provenance.** The fix is derived from the verified PairManager source on [BscScan](https://bscscan.com/address/0x46b0dd60f66b4ece9458aa7088153928ec6d3327#code); the incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133556068785717506). No post-mortem and no fixed redeploy from Position Exchange were found, so this is not something the project is known to have shipped. One correction to the section "The call" above: the snippet there (`MatchingEngineCore`, `fullFillLiquidity()`, `moveForward1Pip`, a `fromBitPos == 0` special case in `unsetBitsRange`) is not the code deployed at the PairManager implementation. The verified source does the matching in `PairManager._internalOpenMarketOrderWithMaxFindingWord`, its `TickPosition` library has no `fullFillLiquidity()`, and its `unsetBitsRange` has no special case for the previous word. In the deployed version the cleared bit is the only fill record for a pip consumed whole, so the fix belongs in `unsetBitsRange` and not in a `fullFillLiquidity()` call.
+**Provenance.** The fix is derived from the verified PairManager source on [BscScan](https://bscscan.com/address/0x46b0dd60f66b4ece9458aa7088153928ec6d3327#code); the incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133556068785717506). No post-mortem and no fixed redeploy from Position Exchange were found, so this is not something the project is known to have shipped. The verified source does the matching in `PairManager._internalOpenMarketOrderWithMaxFindingWord`, and its `unsetBitsRange` has no special case for the previous word. The cleared bit is the only fill record for a pip consumed whole, so the fix belongs in `unsetBitsRange`.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol](patch/src/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol)) is compiled into `PairManager` with the on-chain contract's exact settings (solc 0.8.2; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix) and etched over the PairManager implementation at the fork block ([patch/runtime/](patch/runtime/0x46b0dd60f66b4ece9458aa7088153928ec6d3327.hex)). The proxy and its storage are untouched. [test/PositionExchange_patch.sol](test/PositionExchange_patch.sol) runs the Playground exploit ([test/2026-12-PositionExchange.sol](test/2026-12-PositionExchange.sol)) against both versions:
 

@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "etch",
   "title": "Skip the automatic dividend payout when the reward pool's price was already moved in the same block",
-  "summary": "`_autoPayout()` swaps other holders' BNB dividends for the reward token with `amountOutMin` 0, and any transfer (even of 0 MEMEN) triggers it, so a caller could move the SHIB/WBNB price first and make MemeNation buy at that price. The fix reads the reward pool's `blockTimestampLast` before the swap and skips the payout when the pool has already traded at the current block timestamp; the dividends stay owed and are paid by a later transfer or by the holder's own `claim()`. The payout now only fills at a price nobody moved in that block, so a flash-loaned pump, forced buy and dump in one transaction no longer works.",
+  "summary": "`_autoPayout()` swaps other holders' BNB dividends for the reward token with `amountOutMin` 0, and any transfer between non-excluded addresses (even of 0 MEMEN) triggers it, so a caller could move the SHIB/WBNB price first and make MemeNation buy at that price. The fix reads the reward pool's `blockTimestampLast` before the swap and skips the payout when the pool has already traded at the current block timestamp; the dividends stay owed and are paid by a later transfer or by the holder's own `claim()`. The payout now only fills at a price nobody moved in that block, so a flash-loaned pump, forced buy and dump in one transaction no longer works.",
   "provenance": {
     "type": "derived",
     "url": "https://bscscan.com/address/0xef9a61e7a7c4d2249c740c4c0458c992598c4714#code",
