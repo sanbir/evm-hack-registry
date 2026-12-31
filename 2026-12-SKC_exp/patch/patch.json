@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take SKC out of the pair at most once per block, and at most 1% of its reserve each time",
+  "summary": "`SKCToken._processPreviousRemoval` moves the pair's own SKC to the dead address and the incentive pool and then calls `pair.sync()`. Its only limit was `base * maxRemovalBps / 10000` per call, and `maxRemovalBps` is 10000 on chain, so one sale could remove the pair's whole SKC reserve and leave 1 wei of SKC against all of its WBNB. The fix caps each removal at 1% of the reserve (`REMOVAL_CAP_BPS = 100`, whatever `maxRemovalBps` holds) and allows one removal per block (`_lastRemovalBlock`). No sequence of sales inside one block can then shrink the reserve by more than 1%, and the removal gross that is left stays pending for later blocks. One storage slot is appended after the token's last variable; the existing layout, the interface and `maxRemovalBps` in storage are unchanged.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/address/0x0aa30a33538b057c5129c2ed3f837e7774b72739#code",
+    "note": "No post-mortem, fix commit or fixed redeploy by the project was found (searched the web for the token address, the SKC/Spark name and the pendingRemovalGross mechanism; the X alert the write-up cites could not be opened). The fix is ours, written against the verified SKCToken source on BscScan (linked), which reproduces the deployed bytecode. A per-call cap alone was not adopted: a seller may sell again in the same block after `pair.sync()`, so repeated small sales would add up to the same removal; the per-block limit is what bounds the total. The new slot (35, `_lastRemovalBlock`) is never written by the original code, so its value at the fork block is 0 and no storage override is needed. The patched runtime is 24,072 bytes (the original is 24,024), under the 24,576-byte contract size limit. The token's mechanism of removing SKC from the pair after sales is kept; the fix limits its rate, it does not redesign it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0aa30a33538b057c5129c2ed3f837e7774b72739",
+      "chainId": 56,
+      "contractName": "SKCToken",
+      "files": ["src/SKCToken.sol"]
+    }
+  ],
+  "test": "test/SKC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no buy size leaves SKC in the pair",
+    "label": "attack() reverts with \"no buy size leaves SKC in the pair\": the trigger sale removes nothing, so the pair keeps its SKC and its 255.88 WBNB. The attacker is left holding the SKC it bought, 167.28 WBNB below the 200 WBNB it started with."
+  },
+  "fix": {
+    "contract": "0x0aa30a33538b057c5129c2ed3f837e7774b72739",
+    "file": "src/SKCToken.sol",
+    "line": 516,
+    "occurrence": 43,
+    "title": "Fix: this block's removal has already happened",
+    "text": "The trigger's sale of 10,000 SKC reaches `_processPreviousRemoval` with 2,582,458,709.87 SKC of removal gross pending. On the original code this is where the pair's whole SKC reserve was moved out. Now `_lastRemovalBlock == block.number`: the first helper sale already settled this block's removal, so the function returns and the pair keeps its SKC. Had this been the first removal of the block, line 522 would have capped it at 1% of the reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Same attack: buy the SKC war chest",
+      "text": "In block 140,046,765 the attacker swaps 75.19 WBNB for SKC and funds six helper sellers and a trigger, exactly as in the vulnerable run. Buying is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Next block: the helpers send their SKC to the pair",
+      "text": "In block 140,046,775 each helper sends 430.4M SKC to the pair. Each transfer still counts as a sale and still adds to `pendingRemovalGross`, which reaches 2,582,458,709.87 SKC. The fix does not change what counts as a sale."
+    },
+    {
+      "contract": "0x0aa30a33538b057c5129c2ed3f837e7774b72739",
+      "file": "src/SKCToken.sol",
+      "line": 529,
+      "occurrence": 1,
+      "title": "The block's one removal is used by an ordinary settlement",
+      "text": "The first helper sale settles the removal owed for 2,493,721.45 SKC of earlier, ordinary sales: 997,488.58 SKC leave the pair, far below the 1% cap, the same amount as on the original code. The patched code records the block in `_lastRemovalBlock` here."
+    },
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "The trigger sells 10,000 SKC",
+      "text": "Inside the 206,170 WBNB flash loan, after the buys have shrunk the pair's SKC reserve, the trigger sends 10,000 SKC to the pair. On the original code this sale's removal emptied the reserve to 1 wei."
+    },
+    {
+      "contract": "0x0aa30a33538b057c5129c2ed3f837e7774b72739",
+      "file": "src/SKCToken.sol",
+      "line": 516,
+      "occurrence": 43,
+      "title": "Fix: no second removal in this block",
+      "text": "`_lastRemovalBlock == block.number`, so `_processPreviousRemoval` returns before it touches the pair. The 2.58 billion SKC of removal gross stays pending for later blocks, where each removal is capped at 1% of the reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 259,
+      "title": "The swap for all of the pair's WBNB fails",
+      "text": "The pair still holds its SKC, so 10,000 SKC are nowhere near enough input for `pair.swap` to pay out the whole WBNB reserve. PancakeSwap's K check reverts the swap, and the exploit retries with a slightly smaller last buy."
+    },
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "No buy size works: the attack reverts",
+      "text": "All 16 tries fail the same way, so the flash-loan callback reverts with \"no buy size leaves SKC in the pair\" and Moolah's loan is rolled back. The pair keeps 255.88 WBNB; the attacker holds SKC it paid for and has 167.28 WBNB less than it started with."
+    }
+  ]
+}

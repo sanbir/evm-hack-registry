@@ -68,28 +68,90 @@ sequenceDiagram
 
 ## Fix
 
-**Value `borrow()` collateral at a manipulation-resistant price, not the instant `getSlot0` spot.** The same-block lockout is the wrong guard: it stops only atomic manipulation, while the attack moves the price one block early and borrows against it a block later. Size the loan off a time-weighted average price (a short TWAP the hook maintains from pool observations), so a single pumped block cannot inflate the collateral value.
+**Value `borrow()` collateral at a rate-limited reference price, not the instant spot.** The hook now keeps a reference tick that follows the pool tick by at most 10 ticks (about 0.1% of price) per block. It is advanced in `beforeSwap`, with the tick that was in force before the swap, and in `borrow()`, and collateral is valued at the lower of the spot and that reference. `quoteBorrow()` gets the same change so that the quote matches the loan. Nothing else changes: the two new variables are appended after the last existing one, the three immutables and every existing function signature stay as they are, and swaps, fees, `repay()` and `liquidate()` are untouched.
 
 ```diff
- function borrow(uint256 collateralLOOP) external nonReentrant returns (uint256 boundBand, uint256 debtETH) {
-     if (!poolInitialized) revert PoolNotInitializedErr();
-     if (block.number <= lastSwapBlock) revert SwapInSameBlock();
-     if (collateralLOOP == 0) revert CollateralBelowMin();
-
-     require(loop.transferFrom(msg.sender, address(this), collateralLOOP), "LoopPullFail");
-
--    (uint160 sqrtP, int24 currentTick,,) = poolManager.getSlot0(_poolId());
-+    // Price collateral off a time-weighted average so a one-block-old pump cannot inflate it.
-+    // A flash pump that an arbitrageur has not yet reverted barely moves a 30-minute TWAP.
-+    (uint160 sqrtP, int24 currentTick) = _twapSqrtPrice(_poolId(), TWAP_WINDOW);
-     uint256 collateralValue = LDF.loopValueInEth(sqrtP, collateralLOOP);
+     function beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+ ...
+         if (block.number == lastLiquidationBlock) {
+             revert SwapBlockedByLiquidation();
+         }
++        // Fix: advance the collateral reference with the tick in force BEFORE this swap.
++        (, int24 preSwapTick,,) = poolManager.getSlot0(_poolId());
++        _syncRefTick(preSwapTick);
+         // Only handle BUY direction here (ETH-in). SELL handled in afterSwap.
+ ...
+     function borrow(uint256 collateralLOOP)
+ ...
+         (uint160 sqrtP, int24 currentTick,,) = poolManager.getSlot0(_poolId());
++        // Fix: value collateral at the lagging reference when it is below the spot.
++        uint160 valSqrtP = _collateralSqrtPrice(sqrtP, currentTick, _syncRefTick(currentTick));
+ 
+         // Value collateral & size debt
+-        uint256 collateralValue = LDF.loopValueInEth(sqrtP, collateralLOOP);
++        uint256 collateralValue = LDF.loopValueInEth(valSqrtP, collateralLOOP);
+         if (collateralValue < MIN_COLLATERAL_VALUE) revert CollateralBelowMin();
+ 
+         // Liquidation price -> band
+-        uint256 spotEth = LDF.ethAtSqrtPrice(sqrtP);
++        uint256 spotEth = LDF.ethAtSqrtPrice(valSqrtP);
+ ...
++    // ─── Collateral reference price (fix) ───────────────────────────────────
++    /// @notice Lagging reference tick for valuing collateral: it follows the pool tick by
++    ///         at most MAX_REF_TICK_MOVE_PER_BLOCK ticks per block. Appended after `_locked`.
++    int24  public refTick;
++    uint64 public refBlock;
++    int24  public constant MAX_REF_TICK_MOVE_PER_BLOCK = 10; // ~0.1 % of price per block
++
++    /// @dev Reference as of this block, given the pool tick in force since the last swap.
++    ///      The first use starts the reference at that tick.
++    function _refTickAt(int24 inForceTick) internal view returns (int24 ref) {
++        if (refBlock == 0) return inForceTick;
++        ref = refTick;
++        int256 maxMove = int256(block.number - refBlock) * MAX_REF_TICK_MOVE_PER_BLOCK;
++        int256 gap = int256(inForceTick) - ref;
++        if (gap > maxMove) ref = int24(ref + maxMove);
++        else if (gap < -maxMove) ref = int24(ref - maxMove);
++        else ref = inForceTick;
++    }
++
++    /// @dev Store the advanced reference: before every public swap (with the pre-swap tick)
++    ///      and in `borrow`, so the per-block budget is only spent on a price that was in force.
++    function _syncRefTick(int24 inForceTick) internal returns (int24 ref) {
++        ref = _refTickAt(inForceTick);
++        refTick = ref;
++        refBlock = uint64(block.number);
++    }
++
++    /// @dev sqrt price for valuing LOOP collateral: the spot, unless the reference prices
++    ///      LOOP lower (currency1 is LOOP, so a higher tick is a lower LOOP price).
++    function _collateralSqrtPrice(uint160 sqrtP, int24 currentTick, int24 ref) internal pure returns (uint160) {
++        return ref > currentTick ? TickMath.getSqrtPriceAtTick(ref) : sqrtP;
++    }
 ```
 
-**Why it stops the exploit.** The drain needs `borrow()` to lend against the pumped spot. With the collateral valued at a TWAP, the attacker's one-block-old pump barely moves the averaged price, so the hook lends roughly the collateral's true worth. The fee-free sell still crashes the spot, but the loan was never oversized, so after the self-liquidation and the loan repayment the round trip nets a loss — exactly like the negative-control test. The intended behaviour (borrow against honest collateral value) is preserved.
+**Why it stops the exploit.** The drain needs `borrow()` to lend against the spot the attacker pumped four blocks earlier. In the patched run the pump itself is unchanged: the fee-free buy of 672,000 LOOP costs 72.11 ETH and lifts the value of 485,000 LOOP from 24.22 ETH to 155.24 ETH at the spot. But `beforeSwap` recorded the pre-pump tick as the reference, and four blocks let it move only 40 ticks (0.4%). `borrow()` therefore values the collateral at 24.32 ETH and offers 9.73 ETH, where the original code offers 62.10 ETH. That loan is covered by the collateral even at the pre-pump price, so the crash sell no longer leaves the position underwater: the exploit's `require(isUnderwater(...), "not underwater")` fails and `finish()` reverts. Nothing is lent, the pool keeps the 72.11 ETH the attacker paid in, the attacker is left with 672,000 LOOP, 0.89 ETH of unspent capital and a 73 ETH Aave loan it cannot repay.
 
-Two companion hardenings close the other two legs as defense-in-depth: charge the 1% fee on exact-**output** sells too (`afterSwap`/`beforeSwap` must not early-return on `amountSpecified >= 0`), and extend `liquidate()`'s guard to also reject when `block.number <= lastSwapBlock`, so a position cannot be crashed and self-liquidated in one transaction. Any one of the three fixes turns the attack unprofitable; fixing the collateral oracle is the root cause.
+The reference is rate-limited, not frozen. The pumped tick is about 18,580 ticks away from the pre-pump tick (a 6.4x price move), so the reference would need about 1,860 blocks, over six hours, of the pump being held in place to reach it, and during that time every LOOP holder can sell into the inflated price. The fee-free exact-output swaps and the same-transaction self-liquidation are separate defects that this patch leaves alone; it only stops them from being financed by an oversized loan.
 
-> **Provenance.** The LendingHookV2 source is verified on Etherscan. The incident spanned the deploy+buy tx `0xc2b82538…` and the finale tx `0x68712a8a…`; the Solidity above is the recommended patch, not a redeploy the project is known to have shipped.
+**Provenance.** No post-mortem, fix commit or patched redeploy from the lo0p team was found; the incident coverage ([ChainCatcher via RootData](https://www.rootdata.com/news/870126), [PANews via Phemex](https://phemex.com/news/article/lending-amm-lo0p-loses-124k-in-oracle-manipulation-attack-106787)) names the cause, LOOP bought to inflate the spot and then used as collateral, but no fix. The patch is ours and removes that cause. It is not a windowed TWAP: Uniswap v4 pools have no built-in oracle and the deployed hook kept no price history, so an average would have nothing to work from when the fix goes live. A reference that may move at most 10 ticks per block needs one storage slot and no history. Its first use starts it at the tick then in force; a real upgrade should seed it at deployment and not leave that to the first swap or borrow.
+
+**Verified with Foundry.** The patched source ([patch/src/src/LendingHookV2.sol](patch/src/src/LendingHookV2.sol)) is compiled with the on-chain hook's exact settings (solc 0.8.26, via-IR, optimizer 200 runs, evm `cancun`; the original source reproduces the deployed bytecode) and etched over the live hook at the fork block ([patch/runtime/](patch/runtime/0xb0cc755b03abf0b981dd57a0fb12b8a54e08facc.hex)), with the hook's storage kept. [test/Lo0p_patch.sol](test/Lo0p_patch.sol) runs the Playground exploit ([test/2026-12-Lo0p.sol](test/2026-12-Lo0p.sol)) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-Lo0p_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: the hook offers 62.097269418683804914 ETH against collateral worth 24.222676133768180054 ETH before the pump; attacker nets 22.209260247537183239 ETH after repaying the Aave loan |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the hook offers 9.728001311533546649 ETH; `finish()` reverts with `not underwater`; no new debt and no collateral taken; the pool manager holds 72.107822192321097706 ETH more than before; the Aave loan is still owed; only 0.892177807678902294 ETH of unspent capital is left to sweep |
+| `test_patched_pumpedSpotDoesNotSizeLoan` (the mechanism, without the exploit's own `require`) | PASS: after the same pump and wait, a direct `borrow(485,000 LOOP)` lends 9.728001311533546648 ETH, 40% of the pre-pump value plus 0.4%, against 155.243173546709512285 ETH of collateral value at the pumped spot |
+| `test_patched_honestBorrowAndRepayStillWork` (functionality) | PASS: a user buys 1 ETH of LOOP, and once the reference has caught up borrows 0.401812599539706526 ETH, 40% of the collateral's 1.004531498849266318 ETH spot value; `quoteBorrow()` agrees; a full repay returns all the collateral |
+
+The folder's original tests (`testExploit`, `testControl_RoundTripNoProfit`) run on the unpatched hook and still pass.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hook. "Go to the fix" jumps to the line in `borrow()` where the collateral is valued at the reference price, and "Watch the exploit fail" walks from the pump to the `not underwater` revert.
 
 ## How to reproduce
 

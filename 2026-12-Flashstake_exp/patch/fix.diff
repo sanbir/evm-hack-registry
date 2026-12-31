@@ -1,0 +1,52 @@
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -751,8 +751,8 @@
+         uint256 balanceALT = IERC20(token).balanceOf(address(this));
+         uint256 liquidity = balanceOf[address(this)];
+ 
+-        amountFLASH = liquidity.mul(balanceFLASH) / totalSupply;
+-        amountALT = liquidity.mul(balanceALT) / totalSupply;
++        amountFLASH = liquidity.mul(reserveFlashAmount) / totalSupply;
++        amountALT = liquidity.mul(reserveAltAmount) / totalSupply;
+ 
+         require(amountFLASH > 0 && amountALT > 0, "Pool:: INSUFFICIENT_LIQUIDITY_BURNED");
+ 
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -751,8 +751,8 @@
+         uint256 balanceALT = IERC20(token).balanceOf(address(this));
+         uint256 liquidity = balanceOf[address(this)];
+ 
+-        amountFLASH = liquidity.mul(balanceFLASH) / totalSupply;
+-        amountALT = liquidity.mul(balanceALT) / totalSupply;
++        amountFLASH = liquidity.mul(reserveFlashAmount) / totalSupply;
++        amountALT = liquidity.mul(reserveAltAmount) / totalSupply;
+ 
+         require(amountFLASH > 0 && amountALT > 0, "Pool:: INSUFFICIENT_LIQUIDITY_BURNED");
+ 
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -751,8 +751,8 @@
+         uint256 balanceALT = IERC20(token).balanceOf(address(this));
+         uint256 liquidity = balanceOf[address(this)];
+ 
+-        amountFLASH = liquidity.mul(balanceFLASH) / totalSupply;
+-        amountALT = liquidity.mul(balanceALT) / totalSupply;
++        amountFLASH = liquidity.mul(reserveFlashAmount) / totalSupply;
++        amountALT = liquidity.mul(reserveAltAmount) / totalSupply;
+ 
+         require(amountFLASH > 0 && amountALT > 0, "Pool:: INSUFFICIENT_LIQUIDITY_BURNED");
+ 
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -751,8 +751,8 @@
+         uint256 balanceALT = IERC20(token).balanceOf(address(this));
+         uint256 liquidity = balanceOf[address(this)];
+ 
+-        amountFLASH = liquidity.mul(balanceFLASH) / totalSupply;
+-        amountALT = liquidity.mul(balanceALT) / totalSupply;
++        amountFLASH = liquidity.mul(reserveFlashAmount) / totalSupply;
++        amountALT = liquidity.mul(reserveAltAmount) / totalSupply;
+ 
+         require(amountFLASH > 0 && amountALT > 0, "Pool:: INSUFFICIENT_LIQUIDITY_BURNED");
+ 

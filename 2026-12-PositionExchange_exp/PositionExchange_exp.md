@@ -80,22 +80,43 @@ sequenceDiagram
 
 ## Fix
 
-**Flag the orders at a pip consumed whole as filled, the same way the exact-fill branch does.** The one-point change adds the `fullFillLiquidity()` call the middle branch is missing, so a resting order taken in full can never read as pending again.
+**Clear the lowest swept pip in `unsetBitsRange` when it is the last bit of the previous bitmap word.** In the deployed PairManager a pip consumed whole is marked filled only by clearing its bit: the matching loop leaves the pip's orders alone, `LiquidityBitmap.unsetBitsRange(first, last)` clears the swept range afterwards, and `getPendingOrderDetail` reports `isFilled = true` for every order at a pip whose bit is clear. The routine shifts both ends of the range up by one before it masks. When the lowest pip is `256 * n - 1`, its shifted position is bit 0 of word `n`, so the mask starts in word `n` and the pip's own bit (bit 255 of word `n - 1`) stays set. The fix clears that pip on its own and lets the existing masks handle the rest of the range. Storage layout, interface and the matching loop are unchanged.
 
 ```diff
-     } else if (remainingQuantity > liquidity) {
-         // order in that pip will be fulfilled
-         state.updateTradedSize(liquidity, step.pipNext, false);
-+        tickPosition[step.pipNext].fullFillLiquidity();
-         state.moveForward1Pip(step.pipNext);
-     } else {
+         (uint128 fromMapIndex, uint8 fromBitPos) = position(fromPip);
+         (uint128 toMapIndex, uint8 toBitPos) = position(toPip);
++        if (fromBitPos == 0) {
++            // both ends were shifted up by one, so the lowest pip of the range is
++            // bit 255 of the previous word: clear it on its own, the masks below
++            // never reach it. The rest of the range starts at bit 0 of this word.
++            toggleSingleBit(self, fromPip - 1, false);
++            fromBitPos = 1;
++        }
+         if (toMapIndex == fromMapIndex) {
 ```
 
-**Why it stops the exploit.** The drain needs the buy at pip 1,126,399 to still read as resting after the sell took it, so that `cancelAllLimitOrder()` refunds its 781.54 BUSD a second time. With `fullFillLiquidity()` applied when the pip is consumed whole, `getPendingOrderDetail(1,126,399, 1)` returns `isFilled = true` and the cancel refunds nothing. The round trip is then just a buy and a sell that pay the 0.2% fee — a loss, exactly like the negative-control test. The fix is local to the one branch; the partial-fill and exact-fill branches are unchanged.
+**Why it stops the exploit.** The drain needs the buy at pip 1,126,399 to still read as resting after the sell took it. The sell ends with `unsetBitsRange(1,126,400, 1,126,399)`, and on the original code that clears pip 1,126,400 only. With the fix both pips are cleared, so `getPendingOrderDetail(1,126,399, 1)` returns `isFilled = true`. `cancelAllLimitOrder()` then pays the 69.25 USDT the two filled buys bought and returns the 0.001 USDT left of the sell, and no BUSD. The attack contract is left with 793.78 BUSD when its swap back to USDT asks for 804.14 BUSD, so the swap reverts with `TransferHelper: TRANSFER_FROM_FAILED`, the flash loan is rolled back, and the PairManager keeps its 779.79 BUSD.
 
-A complementary hardening is to make `LiquidityBitmap.unsetBitsRange` clear both words when the swept range straddles a 256-pip boundary (today it relies on a single `fromBitPos == 0` special case), so a swept pip never keeps its bit after the price has crossed it. Marking the fill is the smaller change and the one that closes the refund path `cancelAllLimitOrder` actually walks.
+The same range start also broke the multi-word branch of the routine: `fromBitPos--` underflows there, so a taker order whose swept range has pip `256 * n - 1` as its lowest pip and spans more than one word reverted with an arithmetic panic, whoever sent it. After the lowest pip is cleared, `fromBitPos = 1` makes that branch clear word `n` from bit 0, and the order executes.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133556068785717506). The PairManager / MatchingEngine source is verified on BscScan (solc 0.8.2); no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped.
+**Provenance.** The fix is derived from the verified PairManager source on [BscScan](https://bscscan.com/address/0x46b0dd60f66b4ece9458aa7088153928ec6d3327#code); the incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133556068785717506). No post-mortem and no fixed redeploy from Position Exchange were found, so this is not something the project is known to have shipped. One correction to the section "The call" above: the snippet there (`MatchingEngineCore`, `fullFillLiquidity()`, `moveForward1Pip`, a `fromBitPos == 0` special case in `unsetBitsRange`) is not the code deployed at the PairManager implementation. The verified source does the matching in `PairManager._internalOpenMarketOrderWithMaxFindingWord`, its `TickPosition` library has no `fullFillLiquidity()`, and its `unsetBitsRange` has no special case for the previous word. In the deployed version the cleared bit is the only fill record for a pip consumed whole, so the fix belongs in `unsetBitsRange` and not in a `fullFillLiquidity()` call.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol](patch/src/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol)) is compiled into `PairManager` with the on-chain contract's exact settings (solc 0.8.2; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix) and etched over the PairManager implementation at the fork block ([patch/runtime/](patch/runtime/0x46b0dd60f66b4ece9458aa7088153928ec6d3327.hex)). The proxy and its storage are untouched. [test/PositionExchange_patch.sol](test/PositionExchange_patch.sol) runs the Playground exploit ([test/2026-12-PositionExchange.sol](test/2026-12-PositionExchange.sol)) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-PositionExchange_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPairManager` (control, original code) | PASS: attacker gains 701.589139942358330284 BUSD; PairManager BUSD 779.791553125880659854 → 0.000023528844825800 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: TRANSFER_FROM_FAILED`; attacker gains 0 BUSD; PairManager BUSD unchanged at 779.791553125880659854 |
+| `test_patched_filledBuyIsNotRefunded` (same orders with dealt capital, so nothing reverts) | PASS: both swept pips are cleared and the taken buy reads as filled; `cancelAllLimitOrder` pays 0 BUSD and 69.247161346387728502 USDT; the PairManager holds 781.539930825516078270 BUSD afterwards |
+| `test_patched_makerAndTakerSettleAcrossBoundary` (functionality) | PASS: a taker sells 15 USDT across the boundary and receives 168.621980197070404268 BUSD, the maker claims 14.97 USDT, and a buy the taker never reached stays resting and cancels for exactly its 22.52794 BUSD |
+| `test_vulnerable_sweepOverTwoBoundariesReverts` (control, original code) | PASS: an honest sell that sweeps three words down to the last pip of a word reverts with an arithmetic panic |
+| `test_patched_sweepOverTwoBoundariesSettles` (functionality) | PASS: the same sell executes, all three pips are cleared, the taker receives 168.629984155249910220 BUSD and the maker claims 14.97 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `toggleSingleBit(self, fromPip - 1, false)` line in `LiquidityBitmap.unsetBitsRange`, at the step where the sell clears pip 1,126,399.
 
 ## How to reproduce
 

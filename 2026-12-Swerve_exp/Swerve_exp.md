@@ -93,23 +93,58 @@ sequenceDiagram
 
 ## Fix
 
-**Do not let a StableSwap pool price value-moving operations off an invariant it computes from its own instantaneous, pushable balances with no floor.** The `get_D` term `D_P * D / (_x * N_COINS + 1)` only bounds a coin while that coin is non-trivial; once a balance is driven to dust the invariant is attacker-defined. Reject any operation that would press a coin's balance toward the region where `get_D` degenerates — keep each `xp` above a floor relative to `D` so no coin can be reduced to ~1 wei:
+**Revert any swap that lowers the pool's invariant.** The pool contract, `YPoolDelegator`, now handles `exchange` and `exchange_underlying` itself instead of leaving them to its fallback: it reads `get_virtual_price()` (the invariant `D` per LP token), delegates the swap to the same pool logic as before, and reverts if the virtual price is lower afterwards. Storage, the constructor and the external interface are unchanged (the two selectors were already served by the fallback).
 
 ```diff
- def exchange(i, j, dx, min_dy):
-     xp = self._xp()
-     y = self.get_y(i, j, xp[i] + dx * rates[i] / PRECISION, xp)
-     dy = xp[j] - y - 1
-+    # Refuse to drive any coin to dust, where get_D degenerates and D can be
-+    # distorted. Require the post-trade balance of coin j to stay above an
-+    # imbalance floor relative to the invariant's per-coin share:
-+    assert y >= self.get_D(xp) / (N_COINS * IMBALANCE_FLOOR), "imbalance: coin pressed to dust"
-     # ... transfer dx in, dy out ...
+             }
+         }
+     }
++
++    // Fix: a swap may not lower the pool's invariant D. The delegated exchange code stores the
++    // bought coin's balance rounded down to a whole token unit; at a dust balance that unit is
++    // most of D, and the next add_liquidity is minted LP against the deflated D.
++    function exchange(int128, int128, uint256, uint256) external {
++        _swapKeepingInvariant();
++    }
++
++    function exchange_underlying(int128, int128, uint256, uint256) external {
++        _swapKeepingInvariant();
++    }
++
++    function _swapKeepingInvariant() internal {
++        uint256 priceBefore = _virtualPrice();
++        (bool ok, ) = address(0xA5407eAE9Ba41422680e2e00537571bcC53efBfD).delegatecall(msg.data);
++        require(ok);
++        require(_virtualPrice() >= priceBefore, "swap lowers the invariant");
++    }
++
++    // get_virtual_price() = D * 1e18 / LP supply, answered by the delegated pool code
++    function _virtualPrice() internal view returns (uint256 price) {
++        (bool ok, bytes memory ret) = address(this).staticcall(abi.encodeWithSignature("get_virtual_price()"));
++        require(ok && ret.length == 32);
++        price = abi.decode(ret, (uint256));
++    }
+ }
 ```
 
-**Why it stops the exploit.** The drain needs USDC pressed to ~1 wei so that `D_P` stops shrinking and `D` is distorted before the `add_liquidity` / `remove_liquidity_imbalance` round trip mints and redeems against the wrong invariant. With a per-coin imbalance floor, the 37th exchange — and well before it — reverts long before any coin reaches the degenerate region, so `get_D` is always evaluated on a healthy balance vector, the LP mint is sized against an honest `D`, and the imbalanced withdrawal returns no more than was supplied. Ordinary trades, which keep every coin far above the floor, are unaffected.
+**Why it stops the exploit.** Replaying the transaction shows where the pool loses value. The delegated swap code stores the bought coin's balance as `(y + fee) * PRECISION / rates[j]`, rounded down to a whole token unit. USDC has 6 decimals, so once the swaps have pressed it to a few thousand units, the dropped fraction is worth more than the swap fee and every further swap lowers `D`: from 302,844 before the 24th swap to 236,033 after the 37th (22% less), while the LP supply stays at 281,176. `add_liquidity` then mints 64,022,191.63 LP against that deflated `D`, and `remove_liquidity_imbalance` withdraws against it, which leaves the old LPs with a virtual price of 0.8565 instead of 1.0712. With the check, the first 23 swaps pass (their fees raise the virtual price from 1.071158 to 1.077062). The 24th, 1,251,801 DAI for 0.001451 USDC, would lower it to 1.077045, so it reverts with `swap lowers the invariant`. The flash loans unwind, no LP is minted, the pool keeps all four coins, and the attacker ends with 0 ETH instead of 37.75.
 
-> **Provenance.** The incident was reproduced on-chain; the `get_D` / `exchange` / `add_liquidity` snippets above are the standard Curve y-pool StableSwap logic (public Vyper source) presented to show the degenerate invariant step and the recommended guard, not a verbatim copy of the deployed bytecode. The PoC makes no use of reconstructed source: it calls the live deployed Swerve pool's `exchange`, `add_liquidity` and `remove_liquidity_imbalance` on the mainnet fork and reproduces the per-coin drain to the wei.
+**Provenance.** Derived; there is no protocol fix. Swerve is defunct and has published nothing, and the public coverage (alerts by SlowMist and ExVul) describes flash-loaned reserve manipulation and outsized shares without a code-level cause. The cause given here comes from replaying the 37 swaps through the verified pool logic (Curve's sUSD swap contract [`0xA5407eAE9Ba41422680e2e00537571bcC53efBfD`](https://etherscan.io/address/0xa5407eae9ba41422680e2e00537571bcc53efbfd#code), Vyper 0.1.0b17, which the pool delegatecalls) in an integer model that matches every swap output and the LP mint to the wei. It corrects the sections above on one point: the `+ 1` in `get_D`'s divisor is not what fails. USDC's scaled balance is `1e12` at its lowest, and the model mints the same LP amount without the `+ 1`. What fails is the rounding of the stored balance: with it rounded in the pool's favour, `D` never falls and the attack's withdrawal needs more LP than was minted. Curve changed that rounding at the source in its later pools ([3pool](https://github.com/curvefi/curve-contract/blob/master/contracts/pools/3pool/StableSwap3Pool.vy#L475-L478): `self.balances[j] = old_balances[j] - dy - dy_admin_fee`). That logic contract belongs to Curve and also serves Curve's own sUSD pool, so the fix here is in Swerve's own contract and enforces the property the rounding broke. One side effect, by the same model at the fork-block balances: a swap into USDC or USDT worth less than about half a cent, whose fee is smaller than the one-unit rounding, now reverts instead of costing the LPs.
+
+**Verified with Foundry.** The patched source ([patch/src/YPoolDelegator.sol](patch/src/YPoolDelegator.sol)) is compiled with the on-chain contract's exact settings (solc 0.6.10; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix) and etched over the pool at the fork block ([patch/runtime/](patch/runtime/0x329239599afb305da0a2ec69c58f8a6697f9f88d.hex)). `vm.etch` replaces only the code, so the pool's storage is preserved. [test/Swerve_patch.sol](test/Swerve_patch.sol) runs the Playground exploit against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-Swerve_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: the pool loses 18,066.693338 DAI, 18,325.299122 USDC, 23,811.738209 USDT and 110.7 TUSD; the attacker nets 37.750098754125521179 ETH; virtual price 1.071158 → 0.856452 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `swap lowers the invariant`; pool balances, LP supply and virtual price unchanged; the attacker has 0 ETH |
+| `test_patched_swapsAndLiquidityStillWork` (functionality) | PASS: 1,000 DAI → 999.585171 USDC and 5,000 USDT → 4,991.541907 DAI, the same outputs as the original code; a 10,000 DAI deposit mints 9,341.657727 LP and withdraws again |
+| `testExploit` (the original PoC, unchanged) | PASS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on the `require` in `YPoolDelegator.sol` at the moment the 24th swap's second virtual-price reading comes back lower than the first.
 
 ## How to reproduce
 

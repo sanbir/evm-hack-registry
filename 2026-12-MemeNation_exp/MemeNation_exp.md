@@ -72,32 +72,82 @@ sequenceDiagram
 
 ## Fix
 
-**Give the forced payout swap a manipulation-resistant minimum output, and do not pay out on zero/dust transfers.** The sandwich works only because the dividend buy accepts any price (`amountOutMin = 0`) and can be triggered for free by a 0-token transfer. Requiring a non-zero minimum derived from a reference the attacker cannot move in the same transaction (a TWAP or oracle, not the instantaneous pool spot) makes the forced buy revert instead of filling at the inflated price, so there is nothing for the attacker's sell-back to extract.
+**Skip the automatic dividend payout when the reward pool's price was already moved in the same block.** Before `_autoPayout()` swaps the holders' BNB, it now reads `blockTimestampLast` of the BNB/reward pool the router trades through and returns without swapping if that pool has already traded at the current block timestamp. The dividends are not lost: they stay owed and are paid by a later transfer, or by the holder's own `claim()`. The change adds one check, one private view helper, one constant and a small `IPancakePair` interface (`getReserves()` only); storage layout and the external interface are unchanged.
 
 ```diff
- function _autoPayout() internal {
-     // ... sum the next holders' unpaid BNB dividends into `bnbToSpend` ...
-     address[] memory path = new address[](2);
-     path[0] = router.WETH();                 // WBNB
-     path[1] = rewardToken;                   // SHIB
-+    // Reference rate from a manipulation-resistant source (TWAP / oracle), NOT the pool spot,
-+    // then allow a bounded slippage. A sandwiched spot price now fails this floor.
-+    uint256 minOut = _expectedRewardOut(bnbToSpend) * (10_000 - MAX_SLIPPAGE_BPS) / 10_000;
-     router.swapExactETHForTokensSupportingFeeOnTransferTokens{value: bnbToSpend}(
--        0,                                   // no minimum output: sandwichable
-+        minOut,                              // require a manipulation-resistant minimum
-         path,
-         holder,
-         block.timestamp
-     );
- }
+         if (currentTotalPayout == 0) return;
++        // The swap below takes whatever price the reward pool has. Skip this payout
++        // when that price was already moved in this block: the dividends stay owed.
++        if (_rewardPoolTradedThisBlock(address(RewardsToken))) return;
+         uint256 tokens = swapForToken(
+             currentTotalPayout,
+             address(RewardsToken)
+         );
 ```
 
-**Why it stops the exploit.** The attacker's profit is the gap between the inflated price MemeNation's forced buys fill at and the real market price. With `minOut` tied to a reference rate, the forced buy either reverts (when the spot is pushed far from the reference) or fills near the fair rate, so the sell-back recovers no premium and the round trip nets a loss — exactly like the negative-control test, which runs the same buy-and-sell without the forced payouts and loses money.
+```diff
++    // PancakeSwap V2 pair init code hash, as in the router's PancakeLibrary.pairFor.
++    bytes32 private constant PairInitCodeHash =
++        0x00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5;
++
++    // True when the BNB/reward pool the router swaps through has already traded
++    // at this block's timestamp, i.e. its price may have been set by the caller.
++    function _rewardPoolTradedThisBlock(address RewardsToken)
++        private
++        view
++        returns (bool)
++    {
++        address bnb = _pancakeRouter.WETH();
++        (address token0, address token1) = bnb < RewardsToken
++            ? (bnb, RewardsToken)
++            : (RewardsToken, bnb);
++        address pool = address(
++            uint160(
++                uint256(
++                    keccak256(
++                        abi.encodePacked(
++                            hex"ff",
++                            _pancakeRouter.factory(),
++                            keccak256(abi.encodePacked(token0, token1)),
++                            PairInitCodeHash
++                        )
++                    )
++                )
++            )
++        );
++        (, , uint32 lastTrade) = IPancakePair(pool).getReserves();
++        return lastTrade == uint32(block.timestamp);
++    }
++
+     function swapForToken(uint256 amount, address RewardsToken)
+```
 
-A complementary one-line hardening is to **skip the payout on zero/dust transfers** (`if (amount == 0) return;` before calling `_autoPayout`, or require a minimum transfer size), which removes the free, unlimited trigger even if a slippage floor is not added. The slippage floor is the stronger fix because it protects the payout against sandwiching regardless of how the swap is triggered.
+**Why it stops the exploit.** The attack needs three steps in one transaction: buy SHIB to raise the price, make MemeNation buy at that price, sell. A PancakeSwap V2 pool stamps `blockTimestampLast` with the block timestamp every time its reserves change, so after the attacker's own SHIB buy the pool carries the current timestamp and every one of the 49 forced payouts returns before the swap. MemeNation spends 0 BNB instead of 0.590718323011710338. With no forced buys in the pool, the SHIB round trip only pays swap fees: 82.778502367143338343 WBNB in, 82.640562345985844234 WBNB out. Aave then tries to pull 82.819891618326910013 WBNB (loan plus premium) from the attack contract, the `transferFrom` fails and the whole transaction reverts.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136154297394143654). The MemeNation token source is verified on BscScan; no fixed redeploy was found, so the Solidity above is the recommended patch, reconstructed from the verified source's behaviour, not something the project is known to have shipped.
+**Provenance.** This fix is ours; no post-mortem, fixed redeploy or third-party analysis of the incident was found (the incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136154297394143654)). MemeNation's source is [verified on BscScan](https://bscscan.com/address/0xef9a61e7a7c4d2249c740c4c0458c992598c4714#code) and reproduces the deployed bytecode. Three points on the choice:
+
+- The usual advice is a minimum output from a TWAP or price oracle. The contract has neither, and a minimum computed from the pool's current price would be computed from the price the attacker just set. Refusing to swap at a price set in the same block needs no new state and no trusted reference.
+- Skipping the payout only for 0-token transfers is not enough: a transfer of 1 unit, or a call to `AddFundsAndRedistribute()` with no value, reaches the same swap.
+- The limit of this fix: it does not stop someone who can move the price in one block and trigger the payout first in the next (a block producer, with their own capital at risk between the two blocks, and at most one payout per block timestamp). A TWAP or oracle-based minimum output would cover that as well, at the cost of new state. On BNB Chain several blocks can share one timestamp, so the check is slightly stricter than "this block".
+
+The pool address is derived the way PancakeSwap's router derives it (`PancakeLibrary.pairFor`, same init code hash), so the check always looks at the pool the swap will use.
+
+**Verified with Foundry.** The patched source ([patch/src/MemeNation.sol](patch/src/MemeNation.sol)) is compiled with the on-chain token's exact settings (solc 0.8.15; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix) and etched over MemeNation at the fork block ([patch/runtime/](patch/runtime/0xef9a61e7a7c4d2249c740c4c0458c992598c4714.hex)). `vm.etch` replaces only the code, so balances, dividends and the payout list are preserved. [test/MemeNation_patch.sol](test/MemeNation_patch.sol) runs the Playground exploit ([test/2026-12-MemeNation.sol](test/2026-12-MemeNation.sol)) against both versions. From the registry root:
+
+```bash
+_shared/run_poc.sh 2026-12-MemeNation_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forcedPayoutsPayTheAttacker` (control, original code) | PASS: MemeNation spends 0.590718323011710338 BNB; attacker keeps 0.345491803392314564 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; MemeNation spends 0 BNB; attacker gets 0 WBNB; SHIB pool reserves unchanged |
+| `test_patched_forcedPayoutsAreSkipped` (same buy, 49 transfers and sell with its own WBNB instead of a loan) | PASS: MemeNation spends 0 BNB; 82.778502367143338343 WBNB becomes 82.640562345985844234 (a loss of 0.137940021157494109, the same as the round trip with no transfers at all) |
+| `test_patched_payoutStillWorksAtUntouchedPrice` (functionality) | PASS: a transfer with the pool untouched pays out 0.014500213191473373 BNB of dividends as 1,967,576.188485312319761915 SHIB to 4 holders, the untouched pool's quote for that BNB to within 10 wei of rounding; a second transfer in the same block is skipped; the payout resumes in a later block (0.017807622778708961 BNB) |
+
+The PoC's own `testExploit` and `testControlNoForcedPayout` still pass.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on the new check in `_autoPayout()`, where the first forced payout returns without swapping.
 
 ## How to reproduce
 

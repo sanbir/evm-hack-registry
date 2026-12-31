@@ -66,19 +66,15 @@ sequenceDiagram
 
 ## Fix
 
-**Back every dividend with the fees that funded it, and never pay out more than that.** The protocol intends each closed round to distribute exactly the `feihongpool` it accumulated from the 2% fees. Today nothing enforces that: `feihongpool` is zeroed at round close and the per-LP figure in `feihongdetail` is then multiplied by whatever LP balance a caller presents, as many times as it is presented. Track the fees still owed in a backing accumulator and debit each payout from it; once a round's fees are exhausted, further claims pay zero. The invariant restored is **total dividends paid for a round ≤ fees collected for that round**, which no number of fresh addresses or late-minted LP can break.
+**Pay the LP dividend out of the fees collected for it instead of minting it.** When a dividend round closes, its fees (`feihongpool`) are credited to the token's own balance, `_balances[address(this)]`, which becomes the dividend escrow. A claim is capped at what the escrow holds and is debited from it. The change is three added lines in `feihong()`. It adds no state variable and changes no function signature, so the storage layout and the interface stay as they are.
 
 ```diff
-     uint256 internal feihongpool;
-+    uint256 internal feihongbacking;   // fees already collected and still owed to LPs
-     uint256[] internal feihongdetail;
-     mapping(address=>uint256) internal userfeihong;
-@@ function  feihong(address fromad,uint256 ilpvalue) internal{
+     function  feihong(address fromad,uint256 ilpvalue) internal{
             if(feihongpool>=_maxfeihong ){
-                uint256 tmp=feihongpool.div(ERC20(pooladdress).totalSupply());
-+                feihongbacking=feihongbacking.add(feihongpool);   // the round is backed by the fees it holds
-                feihongpool=0;
-                feihongdetail.push(tmp);
+                 uint256 tmp=feihongpool.div(ERC20(pooladdress).totalSupply());
++                _balances[address(this)]=_balances[address(this)].add(feihongpool); // escrow the round's fees: they back its dividend
+                 feihongpool=0;
+                 feihongdetail.push(tmp);
             }
 
             uint256 tmp;
@@ -86,17 +82,38 @@ sequenceDiagram
                 for(uint256 i=userfeihong[fromad]+1;i<feihongdetail.length;i++){
                     tmp=feihongdetail[i]*ilpvalue;
                 }
-+                if(tmp>feihongbacking) tmp=feihongbacking;        // never pay more than the fees collected
-+                feihongbacking=feihongbacking.sub(tmp);
++               if(tmp>_balances[address(this)]) tmp=_balances[address(this)]; // never pay more than the fees held in escrow
++               _balances[address(this)]=_balances[address(this)].sub(tmp); // the dividend is transferred from the escrow, not minted
                 _balances[fromad]=_balances[fromad].add(tmp);
                 userfeihong[fromad]=feihongdetail.length-1;
             }
      }
 ```
 
-**Why it stops the exploit.** The first helper's claim is capped at `feihongbacking` — the actual 2% fees the round collected — and debits it to (near) zero. The remaining 84 helpers then receive 0, because the backing is gone. The attacker extracts the round's real fees at most once, a tiny amount next to the 44,500 USDT flash loan and the slippage of a four-times-reserve round trip, so the whole sequence can no longer repay the flash at a profit. Legitimate LPs are unaffected: they still receive their share of the fees, which is all the backing can ever release.
+**Why it stops the exploit.** The attack needs every fresh address to be paid `feihongdetail[last] * lp` again. In the first round that is 1,317,960.11 ATR per address and 112,026,609.72 ATR over the 85 addresses, while the round had collected 1,055,334.18 ATR of fees. With the fix the round's fees go into the escrow (1,055,339.73 ATR with the 5.55 ATR the token contract already held). The first address asks for 1,317,960.11 ATR and is paid the 1,055,339.73 ATR in the escrow. The other 84 addresses are paid 0. The round then ends about 1,242.57 USDT down, the flash-loan repayment reverts with `BEP20: transfer amount exceeds balance`, and the attacker gets nothing. The pair keeps its 3,995.38 USDT.
 
-**Provenance and why there is no etched patch here.** The ATR source is verified on BscScan (solc 0.6.12, optimizer disabled). The fix above is ours, written to the analysis; no fixed redeploy by the project was found. It is not shipped as an etched-runtime patch in this folder because the correct fix adds a state variable (`feihongbacking`), which changes the contract's storage layout — it cannot be etched over the live contract's settled storage without shifting `feihongdetail`, `userfeihong` and `isinclude` onto corrupted slots. A storage-preserving one-line alternative (gating the payout on the existing `isinclude` flag, which fresh pass-through addresses never have) does block this exploit, but it also denies dividends to legitimate LPs who have not yet sold ATR to the pair, so it trades the bug for a feature regression. The diff above is the recommended fix; the mechanical reproduction and negative control below stand on their own.
+An honest LP is paid as before. In the test an LP holding 1.98% of the pair is paid 16,488.43 ATR when a round with 1,088,287.01 ATR of fees closes. That is `feihongdetail[last] * lp`, the amount the original code pays; it is below 1.98% of the fees because the original `feihongpool / totalSupply` division rounds the per-LP figure down, which the fix leaves alone.
+
+**Provenance.** The fix is ours. No post-mortem or fixed redeploy by the project was found. It removes the unbacked mint. It does not change who is paid: the LP balance is still read when the claim is made, so the first address to claim after a round closes can take up to the whole round, and LP added after the close is still counted. What an attacker can take is now limited to the fees collected, not the pair's reserves. Splitting each round fairly needs LP staking or balance snapshots, which is a redesign of the dividend and not a patch.
+
+Two notes on the state the patched code runs on. The escrow slot, `_balances` of the token's own address, holds 5.55 ATR at the fork block (ATR that was once sent to the token contract); the Playground overlay and the test set that value, because the offline fork state only holds the slots the original run read. And rounds that closed before the patch have no escrow, because their fees were zeroed without being set aside, so a late claim for one of them is paid only from what the escrow holds. A real deployment of this fix would fund the escrow for them.
+
+**Verified with Foundry.** The patched source ([patch/src/ATR.sol](patch/src/ATR.sol)) is compiled with the on-chain token's settings (solc 0.6.12, optimizer off; the original source reproduces the deployed bytecode) and etched over the token at the fork block ([patch/runtime/](patch/runtime/0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25.hex)). [test/ATR_patch.sol](test/ATR_patch.sol) runs the Playground exploit ([test/2026-12-ATR.sol](test/2026-12-ATR.sol)) against both versions. From this folder:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-ATR_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: the attacker gains 2939.827032227950434639 USDT; the pair's USDT falls from 3995.38 to 1046.74 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; the attacker gains 0; the pair's USDT and ATR balances are unchanged |
+| `test_patched_reclaimLoopIsPaidTheFeesOnce` (one attack round with own USDT, patched code) | PASS: the first address is paid 1,055,339.73 ATR, exactly the escrow; the other 84 are paid 0; the round ends 1,242.57 USDT down |
+| `test_patched_honestLpIsPaidItsDividend` (functionality) | PASS: an LP with 1.98% of the pair is paid 16,488.43 ATR = `feihongdetail[last] * lp`, taken from the escrow |
+
+The control runs `Exploit.run()` with gas metering paused: forge halts a call that spends more than the fork block's gas limit of 80,000,000, and the two attack rounds in one call spend more than that. The Playground gives the call 3,000,000,000 gas.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on the cap in `feihong()` at the first fresh address's claim, where 1,317,960.11 ATR is cut to the 1,055,339.73 ATR in the escrow.
 
 ## How to reproduce
 

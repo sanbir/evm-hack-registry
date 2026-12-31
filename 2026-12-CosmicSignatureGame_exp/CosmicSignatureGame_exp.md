@@ -55,24 +55,51 @@ flowchart TD
 
 ## Fix
 
-**Rebase the deadline up to the present before extending it** — restore the clamp the V1 contract had (`mainPrizeTime = max(mainPrizeTime, block.timestamp) + increment`). After the fix, a single bid off an expired deadline sets `mainPrizeTime` to at least `block.timestamp + increment`, which is strictly in the future, so `claimMainPrize()` reverts with `MainPrizeEarlyClaim` and the attacker only loses the bid.
+**Add the bid's time increment to the later of `mainPrizeTime` and `block.timestamp`.** `_extendMainPrizeTime()` now starts the increment at `Math.max(mainPrizeTime, block.timestamp)`. A bid placed while the round is live extends the deadline exactly as before; a bid placed after the deadline sets it one full increment after now. The storage layout and the external interface do not change. This is the fix the project committed for V4 two days after the incident ([commit 4fa55eb7](https://github.com/PredictionExplorer/Cosmic-Signature/commit/4fa55eb7146441724f54a4dd84d3dfa01ab2f175)), applied here to the deployed V3 source.
 
 ```diff
- function _extendMainPrizeTime() internal {
-     unchecked {
-         uint256 mainPrizeTimeIncrement_ = getMainPrizeTimeIncrement();
--        mainPrizeTime += mainPrizeTimeIncrement_;
-+        // Rebase to the present before extending: a bid off an already-expired deadline must push it
-+        // into the future, not merely nudge a stale value one increment.
-+        uint256 base_ = mainPrizeTime >= block.timestamp ? mainPrizeTime : block.timestamp;
-+        mainPrizeTime = base_ + mainPrizeTimeIncrement_;
-     }
- }
+ // SPDX-License-Identifier: CC0-1.0
+ pragma solidity =0.8.34;
+ 
++import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+ import { CosmicSignatureConstants } from "./libraries/CosmicSignatureConstants.sol";
+
+ 	function _extendMainPrizeTime() internal {
+ 		// #enable_smtchecker /*
+ 		unchecked
+ 		// #enable_smtchecker */
+ 		{
+ 			// Comment-202606175 applies.
++			// If the deadline has passed, start the increment at the current block timestamp.
++			// This prevents a bidder from bidding and claiming the main prize in one transaction.
++			uint256 mainPrizeCorrectedTime_ = Math.max(mainPrizeTime, block.timestamp);
+ 			uint256 mainPrizeTimeIncrement_ = getMainPrizeTimeIncrement();
+-			mainPrizeTime += mainPrizeTimeIncrement_;
++			mainPrizeTime = mainPrizeCorrectedTime_ + mainPrizeTimeIncrement_;
+ 		}
+ 	}
 ```
 
-**Why it stops the exploit.** The attack needs the post-bid deadline to remain `<= block.timestamp`. With the clamp, the smallest value a bid can set is `block.timestamp + increment`, so after any single bid `getDurationUntilMainPrize()` is positive and the claim gate rejects the claim — exactly the behaviour the negative-control test exercises. The intended game flow is unchanged: a bid during a live round still extends the deadline by one increment off the larger of the current deadline and now.
+**Why it stops the exploit.** The attack needs the deadline to still be in the past right after the attacker's own bid. At the fork block the deadline was 3862 seconds old and one increment is 3709 seconds, so the original code left it 153 seconds in the past. With the fix the same bid sets `mainPrizeTime` to `block.timestamp + 3709`. `claimMainPrize()` then fails its `block.timestamp >= mainPrizeTime` check and reverts with `MainPrizeEarlyClaim`, and because the bid and the claim are one transaction the revert undoes the bid as well. The attacker ends with the 1.595618610370709239 ETH it started with, and the game keeps its 68.319251048266001490 ETH.
 
-> **Provenance.** The incident was flagged by [SlowMist](https://x.com/SlowMist_Team/status/2133411401456853314). The game is open source ([PredictionExplorer/Cosmic-Signature](https://github.com/PredictionExplorer/Cosmic-Signature)); the project's own fuzz model notes that V1 clamped to `block.timestamp` and V2 does not, so the diff above restores the V1 behaviour.
+**Provenance.** The code lines are the project's own: [PredictionExplorer/Cosmic-Signature commit 4fa55eb7](https://github.com/PredictionExplorer/Cosmic-Signature/commit/4fa55eb7146441724f54a4dd84d3dfa01ab2f175) ("Give late bids a full main prize time increment in V4", 2026-12-19) makes this change in V4's `MainPrizeCommon.sol`, and its V4 change notes describe the result as "like in V1". We apply the same three code lines and two of its comment lines to the deployed V3 file `contracts/production/MainPrizeCommonV2.sol`; the commit's documentation, test and fuzz-model changes are not part of the patch. The lines that commit removes show the behaviour was already described in the source: the old comment said that if `mainPrizeTime` does not end up in the future, the new last bidder can bid and claim within one transaction. The commit also records a trade-off of the fix: every bid now postpones the time at which anybody may claim, so an unchallenged bidder can keep prolonging a round. When this section was written (2026-12-30), Arbiscan still listed the V3 implementation behind the proxy, so the fix was in the repository and not yet deployed. The incident was flagged by [SlowMist](https://x.com/SlowMist_Team/status/2133411401456853314).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/production/MainPrizeCommonV2.sol](patch/src/contracts/production/MainPrizeCommonV2.sol)) is compiled into `CosmicSignatureGameV3` with the on-chain implementation's exact compiler settings (solc 0.8.34, via-IR; the original source reproduces the deployed bytecode) and etched over the implementation `0xc1b97E1b0baC86248653B18706dbC5c8898c5c06` at the fork block ([patch/runtime/](patch/runtime/0xc1b97e1b0bac86248653b18706dbc5c8898c5c06.hex)). [test/CosmicSignatureGame_patch.sol](test/CosmicSignatureGame_patch.sol) runs the Playground exploit ([test/2026-12-CosmicSignatureGame.sol](test/2026-12-CosmicSignatureGame.sol)) against both versions. From the registry root:
+
+```bash
+_shared/run_poc.sh 2026-12-CosmicSignatureGame_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bidThenClaimTakesMainPrize` (control, original code) | PASS: after the bid the deadline is still 153 seconds in the past; the attacker takes the 13.982973931727342145 ETH main prize for a 1.595618610370709239 ETH bid, net 12.387355321356632906 ETH; game ETH 68.319251048266001490 → 34.957434829318355369 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MainPrizeEarlyClaim(block.timestamp + 3709, block.timestamp)`; the attacker still holds only its 1.595618610370709239 ETH, the game still holds 68.319251048266001490 ETH, and the last bidder, deadline and round number are unchanged |
+| `test_patched_lateBidThenOnTimeClaimPaysTheLastBidder` (functionality) | PASS: an honest late bid sets the deadline to now + 3709 seconds; a claim one second early reverts; at the deadline the last bidder is paid the 13.982973931727342145 ETH main prize and the next round begins |
+| `test_patched_liveRoundBidExtendsDeadlineByOneIncrement` (functionality) | PASS: a second bid 600 seconds later, while the round is live, moves the deadline by exactly 3709 seconds, as before the fix |
+
+The two tests of the original suite (`testExploit`, `testControl_SmallOvershootClaimReverts`) still pass.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `Math.max(mainPrizeTime, block.timestamp)` line in `_extendMainPrizeTime()`, where the bid's increment now starts at the current time.
 
 ## How to reproduce
 

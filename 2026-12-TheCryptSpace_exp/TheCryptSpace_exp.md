@@ -69,30 +69,66 @@ sequenceDiagram
 
 ## Fix
 
-**Give the forced swap a real minimum output, priced from a source the caller cannot move inside the transaction.** The defect is the hardcoded `0` third argument (the swap's `amountOutMin`). Replace it with a minimum derived from a manipulation-resistant reference — a TWAP oracle or a project-maintained fair price — so that when the ALU/WBNB spot has been pumped, the forced swap returns fewer ALU than the floor and **reverts** instead of overpaying.
+**Do not swap a dividend at a price that was moved in the same block: pay it as WBNB instead.** `distributeDividend()` now asks the ALU/WBNB pair whether it has already traded in the current block (the pair's `blockTimestampLast` equals `block.timestamp`). If it has, the holder's pending BNB is not sent into the swap: it is wrapped and paid to the holder as WBNB, at full value. If it has not, the payout swaps to ALU as before, as the first trade on the pair in that block. No storage is added or moved and no external function changes.
 
 ```diff
-         uint256 balanceBefore = rewardtoken.balanceOf(address(this));
-         address[] memory path = new address[](2);
-         path[0] = WBNB;
-         path[1] = address(rewardtoken);
-+        // Floor the output at a manipulation-resistant fair price (e.g. a TWAP oracle),
-+        // NOT the current spot the caller can move with a flash loan in the same tx.
-+        uint256 minOut = fairRewardOut(amount);
-         router.swapExactETHForTokensSupportingFeeOnTransferTokens{value: amount}(
--            0,
-+            minOut,
-             path,
-             address(this),
-             block.timestamp
-         );
+             // do the swap and transfer the token
+             if(address(rewardtoken) == WBNB){
+                 payable(shareholder).transfer(amount);
++            }else if(rewardPairTradedThisBlock()){
++                // Fix: the pair's price may have been moved inside this block, so do not swap at it.
++                // Pay the holder's BNB as WBNB instead: full value, and it cannot fail or re-enter.
++                IWBNB(WBNB).deposit{value: amount}();
++                IBEP20(WBNB).transfer(shareholder, amount);
+             }else{
+                 uint256 balanceBefore = rewardtoken.balanceOf(address(this));
 ```
 
-**Why it stops the exploit.** Each of the 60 forced payouts is a BNB→ALU buy that only loses value because it executes at the price the attacker's flash-loaned buy just inflated. A `minOut` anchored to a fair ALU price makes every one of those swaps revert while the pool is pumped: no holder's BNB is converted at the bad rate, the ALU reserve is never loaded up at an inflated price, and the attacker's sell-back finds no extra WBNB — exactly like the negative-control round trip, which already nets a loss once the forced payouts are removed.
+```diff
++    // Fix: true when the WBNB/reward pair has already traded in the current block, i.e. when its
++    // price may have been moved before this payout (a flash-loaned buy in the same transaction).
++    function rewardPairTradedThisBlock() internal view returns (bool) {
++        (address token0, address token1) = WBNB < address(rewardtoken)
++            ? (WBNB, address(rewardtoken))
++            : (address(rewardtoken), WBNB);
++        // the pair address, computed the way the router's own PancakeLibrary.pairFor does
++        address pair = address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff",
++            router.factory(),
++            keccak256(abi.encodePacked(token0, token1)),
++            hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5" // PancakeSwap V2 init code hash
++        )))));
++        (, , uint32 blockTimestampLast) = IDEXPair(pair).getReserves();
++        return blockTimestampLast == uint32(block.timestamp % 2**32);
++    }
+```
 
-A spot-derived minimum (for example `router.getAmountsOut(amount, path)` read in the same call) is **not** a fix: the attacker pumps the price *before* triggering the payout, so a spot reference is already inflated and the lenient minimum still passes. The floor must come from a price the attacker cannot move within the transaction. Two deeper mitigations address the other half of the defect — the permissionless trigger: make the transfer hook skip the dividend payout for zero-value transfers, or move dividends to a pull model where only the holder (or an authorized keeper) can realize their own payout. Any of these alone defeats the reproduced attack; the slippage floor is the smallest change at the named defect.
+The patch also declares the two interfaces these calls need (`IDEXPair.getReserves()` and `IWBNB.deposit()`) at the end of the file.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133556388773458021). The distributor source is verified on BscScan; no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped. A compiled etched-patch variant is not provided because a robust fix needs an external fair-price source (a one-line spot read would be bypassed in the same transaction), which is more than a single etchable code point.
+**Why it stops the exploit.** The attack needs the 60 payouts to buy ALU right after the attacker's own 370 WBNB buy, inside one transaction. That buy changes the pair's reserves, and a PancakeSwap V2 pair records the time of every reserve change in `blockTimestampLast`. So each forced payout sees that the pair has traded in this block and pays WBNB instead of swapping: nothing is bought at the inflated price and nothing is added to the pair. The attacker's sell-back then returns 369.420836838596255258 of the 370 WBNB, the flash loan plus its fee cannot be repaid, and the transaction reverts. The attacker gets 0 WBNB (0.889746247966638010 before the fix) and the holders keep their 1.670600383560132725 BNB of pending dividends. With the attacker's own capital instead of a flash loan nothing reverts, and the result is the same: the 60 holders receive exactly 1.670600383560132725 WBNB and the round trip loses 0.579163161403744742 WBNB.
+
+**Why not a revert, and why not a plain minimum output.** The CRYPT token calls `distributor.setShare()` inside `try`/`catch`. A payout that reverts is swallowed there, and the holder's share is then not updated for that transfer, so the fix must not revert. Paying WBNB cannot fail for any holder and makes no call into the holder. A minimum output only helps if it is computed from a price the caller cannot move, and the distributor has no such price: a quote read from the pair in the same call (for example `router.getAmountsOut`) is already inflated. The swap keeps `amountOutMin = 0`, which is now harmless inside one block: the swap runs only when no reserve change happened in this block before it.
+
+**What it does not do.** It stops a price moved in the same block, which is what a flash loan needs. It does not stop an attacker who moves the price with their own capital in one block and forces the payouts in a later one; that attacker is exposed to arbitrage in between. A minimum output taken from a time-weighted price (an oracle the contract does not have today) is the stronger defence. The permissionless trigger also remains: a zero-amount `transferFrom` still pays a holder's dividend early, but now always at full value or at a price nobody moved in that block. `blockTimestampLast` is in whole seconds, so where two blocks share a timestamp the check also treats a trade from the earlier block as a trade in this one, which only makes it stricter.
+
+**Provenance.** No fix by the project was found: a web search for a post-mortem or a fixed redeploy returned nothing, and the incident is known from the alert by [@_sikk718](https://x.com/_sikk718/status/2133556388773458021). The fix above is ours, written against the distributor's source verified on BscScan. The pair address is computed with PancakeSwap V2's init code hash, as the router itself does; the distributor's router is set once in the constructor and is the PancakeSwap V2 router.
+
+**Verified with Foundry.** The patched source ([patch/src/TheCryptSpaceDividendDistributor.sol](patch/src/TheCryptSpaceDividendDistributor.sol)) is compiled with the on-chain contract's exact settings (solc 0.8.7, optimizer off; the original source reproduces the deployed bytecode) and etched over the distributor at the fork block ([patch/runtime/](patch/runtime/0x4c89ab774cd0bc95afb0d9abc641a2e13f211046.hex)). `vm.etch` replaces only the code, so the distributor's storage and BNB are preserved. [test/TheCryptSpace_patch.sol](test/TheCryptSpace_patch.sol) runs the Playground exploit ([test/2026-12-TheCryptSpace.sol](test/2026-12-TheCryptSpace.sol)) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-TheCryptSpace_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forcedPayoutsAtInflatedPrice` (control, original code) | PASS: the holders' 1.670600383560132725 BNB buys 34,228.92 ALU instead of 347,815.43; attacker keeps 0.889746247966638010 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; attacker gets 0 WBNB; the distributor's BNB, the 1.670600383560132725 BNB of pending dividends and the holders' ALU are unchanged |
+| `test_patched_forcedPayoutsPayFullValue` (same three steps with own capital, patched code) | PASS: the 60 holders receive 1.670600383560132725 WBNB and 0 ALU; every share is still updated; the attacker ends with 369.420836838596255258 of 370 WBNB |
+| `test_patched_honestClaimStillPaysALU` (functionality) | PASS: a holder's `claimDividend()` swaps 0.311820905378833696 BNB to 65,442.98 ALU, exactly the pair's quote; a second claim in the same block is paid 0.311802769407284741 WBNB; a claim in a later block is paid in ALU again |
+
+The two original tests in the folder (`testExploit`, `testControl_NoForcedPayoutsNoProfit`) still pass.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the new branch in `distributeDividend()` that finds the pair already traded in this block and pays the dividend as WBNB instead of swapping it.
 
 ## How to reproduce
 

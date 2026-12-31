@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Distribute each unit of reward LP once: a pass over the holder list pays out only LP that arrived since the previous pass",
+  "summary": "The reward loop paid every listed LP holder `pair.balanceOf(user)` x 60% of the pot / LP supply on every visit, and any transfer to the pair, even of 0 BitCat, runs a round of ten visits, so the same reserve was paid out again and again. The patched loop works in passes over the holder list: a pass distributes only the reward LP that arrived since the previous pass started, each holder gets its LP share of that, and a pass never pays out more than it distributes, so forcing more rounds pays nothing more and the reserve stays in the token.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/address/0xf01a088dc56006fc7b2bb084092eb7e4b9734ca7#code",
+    "note": "No fix from the project was found: the incident is known from the alert by @_sikk718 (https://x.com/_sikk718/status/2133222103772229809); web searches for a post-mortem, a fix commit or a redeployed token returned nothing, and the token is not upgradeable. The patch is derived from the verified source (BscScan, solc 0.8.18, 200 runs; it reproduces the deployed bytecode) and removes the cause the write-up names: a payout with no record of what was already paid. Limit: the loop still weighs a holder by the LP it holds when its turn comes, because the token cannot see LP transfers. One LP position moved through several listed addresses is therefore still counted at each of them and can collect more than its share of newly arrived reward LP, up to all of it (the per-pass cap), never the reserve; the Foundry test test_patched_movingLpBetweenAddressesIsCappedAtNewRewardLp measures this. Closing it needs stake the token records itself (LP deposited into the token), which is a redesign, not a patch. The reward LP that is in the token at the change is treated as already distributed and stays there; what to do with it is the project's decision. rescueToken is left as it is (anyone can still move the highFeePool LP into the token for 0.1 BNB); the LP it moves counts as newly arrived reward LP. The four new variables take storage slots 37-40, which the deployed contract never used, so they read 0 in the fork state as on chain and no storage override is needed. callScript: the bundle's own steps, with the 4,999 unrecorded transfers split 357 + 1 recorded + 4,641 so that the transfer on which the attacker is paid (transfer 359) is recorded; the 5,000 transfers and every other step are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf01a088dc56006fc7b2bb084092eb7e4b9734ca7",
+      "chainId": 56,
+      "contractName": "BitCat",
+      "files": [
+        "BitCat.sol"
+      ]
+    }
+  ],
+  "test": "test/BitCat_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the 5,000 forced rounds pay the attacker once, 7.20M LP (its share of the LP its own rescueToken call moved in) instead of 792.92M. It ends with 1,900.99 of the 1,993.19 USDT it put in, so nothing is forwarded."
+  },
+  "callScript": [
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "buy()",
+      "args": [],
+      "record": true,
+      "note": "Phase 1 (block B0): buy 1,000 USDT of BitCat with the attacker's own BNB"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238805",
+      "note": "fresh block so the next value transfer is not throttled"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323273",
+      "note": "advance the clock +3 s (suite nextBlock)"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "addLiq()",
+      "args": [],
+      "record": true,
+      "note": "Phase 2 (B0+1): add the BitCat as liquidity -> become the largest listed LP holder"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238806"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323276"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "rescue()",
+      "args": [],
+      "record": true,
+      "note": "Phase 3 (B0+2): rescueToken folds highFeePool's reward LP into the token contract (0.1 BNB)"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238807"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323279"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "doTransfers(uint256)",
+      "args": [
+        "1"
+      ],
+      "record": true,
+      "note": "Phase 4 (B0+3): one representative zero-amount transfer -> forces the reward distribution loop"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "doTransfers(uint256)",
+      "args": [
+        "357"
+      ],
+      "record": false,
+      "note": "Phase 4 cont.: transfers 2-358 run unrecorded"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "doTransfers(uint256)",
+      "args": [
+        "1"
+      ],
+      "record": true,
+      "note": "Phase 4 cont.: transfer 359, recorded: the attacker's turn in the pass that distributes the rescued LP"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "doTransfers(uint256)",
+      "args": [
+        "4641"
+      ],
+      "record": false,
+      "note": "Phase 4 cont.: transfers 360-5,000 run unrecorded"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238808"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323282"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "smallBuy()",
+      "args": [],
+      "record": true,
+      "note": "Phase 5 (B0+4): a dust buy to seed the final addLiquidity in the flash callback"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238809"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323285"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "flashBurn()",
+      "args": [],
+      "record": true,
+      "note": "Phase 6 (B0+5): flash-loan a USDT surplus to credit _haveLpAmount, then burn all skimmed LP"
+    },
+    {
+      "kind": "roll",
+      "blockNumber": "137238810"
+    },
+    {
+      "kind": "warp",
+      "timestamp": "1796323288"
+    },
+    {
+      "caller": "0x54ef12b5f7acff7334afe20324d817686d7268eb",
+      "to": "exploit",
+      "sig": "sell()",
+      "args": [],
+      "record": true,
+      "note": "Phase 7 (B0+6): sell the BitCat from the burn and forward the net USDT profit to the attacker"
+    }
+  ],
+  "fix": {
+    "contract": "0xf01a088dc56006fc7b2bb084092eb7e4b9734ca7",
+    "line": 1426,
+    "title": "Fix: a visit pays a share of newly arrived reward LP only",
+    "text": "This line was `pair.balanceOf(user).mul(thisAmount).div(tokenTotal)`: a share of 60% of the whole pot, on every visit. It now calls `_ldxReward`, which pays the holder's LP share of what the current pass distributes: the reward LP that arrived since the previous pass started. This is the first run of the patched loop, during the attacker's buy: the LP already in the token is marked as settled, so this round pays nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2026-12-BitCat.sol",
+      "line": 96,
+      "title": "Same attack: buy BitCat",
+      "text": "Phase 1 is unchanged: the contract buys 1,000 USDT of BitCat with the attacker's own BNB. The fix does not touch trading."
+    },
+    {
+      "contract": "0xf01a088dc56006fc7b2bb084092eb7e4b9734ca7",
+      "line": 1426,
+      "title": "Fix: the round pays through `_ldxReward`",
+      "text": "The buy runs a reward round, as every trade does. Each of the ten holders whose turn it is now gets what `_ldxReward` returns: its LP share of the reward LP that arrived since the previous pass over the list started. Nothing has arrived yet, and the 798.92M LP already in the token is settled, so nobody is paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2026-12-BitCat.sol",
+      "line": 101,
+      "title": "The attacker becomes the largest listed LP holder",
+      "text": "Phase 2 is unchanged: the attacker adds liquidity and is listed with 207.38M LP, 5.69% of the supply. It joined while a pass was under way, so it waits for the next pass like any new holder."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2026-12-BitCat.sol",
+      "line": 107,
+      "title": "rescueToken still moves the highFeePool LP",
+      "text": "Phase 3 is unchanged and still succeeds: 126.41M LP moves from the highFeePool into the token. For the patched loop this is the only newly arrived reward LP, and the next pass will distribute it once."
+    },
+    {
+      "contract": "0xf01a088dc56006fc7b2bb084092eb7e4b9734ca7",
+      "line": 1540,
+      "occurrence": 5,
+      "title": "The attacker's turn: its share of the 126.41M LP, once",
+      "text": "Transfer 359 of the 5,000. The pass that started at transfer 136 distributes the 126.41M LP, and it is the attacker's turn: 207.38M x 126.41M / 3,642.14M = 7.20M LP, the same share every listed holder gets. This line takes it out of what the pass can still pay. The pass after it has nothing new to distribute, so the attacker's later turns pay 0; on the vulnerable code every turn paid it a share of the whole pot again."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2026-12-BitCat.sol",
+      "line": 129,
+      "title": "The skim is 7.20M LP, not 792.92M",
+      "text": "Phase 6 measures what the loop paid after all 5,000 transfers: 7,197,619.67 LP, against 792,921,414.67 LP on the vulnerable code. The flash-loaned surplus and the burn still run, on this much smaller amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2026-12-BitCat.sol",
+      "line": 139,
+      "title": "No profit to forward",
+      "text": "The contract ends with 1,900.99 USDT after putting in 1,993.19, so `bal > funded` is false and nothing goes to the attacker: a loss of 92.20 USDT, plus the 0.1 BNB rescueToken fee. The token still holds all 798.92M LP it held before."
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop sales from burning SOU out of the pair's reserve",
+  "summary": "`burnFromPool()` now burns only for the scheduled mining burn: when the caller is the mining contract, the admin contract or the owner. A burn requested by any other `authorized` contract returns without burning. The public sell helper is such a contract and calls `burnFromPool()` after every sale, which is what let a sale-and-buy-back round cut the pair's SOU reserve by about 15% at an unchanged SOL balance. Without that burn a sale is a plain AMM sale, the rounds no longer shrink the reserve, and the attack runs out of SOU and reverts. One line of code; no storage, interface or constructor change, and sales through the helper still pay the seller the same SOL.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found (web searches for SOLAURUM / SOU, the token address, TIPToken and sellTIP / burnFromPool returned nothing on this incident; the X alert by @_sikk718 was not read, it needs a login). The root cause is that a sale anyone can make ends with SOU being burned out of the pair and the pair being synced. The call comes from the sell helper 0xcb3c6c78..., which is unverified and cannot be patched here, so the patch is in the verified token function that does the burn. The helper's call is skipped, not rejected, because the helper propagates a revert of burnFromPool() (checked on the fork with a mocked revert, test_helperRevertsWhenPoolBurnReverts): rejecting it would block every sale. A once-per-block rate limit on burnFromPool() was tried first and dropped: with it the flash-loan transaction fails, but the same loop run with 26,000 SOL of the attacker's own over 68 blocks still took the pair's whole SOL balance on the fork. The patch turns off the token's burn-on-sale feature; keeping that feature safely means burning the seller's SOU before it reaches the pair, which is a change to the helper."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xff1abf9b7302e7f5a56c97e94335f544f5200ae9",
+      "chainId": 56,
+      "contractName": "TIPToken",
+      "files": ["1118/TIPToken.sol"]
+    }
+  ],
+  "test": "test/SOLAURUM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "label": "Reverts in round 11 of the drain loop with ERC20InsufficientBalance: the sales no longer shrink the pair's SOU reserve, so the exploit runs out of SOU. The attacker gets nothing and the pair keeps its 486.88 SOL"
+  },
+  "fix": {
+    "contract": "0xff1abf9b7302e7f5a56c97e94335f544f5200ae9",
+    "file": "1118/TIPToken.sol",
+    "line": 269,
+    "occurrence": 1,
+    "title": "Fix: the sell helper's pool burn is skipped",
+    "text": "After selling 260,787,521.86 SOU into the pair the helper calls burnFromPool(245,140,270.55 SOU). The helper is only an authorized caller, not the mining contract, the admin contract or the owner, so the call returns here and nothing leaves the pair. The SOU just sold stays in the pair's reserve: 1,647,955,191.32 SOU against 22,304.18 SOL, an ordinary AMM sale."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 82,
+      "title": "Same attack: flash-borrow 600k USDT",
+      "text": "run() opens the same stack of loans as in the vulnerable run: a 600,000 USDT flash loan, a Venus loan, three more V3 flash loans and a V2 flash-swap, 26,000 SOL in all. The fix does not touch any of this."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 152,
+      "title": "Buy almost all the pair's SOU",
+      "text": "The first buy puts the 26,000 SOL into the pair, as before. The pair is left with 1,387,167,669.46 SOU and 26,486.88 SOL; the buyer keeps 4% of the SOU that left the pair."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 158,
+      "title": "First sellTIP(): the sale itself is unchanged",
+      "text": "The helper takes 277,433,533.89 SOU, sells 260,787,521.86 of it into the pair for 4,182.70 SOL and then asks the token to burn 245,140,270.55 SOU out of the pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xff1abf9b7302e7f5a56c97e94335f544f5200ae9",
+      "file": "1118/TIPToken.sol",
+      "line": 269,
+      "occurrence": 1,
+      "title": "Fix: the burn out of the pair is skipped",
+      "text": "burnFromPool() sees that the caller is the sell helper, not the mining contract, the admin contract or the owner, and returns without burning. The pair keeps the SOU it just bought: 1,647,955,191.32 SOU."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 159,
+      "title": "The buy-back no longer shrinks the pair",
+      "text": "The exploit buys back with the 4,182.70 SOL it just received. With no burn in between, the sale and the buy-back cancel out: the pair is back at 26,486.88 SOL and holds 1,388,264,755.03 SOU, slightly more than before the round. In the vulnerable run this round cut the pair's SOU by about 15%. The exploit keeps only 4% of the SOU it bought back."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 158,
+      "occurrence": 98,
+      "title": "Round 11: out of SOU, the attack reverts",
+      "text": "Each round sells a fifth of the pair's SOU and the pair's reserve is not falling. In round 11 the exploit holds 275,672,590.83 SOU and tries to sell 279,635,530.51: the helper's transferFrom reverts with ERC20InsufficientBalance and the whole transaction is rolled back. The pair keeps its 486.88 SOL."
+    }
+  ]
+}

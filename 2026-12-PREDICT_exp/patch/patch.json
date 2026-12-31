@@ -4,7 +4,7 @@
   "title": "Make balanceOf honest: return the real stored balance instead of 0 below 800,000 PREDICT",
   "summary": "PREDICT imports a fake `@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol` whose only change from the real OpenZeppelin ERC20 is a threshold-gated `balanceOf` view that returns `_balances[account]` only when it is >= 800,000e18 and returns 0 otherwise. The fix removes that branch so `balanceOf` always returns the real stored balance, exactly like the standard ERC20. Uniswap v4 settles ERC20 payments by the difference `balanceOf(now) - sync-snapshot`; with a truthful `balanceOf`, borrowing PREDICT below 800,000 no longer makes the snapshot read 0, so each borrow-and-return cycle credits only what was actually delivered (net zero) and the swap's PREDICT debt can never be paid for free. One line in the ERC20 view; no storage, interface or other logic change.",
   "provenance": {
-    "type": "analysis",
+    "type": "derived",
     "url": "https://bscscan.com/address/0xfab8d3b7830aceec3475cdab5d5fd7a482d52c57#code",
     "note": "PREDICT is a deliberately trojaned token: the threshold-gated balanceOf is the mechanism the deployer used to make the Uniswap v4 pool mis-settle, not an accidental bug. It is visible in the verified source on BscScan (linked), which reproduces the deployed bytecode. No fixed redeploy exists (the token is the attacker's own), so the honest balanceOf here is the corrective patch — the only change that makes PREDICT behave as the standard ERC20 it claims to import. A protocol listing arbitrary tokens in a v4 pool cannot assume balanceOf is faithful; the defensive counterpart is to never settle third-party tokens purely by trusting their balanceOf difference."
   },

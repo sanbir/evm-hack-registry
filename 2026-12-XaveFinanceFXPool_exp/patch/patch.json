@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is in the external library Swaps at 0x3e24458059c4a06d82c9dfc4880f00194718754c, which the FXPool 0x6156f030b877344470bac075a708d7e27602cc17 delegatecalls for originSwap and targetSwap. Neither contract is verified on Polygonscan (Etherscan V2 API, chain 137) or on Sourcify, so the Playground bundle has no source view for them and build-poc-patch.mjs cannot build a Patched overlay. The source is public in the protocol's own repository (github.com/xave-finance/amm-v1, MIT): patch/original/ holds the ten files Swaps compiles from at commit 915cdcd675bce65e6ec77d858be56c548806e31f (2021-09-09, the day the library was deployed) with OpenZeppelin 3.3.0, and patch/build-runtime.py checks that they compile (solc 0.7.3, optimizer 200 runs) to the deployed runtime byte for byte, metadata hash included (the only bytes filled in are the library's own address in its call guard, which a library writes at deployment). The same script compiles the patched Swaps.sol into patch/runtime/<library>.hex, which the Foundry test etches over the library, and writes patch/fix.diff.",
+  "title": "Value an exact-out buy in numeraire before the curve math, not after",
+  "summary": "`Swaps.targetSwap()` and `viewTargetSwap()` now convert the target amount to its USD value where the assimilator returns it, before the pool balances and `CurveMath.calculateTrade()` are built on it, and no longer multiply the curve's output by the oracle rate afterwards. A USDC-to-tagPHP exact-out swap was priced on a pool that looked richer in tagPHP by the raw token count, which paid it a rebalancing rebate the real pool did not owe; with the fix it is priced on the same curve as `originSwap`, so buying tagPHP and selling it straight back only pays the fee.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.chaincatcher.com/article/2311204",
+    "note": "The ChainCatcher item relays SlowMist's alert (it cites https://x.com/SlowMist_Team/status/2130201109184790959): the HLP-tagPHP-USDC pool prices the same amount of PHP on curves that are not inverses of each other, so originSwap pays out at oracle parity. No statement or fixed contract from Xave was found (searched the project's Medium, GitHub organisation and news coverage), so the code fix is ours, written against the published source of the deployed library. It removes the cause the alert names: the rate conversion in targetSwap moves from after the curve math to before it. The upstream code base took the same direction: DFX's protocol-v2 Swaps.targetSwap has no rate rescale and its assimilator returns the numeraire value directly (github.com/dfx-finance/protocol-v2, src/Swaps.sol and src/assimilators/AssimilatorV2.sol). Here the assimilators are separate deployed contracts with immutables, so the conversion is done in Swaps and the pre-division that makes the assimilator transfer the right token count stays. The write-up's framing (two directions priced independently, missing deviation guard) and its statement that no source is available are imprecise: the source is public and reproduces the deployed bytecode, and the cause is a unit mix-up inside targetSwap."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3e24458059c4a06d82c9dfc4880f00194718754c",
+      "chainId": 137,
+      "contractName": "Swaps",
+      "files": ["contracts/Swaps.sol"],
+      "publishedSource": "https://github.com/xave-finance/amm-v1/blob/915cdcd675bce65e6ec77d858be56c548806e31f/contracts/Swaps.sol",
+      "original": "patch/original/contracts/Swaps.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.7.3, optimizer enabled, 200 runs, default EVM version"
+    }
+  ],
+  "test": "test/XaveFinanceFXPool_patch.sol"
+}

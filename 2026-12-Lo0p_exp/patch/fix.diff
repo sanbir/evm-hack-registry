@@ -1,0 +1,83 @@
+--- a/src/LendingHookV2.sol
++++ b/src/LendingHookV2.sol
+@@ -389,6 +389,9 @@
+         if (block.number == lastLiquidationBlock) {
+             revert SwapBlockedByLiquidation();
+         }
++        // Fix: advance the collateral reference with the tick in force BEFORE this swap.
++        (, int24 preSwapTick,,) = poolManager.getSlot0(_poolId());
++        _syncRefTick(preSwapTick);
+         // Only handle BUY direction here (ETH-in). SELL handled in afterSwap.
+         if (!params.zeroForOne) {
+             return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+@@ -488,13 +491,15 @@
+         require(loop.transferFrom(msg.sender, address(this), collateralLOOP), "LoopPullFail");
+ 
+         (uint160 sqrtP, int24 currentTick,,) = poolManager.getSlot0(_poolId());
++        // Fix: value collateral at the lagging reference when it is below the spot.
++        uint160 valSqrtP = _collateralSqrtPrice(sqrtP, currentTick, _syncRefTick(currentTick));
+ 
+         // Value collateral & size debt
+-        uint256 collateralValue = LDF.loopValueInEth(sqrtP, collateralLOOP);
++        uint256 collateralValue = LDF.loopValueInEth(valSqrtP, collateralLOOP);
+         if (collateralValue < MIN_COLLATERAL_VALUE) revert CollateralBelowMin();
+ 
+         // Liquidation price -> band
+-        uint256 spotEth = LDF.ethAtSqrtPrice(sqrtP);
++        uint256 spotEth = LDF.ethAtSqrtPrice(valSqrtP);
+         uint256 liqEth  = LDF.liquidationEthForBorrowEth(spotEth);
+         boundBand = LDF.ethToBandId(liqEth);
+         if (boundBand >= NUM_INITIAL_BANDS) revert InvalidBoundTick();
+@@ -871,10 +876,11 @@
+     {
+         if (collateralLOOP == 0) return (0, 0, 0, false);
+         (uint160 sqrtP, int24 currentTick,,) = poolManager.getSlot0(_poolId());
+-        uint256 collateralValue = LDF.loopValueInEth(sqrtP, collateralLOOP);
++        uint160 valSqrtP = _collateralSqrtPrice(sqrtP, currentTick, _refTickAt(currentTick));
++        uint256 collateralValue = LDF.loopValueInEth(valSqrtP, collateralLOOP);
+         if (collateralValue < MIN_COLLATERAL_VALUE) return (0, 0, 0, false);
+ 
+-        uint256 spotEth = LDF.ethAtSqrtPrice(sqrtP);
++        uint256 spotEth = LDF.ethAtSqrtPrice(valSqrtP);
+         uint256 liqEth  = LDF.liquidationEthForBorrowEth(spotEth);
+         boundBand = LDF.ethToBandId(liqEth);
+         if (boundBand >= NUM_INITIAL_BANDS) return (boundBand, 0, 0, false);
+@@ -1000,5 +1006,38 @@
+         if (fullRange) bands[targetBandId].liquidity += lToAdd;
+     }
+ 
++    // ─── Collateral reference price (fix) ───────────────────────────────────
++    /// @notice Lagging reference tick for valuing collateral: it follows the pool tick by
++    ///         at most MAX_REF_TICK_MOVE_PER_BLOCK ticks per block. Appended after `_locked`.
++    int24  public refTick;
++    uint64 public refBlock;
++    int24  public constant MAX_REF_TICK_MOVE_PER_BLOCK = 10; // ~0.1 % of price per block
++
++    /// @dev Reference as of this block, given the pool tick in force since the last swap.
++    ///      The first use starts the reference at that tick.
++    function _refTickAt(int24 inForceTick) internal view returns (int24 ref) {
++        if (refBlock == 0) return inForceTick;
++        ref = refTick;
++        int256 maxMove = int256(block.number - refBlock) * MAX_REF_TICK_MOVE_PER_BLOCK;
++        int256 gap = int256(inForceTick) - ref;
++        if (gap > maxMove) ref = int24(ref + maxMove);
++        else if (gap < -maxMove) ref = int24(ref - maxMove);
++        else ref = inForceTick;
++    }
++
++    /// @dev Store the advanced reference: before every public swap (with the pre-swap tick)
++    ///      and in `borrow`, so the per-block budget is only spent on a price that was in force.
++    function _syncRefTick(int24 inForceTick) internal returns (int24 ref) {
++        ref = _refTickAt(inForceTick);
++        refTick = ref;
++        refBlock = uint64(block.number);
++    }
++
++    /// @dev sqrt price for valuing LOOP collateral: the spot, unless the reference prices
++    ///      LOOP lower (currency1 is LOOP, so a higher tick is a lower LOOP price).
++    function _collateralSqrtPrice(uint160 sqrtP, int24 currentTick, int24 ref) internal pure returns (uint160) {
++        return ref > currentTick ? TickMath.getSqrtPriceAtTick(ref) : sqrtP;
++    }
++
+     receive() external payable {}
+ }

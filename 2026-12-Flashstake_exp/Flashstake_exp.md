@@ -76,40 +76,40 @@ sequenceDiagram
 
 ## Fix
 
-**Pay the LP its share of the stored reserves, not the raw token balance, and reduce the reserves by exactly what was paid.** The `Pool.burn` payout and the reserve deduction both read `balanceOf(address(this))`, which an attacker can inflate by sending FLASH straight to the pool. Computing the payout from `reserveFlashAmount` / `reserveAltAmount` instead means stray tokens are never paid out and never subtracted from the reserves, so the reserve can no longer be forced to zero. The storage layout, the interface and every other path stay as they are.
+**Pay a liquidity withdrawal from the stored reserves, not the raw token balance.** `Pool.burn()` now computes the LP's payout as its share of `reserveFlashAmount` / `reserveAltAmount`, the same numbers `addLiquidity` mints LP tokens against, instead of its share of the pool's token balance. Two lines change; the storage layout, the interface and every other path stay as they are. The rest of `burn()` is kept as well: it still subtracts the measured outflow from the reserves, which is now exactly the reserve share that was paid.
 
 ```diff
      function burn(address to) private lock returns (uint256 amountFLASH, uint256 amountALT) {
--        uint256 balanceFLASH = IERC20(FLASH_TOKEN).balanceOf(address(this));
--        uint256 balanceALT = IERC20(token).balanceOf(address(this));
+         uint256 balanceFLASH = IERC20(FLASH_TOKEN).balanceOf(address(this));
+         uint256 balanceALT = IERC20(token).balanceOf(address(this));
          uint256 liquidity = balanceOf[address(this)];
-
+ 
 -        amountFLASH = liquidity.mul(balanceFLASH) / totalSupply;
 -        amountALT = liquidity.mul(balanceALT) / totalSupply;
-+        // Pay the LP its share of the STORED reserves, not the raw token balance: the raw balance
-+        // can include FLASH transferred straight into the pool, which is not part of the reserves.
 +        amountFLASH = liquidity.mul(reserveFlashAmount) / totalSupply;
 +        amountALT = liquidity.mul(reserveAltAmount) / totalSupply;
-
+ 
          require(amountFLASH > 0 && amountALT > 0, "Pool:: INSUFFICIENT_LIQUIDITY_BURNED");
-
-         _burn(address(this), liquidity);
-
-         IERC20(FLASH_TOKEN).safeTransfer(to, amountFLASH);
-         IERC20(token).safeTransfer(to, amountALT);
-
--        balanceFLASH = balanceFLASH.sub(IERC20(FLASH_TOKEN).balanceOf(address(this)));
--        balanceALT = balanceALT.sub(IERC20(token).balanceOf(address(this)));
--
--        calcNewReserveRemoveLiquidity(balanceFLASH, balanceALT);
-+        // Reduce the reserves by exactly what was paid, so stray tokens never corrupt the accounting.
-+        calcNewReserveRemoveLiquidity(amountFLASH, amountALT);
-     }
 ```
 
-**Why it stops the exploit.** The drain needs `removeLiquidityInPool` to pay the attacker the FLASH they pushed into the pool and to deduct it from `reserveFlashAmount`, taking the stored reserve to 0. With the payout computed from `reserveFlashAmount`, the extra FLASH sitting in the balance is neither paid out nor deducted: it stays in the pool as a donation, `reserveFlashAmount` only drops by the LP's fair share, and it never reaches zero. The PoC's `require(pool.reserveFlashAmount() == 0, "reserve not zeroed")` fails, the stake's `getAPYStake` stays bounded (a `1e-6` FLASH stake pays essentially nothing, exactly as the negative-control test shows), and the whole transaction unwinds. The intended liquidity-withdrawal behaviour is unchanged for honest LPs, whose reserves and balances stay in step.
+**Why it stops the exploit.** The drain needs `removeLiquidityInPool` to hand back the FLASH the attacker pushed into the pool and take it off `reserveFlashAmount`, so that the stored reserve lands on 0. With the payout computed from the reserve, the pushed FLASH is neither paid out nor deducted: it stays in the pool, the withdrawal returns the liquidity that was added, and the reserve drops only by that share. In the replay the attacker adds 16,195.05 FLASH and 44.55 WETH to the WETH pool, pushes another 32,390.09 FLASH straight in, and gets back 16,195.05 FLASH and 44.55 WETH; the stored FLASH reserve is then 16,195.05 FLASH, not 0. `getAPYStake` divides by a live reserve again, so the `1e-6` FLASH stakes are paid 22 wei of WETH, 30 wei of DAI and 80,737 wei of AMP instead of each pool's whole paired reserve. The attacker is left holding 43,618.79 AMP against the 43,750.04 AMP it owes the Uniswap V2 pair, AMP's `transfer` reverts with its error `52` (insufficient balance), and the whole transaction unwinds: the four pools keep their tokens and their reserves.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136152398267871354). The `Pool` source is verified on Etherscan (solc 0.7.4, optimizer 200 runs); no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped.
+**Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136152398267871354). No post-mortem, fix commit or patched redeploy from the project was found, so the fix is derived from the verified `Pool` source (Etherscan, solc 0.7.4, optimizer 200 runs); it is not something the project is known to have shipped. `addLiquidity` already prices LP tokens against the stored reserves, and the fix makes `burn()` pay out on the same basis. At the fork block every pool's stored reserves equal its token balances, so an honest withdrawal pays what it paid before. The four drained pools run the same `Pool` code, and all four are patched.
+
+**Verified with Foundry.** The patched source ([patch/src/Pool.sol](patch/src/Pool.sol)) is compiled with the on-chain pools' exact settings (the original source reproduces the deployed bytecode of all four pools, so the patched runtime differs only by the fix) and etched over the four pools at the fork block ([patch/runtime/](patch/runtime/0xc9fc5a6007c9801ebae1813d4d03208c4e85be44.hex)). `vm.etch` replaces only the code, so each pool keeps its reserves and LP balances. [test/Flashstake_patch.sol](test/Flashstake_patch.sol) runs the Playground exploit ([test/2026-12-Flashstake.sol](test/2026-12-Flashstake.sol)) against both versions. The offline snapshot holds only the storage the original attack touched, so the patched test first restores AMP's error string (`"52"`, storage slot 3, as the verified Amp source initializes it); without it the same transfer reverts with an empty reason.
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-Flashstake_exp --match-path test/Flashstake_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker nets 1.361981547048134992 WETH, 76.463405322879485259 DAI, 305,200.299357180537909124 AMP, 47,434.900969507338493299 XIO and 171,555.555222239036482829 FLASH; all four pools are left with 0 paired token |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `52`; attacker gets nothing; every pool's token balances and stored reserves are unchanged (the WETH pool keeps its 1.361981547048134992 WETH) |
+| `test_patched_pushedFlashCannotZeroReserve` (the attack's key step, on each patched pool) | PASS: after add liquidity, push FLASH, withdraw, each pool's FLASH reserve is back at its starting value to rounding (502,046.47 / 20,657.63 / 31,160.65 / 19,330.51 FLASH), the pushed FLASH stays in the pool, and the dust stake is paid 0 / 30 / 80,737 / 20,249 wei of the paired token |
+| `test_patched_addAndRemoveLiquidityRoundTrip` (functionality) | PASS: an honest LP adds a tenth of each pool's reserves and withdraws it, gets its tokens back to rounding, and every pool's reserves still equal its token balances |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** lands on the `amountFLASH` line of `Pool.burn()`, where the withdrawal is now paid from `reserveFlashAmount`.
 
 ## How to reproduce
 

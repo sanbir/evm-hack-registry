@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Advance lastTime to the current time, so missed days cannot be claimed in a batch",
+  "summary": "`ORAC.recyclePair()` moved its clock one day per call (`lastTime += 86400`), so after 192 idle days its daily gate stayed open for 192 calls in one transaction. The fix sets `lastTime = block.timestamp` instead: the first call burns 0.25% of the pair's ORAC and closes the gate for the next 24 hours, so the other 191 calls do nothing and the pair's ORAC reserve cannot be compounded down 38%.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy was found: a web search for the incident (ORAC, recyclePair, the token address) returned nothing from the project or from security firms; the incident is known from an alert by @_sikk718 (https://x.com/_sikk718/status/2133221557904560403). The fix is ours, written against the verified ORAC source on BscScan (https://bscscan.com/address/0xa204f98e95009537cfa1d70e70c1214d83ba0ca9#code), which reproduces the deployed bytecode (solc 0.8.17). One assignment changes; storage layout, immutables and the external interface are unchanged. Skipped days are forgiven, not paid out later: the burn stays at most once per 24 hours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa204f98e95009537cfa1d70e70c1214d83ba0ca9",
+      "chainId": 56,
+      "contractName": "ORAC",
+      "files": ["ORAC.sol"]
+    }
+  ],
+  "test": "test/ORAC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with transferFrom reverted: only one 0.25% burn lands, the sell-back returns about 361.35 USDT less than was borrowed, and Moolah cannot pull the flash loan back. The pair keeps its 6,612.24 USDT."
+  },
+  "fix": {
+    "contract": "0xa204f98e95009537cfa1d70e70c1214d83ba0ca9",
+    "file": "ORAC.sol",
+    "line": 66,
+    "occurrence": 1,
+    "title": "Fix: lastTime jumps to the current time",
+    "text": "The first recyclePair() of the loop sets lastTime = block.timestamp instead of adding one day. It still burns 0.25% of the pair's ORAC (15,331.45 of 6,132,579.77) and syncs, but the gate on the line above is now closed for 24 hours. This line runs once in the whole transaction, not 192 times."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 59,
+      "title": "Same attack: flash-borrow every USDT Moolah holds",
+      "text": "run() takes the same no-fee flash loan from Lista Moolah as in the vulnerable run. The fix does not touch the loan."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 69,
+      "title": "Buy almost all the pair's ORAC",
+      "text": "The swap sends the ORAC to the Staking contract, the one receiver ORAC lets the pair send to. Unchanged by the fix."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 73,
+      "title": "Collect the ORAC via buyORAC(0,0)",
+      "text": "Staking.buyORAC(0, 0) still forwards the Staking contract's whole ORAC balance to the caller. The pair is left with 6,132,579.77 ORAC."
+    },
+    {
+      "contract": "0xa204f98e95009537cfa1d70e70c1214d83ba0ca9",
+      "file": "ORAC.sol",
+      "line": 66,
+      "occurrence": 1,
+      "title": "Fix: the first recyclePair() moves lastTime to now",
+      "text": "The exploit still loops 192 times. The first call passes the gate, sets lastTime = block.timestamp and burns 0.25% of the pair's ORAC: 15,331.45 ORAC."
+    },
+    {
+      "contract": "0xa204f98e95009537cfa1d70e70c1214d83ba0ca9",
+      "file": "ORAC.sol",
+      "line": 65,
+      "occurrence": 4,
+      "title": "The second call finds the gate closed",
+      "text": "block.timestamp >= lastTime + 86400 is now false, so this call and the 190 after it return without burning anything. The ORAC reserve falls 0.25%, not 38%."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 82,
+      "title": "The sell-back pays close to the market rate",
+      "text": "With the reserves almost unchanged, selling the ORAC back returns less USDT than the buy cost: swap fees and ORAC's 5% sell fee leave the contract about 361.35 USDT short of the loan."
+    },
+    {
+      "contract": "0x9321587ea0dc8247f8f03e8696c047b2713bb79a",
+      "file": "src/moolah/Moolah.sol",
+      "line": 638,
+      "title": "The flash loan cannot be repaid: the attack reverts",
+      "text": "Moolah pulls the loan back with safeTransferFrom. The contract does not hold enough USDT, the pull fails with transferFrom reverted, and the whole transaction is rolled back. The pair keeps its 6,612.24 USDT and the attacker gets nothing."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the retired registry from handing out new user ids",
+  "summary": "The retired registry `UserContract` kept allocating ids: `registerUser()` runs `userCounter++` and returned 619, 620, … to anyone who paid the 50 USDT fee, numbers the live registry had already given to other users. The retired claim gateway resolves the caller through this registry and the pre-sale ledger pays whatever position carries that number, so a fresh registration collected a live user's rewards. The fix makes both id-allocating functions (`registerUser()` and `registerInitialUser()`) revert with `Registry retired`. No storage or interface change; lookups and the per-user functions of the 618 migrated users are untouched.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or statement from the project was found (web searches for the project name, the token and the attacker address; the DeFiHackLabs entry names no analysis). The claim gateway (0xA50C…96eB) and the pre-sale ledger (0x41E8…810E) are proxies whose implementations are not verified on Etherscan (getsourcecode returns no source for 0x6B96…217E and 0x0C99…1B08), so the missing ownership check in the ledger cannot be patched from source. The two verified contracts on the attack path are the retired registry and its registration contract. This patch removes the first of the two conditions the write-up names (registration still open in the retired registry) at the place the colliding id is created, the registry itself, so it holds for every whitelisted registrar including `ProxyRegister.regUser()`. The registry source reproduces the deployed bytecode. The registry has no upgrade path, so going by its verified source the equivalent step on chain is the owner calling `setWhitelistedContract(registration, false)`. The ledger should additionally check that the beneficiary owns the position in the live registry, a change the write-up describes and this patch leaves unverified."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x44b06701971637eb4f748ff543472b91fe8c19b1",
+      "chainId": 1,
+      "contractName": "UserContract",
+      "files": ["contracts/DAGV1/UserContract.sol"]
+    }
+  ],
+  "test": "test/DAGrow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Registry retired",
+    "label": "Reverts with Registry retired: no id is minted, the seven owners keep their 1,400.95 DAGR of rewards and no USDT leaves the attacker's loan"
+  },
+  "fix": {
+    "contract": "0x44b06701971637eb4f748ff543472b91fe8c19b1",
+    "file": "contracts/DAGV1/UserContract.sol",
+    "line": 228,
+    "occurrence": 1,
+    "title": "Fix: the retired registry refuses to allocate an id",
+    "text": "`registerUser()` now reverts with `Registry retired` before `userCounter++`. The attacker cannot become user 619 in the retired registry, so the claim gateway has no id to resolve for it and the ledger position of the live user 619 is never touched. The revert unwinds the whole transaction, including the 50 USDT fee and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: flash-borrow 350 USDT from Balancer",
+      "text": "`run()` borrows the seven registration fees (7 × 50 USDT) exactly as in the vulnerable run. The fix does not touch this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Try to register in the retired registry",
+      "text": "The exploit calls `regUser()` on the retired registration contract to receive the next id, 619, which in the ledger is a live user's position."
+    },
+    {
+      "contract": "0x69b50bcac8ac32016ed437de7c64472f50fcaaf3",
+      "file": "contracts/DAGV1/WriteProxyContract.sol",
+      "line": 402,
+      "title": "The registration contract asks the registry for an id",
+      "text": "`regUser()` has taken the 50 USDT fee and minted the NFT, and now calls `registerUser()` on the retired registry, the call that used to return id 619."
+    },
+    {
+      "contract": "0x44b06701971637eb4f748ff543472b91fe8c19b1",
+      "file": "contracts/DAGV1/UserContract.sol",
+      "line": 228,
+      "occurrence": 1,
+      "title": "Fix: Registry retired",
+      "text": "The registry reverts instead of running `userCounter++`. The revert propagates through `regUser()`, the flash-loan callback and Balancer, so the whole transaction is rolled back: no id, no claim, no fee paid, and the owners of ids 619–625 keep their 1,400.95 DAGR."
+    }
+  ]
+}

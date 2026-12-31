@@ -75,28 +75,39 @@ sequenceDiagram
 
 ## Fix
 
-**Do not derive the stored safe price from a spot `get_dy`, and never let it be sampled mid-update.** Two independent defenses each stop this:
-
-1. Price the underlying from a **manipulation-resistant** source — Lido's `stEthPerToken` / `getPooledEthByShares` (the protocol's own exchange rate) or a Chainlink stETH/ETH feed — instead of the Curve pool's instantaneous `get_dy`.
-2. If a Curve-derived price is kept, guard the **read** against read-only reentrancy by calling the pool's reentrancy-lock check (e.g. `remove_liquidity(0, [0,0])` / `withdraw_admin_fees` lock, or Curve's `get_virtual_price` lock pattern) before trusting `get_dy`, so a value sampled during an in-flight `remove_liquidity` reverts.
+**Take the adapter's scale from Lido's own wstETH rate, not from the stored Curve price.** `WstETHAdapter.scale()` returns `getPooledEthByShares(1 ether)` and no longer multiplies it by the feed's `safe_price_value()`. Nothing else changes: same storage, same immutables, same interface. This is the `scale()` line of the fix Sense shipped for this adapter design in July 2022 ([commit c364da6](https://github.com/sense-finance/sense-v1/commit/c364da6683a223fda38d3e81da60816fb164230a)), for the stale stETH price feed problem described in its [post-mortem](https://medium.com/sensefinance/post-mortem-stale-steth-price-feed-in-a7-c70d648bef89). The adapter attacked here still ran the code from before that commit.
 
 ```diff
- function update_safe_price() external returns (uint256) {
--    uint256 p = CURVE.get_dy(1, 0, 1e18);   // spot, and readable mid-remove_liquidity
-+    // Revert if the Curve pool is mid-operation (read-only-reentrancy guard):
-+    CURVE.claim_admin_fees();                // or any call that takes the pool's reentrancy lock
-+    uint256 p = CURVE.get_dy(1, 0, 1e18);
-+    uint256 ref = STETH.getPooledEthByShares(1e18);   // Lido's own rate, not movable in-tx
-+    require(p <= ref * (1e4 + maxDevBps) / 1e4
-+         && p >= ref * (1e4 - maxDevBps) / 1e4, "stETH price out of band");
-     safe_price_value = p;
-     return p;
- }
+     /// @return exRate Eth per wstEtH (natively in 18 decimals)
+     function scale() external virtual override returns (uint256 exRate) {
+-        exRate = _wstEthToEthRate();
++        exRate = StETHLike(STETH).getPooledEthByShares(1 ether);
+ 
+         if (exRate != scaleStored) {
+             // update value only if different than the previous
 ```
 
-**Why it stops the exploit.** The drain needs `combine()` to see a lower scale than `issue()` did. With a reentrancy-locked read, the `update_safe_price()` call made from inside `remove_liquidity`'s ETH send reverts, so the low price is never stored; with a reference band, a price distorted ~4% below Lido's own rate is rejected. Either way `issue()` and `combine()` run at the same honest scale and the redeem returns no more than it cost.
+**Why it stops the exploit.** The drain needs `combine()` to see a lower scale than `issue()` did. The scale was `safe_price_value() * getPooledEthByShares(1 ether)`, and the attacker moved the first factor from 0.9990 to 0.9583 between the two calls. With the fix the scale is 1.253211727983050187 at both calls, whatever is stored in the feed (the patched run still stores 0.9583 there twice). `combine()` returns 17.257569411985804345 wstETH for the 17.300821465649929168 issued, which is the deposit less the 0.25% issuance fee, instead of 17.99. The exploit ends 0.2519 wstETH short of its 146,293.05 wstETH flash loan, SparkLend's repayment `transferFrom` reverts with `ERC20: transfer amount exceeds balance`, and the adapter keeps its wstETH.
 
-> **Provenance.** The incident was surfaced on-chain; the safe-price-feed and adapter sources above are a reconstruction of the vulnerable read/store step and the recommended patch, not source the project is known to have shipped. The PoC calls the live `update_safe_price`, `issue`, and `combine` on the real mainnet contracts and reproduces the loss to the wei without relying on any reconstructed source.
+**Provenance.** Sense's own fix, adopted in part. Commit c364da6 ("remove ETH as underlying and replace it with stETH") removes the price feed from the wstETH adapter, and the lines it removes are the lines of the verified source of the adapter attacked here. The patched line is that commit's `scale()` line verbatim. The rest of the commit needs a redeploy and is not applied: it changes the adapter's underlying from WETH to stETH (an immutable), rewrites `wrapUnderlying` and `unwrapTarget` for stETH, prices the underlying with Chainlink, and sets the first cached scale in the constructor. The patched adapter therefore still names WETH as its underlying while its scale counts stETH per wstETH; at the fork block the two differ by under 0.1% (the stored price was 0.9993), and open series see that as a one-time scale increase. No post-mortem or fix for the December 2026 incident itself was found.
+
+One correction to the feed code shown under "The call", which is a reconstruction: Lido's feed is verified ([implementation, Vyper](https://etherscan.io/address/0x310459750ce8f46b8615378e79dbd985ba77332b#code)), and `update_safe_price()` does not store the pool price unchecked. It reverts with `price is not safe` unless the pool price is within `max_safe_price_difference` of `stethPrice()`, the Merkle-proven price of Lido's state oracle. In this run that anchor was 0.9897 and the stored 0.9583 was 3.17% below it, inside the band. A reference band on the feed was in place and did not stop the attack, which is why the fix is in the adapter.
+
+**Verified with Foundry.** The patched source ([patch/src/@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol](patch/src/@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol)) is compiled with the on-chain adapter's settings (solc 0.8.11; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix), the adapter's immutables are carried over, and the result ([patch/runtime/](patch/runtime/0x36c744dd2916e9e04173bee9d93d554f955a999d.hex)) is etched over the adapter at the fork block. [test/SenseFinance_patch.sol](test/SenseFinance_patch.sol) runs the Playground exploit ([test/2026-12-SenseFinance.sol](test/2026-12-SenseFinance.sol)) against both versions. Two more tests repeat the core of the attack without the flash loan, setting the feed's stored price with `vm.mockCall`.
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-SenseFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_adapterDrained` (control, original code) | PASS: attacker gains 0.480511165746523676 wstETH and 0.011241938524500527 WETH; adapter loses 0.689178534350070845 wstETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker gains nothing; adapter wstETH unchanged |
+| `test_vulnerable_priceDropInflatesCombine` (control, original code) | PASS: stored price 0.9583 when the series is sponsored and again before `combine()`; 10 wstETH issued come back as 10.401287964292254714 |
+| `test_patched_priceDropDoesNotInflateCombine` (same sequence, patched code) | PASS: 10 wstETH come back as 9.974999999999999999, the deposit less the 0.025 wstETH fee; the adapter loses nothing |
+| `test_patched_issueCombineRoundTrip` (functionality) | PASS: `scale()` equals Lido's rate, 1.253211727983050187; sponsor a series, issue 5 wstETH, combine returns 4.987499999999999999 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed adapter. "Go to the fix" lands on the `scale()` call inside `combine()`, which now returns the same rate `issue()` used.
 
 ## How to reproduce
 

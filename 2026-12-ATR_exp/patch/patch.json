@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the LP dividend out of the fees collected for it instead of minting it",
+  "summary": "`feihong()` minted every dividend claim straight into `_balances`, so the same LP, shown from 85 fresh addresses, was paid 85 times. The fix credits a closed round's fees (`feihongpool`) to the token's own balance `_balances[address(this)]`, caps each claim at that balance and debits it, so all claims together can never pay more than the fees collected.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy was found: web searches for the token address, the attack transactions and the incident date returned nothing about ATR, and the DeFiHackLabs entry only describes the bug. The fix removes the unbacked mint named in the analysis. It adds no state variable: the escrow is the existing `_balances` entry of the token's own address, so the storage layout is unchanged. `storageOverrides` sets that entry to its real value at the fork block, 5.55 ATR (0x4d058f98476b0000, eth_getStorageAt of slot keccak256(abi.encode(token, 0)) at block 139,373,051 on a public BSC archive RPC): ATR that was once sent to the token contract. The fork dump does not hold the slot because the original code never reads it. The fix bounds the total paid; it does not change who is paid: the LP balance is still read at claim time, so the first address to claim after a round closes can take up to the whole round. Making the split fair needs LP staking or snapshots, which is a redesign, not a patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25",
+      "chainId": 56,
+      "contractName": "ATR",
+      "files": ["ATR.sol"]
+    }
+  ],
+  "test": "test/ATR_patch.sol",
+  "storageOverrides": {
+    "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25": {
+      "0xe38c37a777803c8debf48c21e06d4147a177e72e64d5a6006eef081c30447467": "0x0000000000000000000000000000000000000000000000004d058f98476b0000"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: only the first of the 85 addresses is paid, so the round ends about 1,242.57 USDT short and the flash loan cannot be repaid. The pair keeps its 3,995.38 USDT."
+  },
+  "fix": {
+    "contract": "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25",
+    "file": "ATR.sol",
+    "line": 176,
+    "occurrence": 3,
+    "title": "Fix: the claim is capped at the fees held in escrow",
+    "text": "The first fresh address claims. The old formula gives it `feihongdetail[last] * lp` = 2 * 658,980.06 = 1,317,960.11 ATR. The escrow `_balances[address(this)]` holds 1,055,339.73 ATR, the fees of the closed round, so the claim is cut to that and the next line debits it from the escrow. Nothing is minted."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 69,
+      "title": "Same attack: flash-borrow USDT",
+      "text": "`run()` takes the same PancakeV3 flash loan as in the vulnerable run. The fix does not touch it."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 79,
+      "title": "Buy ATR",
+      "text": "The buy is unchanged. 2% of the ATR leaving the pair goes to `feihongpool`, which now holds 1,055,334.18 ATR, more than `_maxfeihong`."
+    },
+    {
+      "contract": "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25",
+      "file": "ATR.sol",
+      "line": 166,
+      "occurrence": 1,
+      "title": "Fix: the round's fees go into the escrow",
+      "text": "The add-liquidity transfer closes the dividend round as before. New: the round's 1,055,334.18 ATR of fees are credited to `_balances[address(this)]`, next to the 5.55 ATR the token contract already held. The escrow now holds 1,055,339.73 ATR, and that is all this round can pay."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 99,
+      "title": "Pass the LP through 85 fresh addresses",
+      "text": "Each helper holds the same 658,980.06 LP for one zero-amount ATR transfer, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25",
+      "file": "ATR.sol",
+      "line": 176,
+      "occurrence": 3,
+      "title": "Fix: the first claim is capped at the escrow",
+      "text": "The first helper asks for 1,317,960.11 ATR. The escrow holds 1,055,339.73 ATR, so it is paid that, and the escrow is empty."
+    },
+    {
+      "contract": "0x8f5505762ec93e8f2d86bef8ecdd8fdfe456ac25",
+      "file": "ATR.sol",
+      "line": 176,
+      "occurrence": 4,
+      "title": "The second address is paid 0",
+      "text": "The second helper asks for the same 1,317,960.11 ATR. The escrow holds 0, so the claim is cut to 0. The same happens to the other 83 helpers. In the vulnerable run the 85 helpers were credited 112,026,609.72 ATR."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 108,
+      "title": "The flash loan cannot be repaid",
+      "text": "After selling the ATR and removing the liquidity the round is about 1,242.57 USDT down. The repayment reverts with `BEP20: transfer amount exceeds balance` and the whole attack is rolled back."
+    }
+  ]
+}

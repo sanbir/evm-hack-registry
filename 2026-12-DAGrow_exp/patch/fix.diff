@@ -1,0 +1,22 @@
+--- a/contracts/DAGV1/UserContract.sol
++++ b/contracts/DAGV1/UserContract.sol
+@@ -156,6 +156,7 @@
+         uint256 nftId,
+         address newUser
+     ) external onlyWhitelisted returns (uint256) {
++        revert("Registry retired"); // FIX: no new ids, see registerUser()
+         require(newUser != address(0), "Invalid newUser");
+ 
+         // choose initial referral code / name
+@@ -220,6 +221,11 @@
+         string memory name,
+         uint256 tokenAmount
+     ) external onlyWhitelisted returns (uint256) {
++        // FIX: this registry is retired. Its users were copied to the live registry, which
++        // allocates every new id. An id minted here repeats a number the live registry has
++        // already given to another user, and contracts that still resolve callers through
++        // this registry would treat the newcomer as that user.
++        revert("Registry retired");
+         require(newUser != address(0), "Invalid newUser");
+         require(bytes(referralCode).length > 0, "Referral code required");
+         require(bytes(name).length > 0, "Name required");

@@ -88,32 +88,44 @@ sequenceDiagram
 
 ## Fix
 
-**Gate the migration, and check the preserved value rather than the LP count.** Two independent defenses each stop this:
-
-1. Make `migrate()` permissioned (`onlyOwner`/governance), so an attacker cannot run the whole sequence in one transaction against a pair they have just seeded.
-2. Require the migration to preserve the **underlying token amounts** the pool's LP redeems for — not just the LP token count — and refuse to migrate into a freshly created pair whose reserves the caller set.
+**Restrict MasterChef.migrate() to the owner.** `migrate()` gets the contract's existing `onlyOwner` modifier, and the comment above it is corrected. Nothing else changes: the function body, the storage layout, the constructor and the external interface are the same.
 
 ```diff
--function migrate(uint256 _pid) public {
-+function migrate(uint256 _pid) public onlyOwner {                      // permission the migration
-     require(address(migrator) != address(0), "migrate: no migrator");
-     PoolInfo storage pool = poolInfo[_pid];
-     IERC20 lpToken = pool.lpToken;
-     uint256 bal = lpToken.balanceOf(address(this));
-+    (uint256 oldA, uint256 oldB) = _underlying(lpToken, bal);          // value BEFORE
-     lpToken.approve(address(migrator), bal);
-     IERC20 newLpToken = migrator.migrate(lpToken);
--    require(bal == newLpToken.balanceOf(address(this)), "migrate: bad");
-+    uint256 newBal = newLpToken.balanceOf(address(this));
-+    (uint256 newA, uint256 newB) = _underlying(newLpToken, newBal);    // value AFTER
-+    require(newA >= oldA && newB >= oldB, "migrate: value lost");       // preserve underlying, not LP count
-     pool.lpToken = newLpToken;
- }
+-    // Migrate lp token to another lp contract. Can be called by anyone. We trust that migrator contract is good.
+-    function migrate(uint256 _pid) public {
++    // Migrate lp token to another lp contract. Can only be called by the owner.
++    function migrate(uint256 _pid) public onlyOwner {
+         require(address(migrator) != address(0), "migrate: no migrator");
+         PoolInfo storage pool = poolInfo[_pid];
+         IERC20 lpToken = pool.lpToken;
+         uint256 bal = lpToken.balanceOf(address(this));
+         lpToken.safeApprove(address(migrator), bal);
+         IERC20 newLpToken = migrator.migrate(lpToken);
+         require(bal == newLpToken.balanceOf(address(this)), "migrate: bad");
+         pool.lpToken = newLpToken;
+     }
 ```
 
-**Why it stops the exploit.** The drain needs the stakers' LP to redeem for ~half its tokens after migration while the LP token count is unchanged. Requiring the underlying `token0`/`token1` amounts to be preserved makes the value-halving migration revert, because the LP minted into the skewed pair redeems for far less than the old pool held. Gating `migrate()` behind the owner independently removes the permissionless trigger the attacker chained together with the equally-public sister-chef seeding to run the entire attack in a single transaction.
+**Why it stops the exploit.** The attack works only if the attacker triggers the migration itself, in the same transaction in which it has seeded the new pairs at a skewed price and added liquidity sized so that the chef is minted exactly its old LP count. With `onlyOwner`, the attack contract's `migrate(1)` reverts with `Ownable: caller is not the owner` before the chef approves any LP. The revert unwinds the Aave and Balancer flash loans and the pair seeding, so the chef still holds its Uniswap V2 LP, worth what it was (pool 1: 1.170039896752161103 WETH of underlying, pool 0: 1,108.912349 USDT), and the attacker receives nothing.
 
-> **Provenance.** The MasterChef, its migrator, the new factory and the sister chef are **verified** on Etherscan (the `#code` links in the PoC header). The Solidity above is a faithful reconstruction of the SushiSwap-MasterChef-fork `migrate` path and the migrator/first-mint trust described in the on-chain analysis, not a verbatim copy of the deployed source. The PoC drives the live contracts and reproduces the loss to the wei.
+**What the patch leaves alone.** The LP-count check (`bal == newLpToken.balanceOf(address(this))`) is unchanged. Comparing the token amounts the pool's LP redeems for before and after the migration, instead of the LP count, is a second, independent defence; it is a larger change and is not part of this minimal patch. Without it the owner still has to look at the target pair before migrating into one that somebody else has already created. The sister MasterChef is a separate contract with the same public `migrate()` and is not patched: the new pairs can still be seeded through it, but a stranger can no longer push this chef's stakers into them.
+
+**Provenance.** Derived: no LYNFI post-mortem, fix commit or patched redeploy was found (web search for the incident and for the MasterChef address). Of the four functions that change a pool's configuration (`add`, `set`, `setMigrator`, `migrate`), `migrate` is the only one without `onlyOwner`, so the fix uses the contract's own modifier. The public `migrate()` and its comment ("Can be called by anyone. We trust that migrator contract is good.") are in the verified source. That trust assumes the chef's migrator makes each new pair's first mint and receives exactly the old LP amount. It could not here: the new factory's `migrator()` is the sister chef's Migrator, not this chef's, so this chef's migration can only mint into a pair that someone else has already created and priced. The snippets in *The call* are condensed from the verified source (the deployed code calls `safeApprove`, for example); the diff above is against the verified `MasterChef.sol`, which recompiles to the deployed bytecode. The added modifier reads the chef's owner (storage slot 0), which the attack never touches and the offline fork state therefore lacks; the test and the Playground set it to its real value at the fork block, `0xFe955208dDE41C3CE8FAE4ad0c017b7f0bC5188c` (`cast storage` at block 26,703,016).
+
+**Verified with Foundry.** The patched source ([patch/src/MasterChef.sol](patch/src/MasterChef.sol)) is compiled with the on-chain contract's exact settings (solc 0.6.12) and etched over the chef at the fork block ([patch/runtime/](patch/runtime/0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b.hex)). `vm.etch` replaces only the code, so the chef's storage is preserved. [test/LYNFI_patch.sol](test/LYNFI_patch.sol) runs the Playground exploit against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-LYNFI_exp --match-path test/LYNFI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_migrateHalvesStakersLp` (control, original code) | PASS: the attacker is sent 0.530886510445067469 ETH (0.00002 of it is the ETH the attack started with), 550.038086 USDT and 0.184396644988300343 UNI; the chef keeps its LP count, but pool 1 falls from 1.170039896752161103 to 0.621038874859668252 WETH and pool 0 from 1,108.912349 to 558.872229 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; the attacker gains 0 ETH, 0 USDT and 0 UNI; both pools still hold their Uniswap V2 LP with the same underlying; no pair exists in the new factory |
+| `test_patched_ownerCanStillMigrate` (functionality) | PASS: with the new factory's `migrator()` pointed at this chef's Migrator, the owner migrates both pools. Each pool keeps its LP count, now the whole supply of the new pair, and its underlying stays within 0.01% (pool 1: 1.170037301815511924 WETH and 409.780646479819398592 UNI; pool 0: 1,108.910315 USDT and 0.718171991614355105 WETH) |
+| `test_patched_strangerCannotMigrate` (functionality) | PASS: `migrate(1)` and `migrate(0)` from any other address revert with `Ownable: caller is not the owner`, even in the configuration where the owner's migration succeeds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** lands on `migrate()` in the chef's `MasterChef.sol`, where the added `onlyOwner` rejects the attack contract.
 
 ## How to reproduce
 

@@ -1,0 +1,12 @@
+--- a/1118/TIPToken.sol
++++ b/1118/TIPToken.sol
+@@ -264,6 +264,9 @@
+     
+     function burnFromPool(uint256 amount) external onlyMining {
+         require(pool != address(0), "Pool not set");
++        // [FIX] only the scheduled mining burn (mining contract, admin contract, owner) takes SOU out of the pair.
++        // A burn requested by any other authorized contract (the public sell helper, after every sale) is skipped.
++        if (msg.sender != miningContract && msg.sender != adminContract && msg.sender != owner()) return;
+         require(balanceOf(pool) >= amount, "Pool balance insufficient");
+         
+         _transfer(pool, address(0xdead), amount);

@@ -81,16 +81,41 @@ sequenceDiagram
 
 ## Fix
 
-**Pay rewards only to the account that actually owns the position in the live registry, and decommission the retired deployment.** Two independent defenses each stop this:
+**Stop the retired registry from handing out new user ids.** The attack begins with a registration in the retired registry, since that is where the attacker receives an id (619, 620, …) that the live registry has already given to another user. The patch makes the two functions of the retired `UserContract` that allocate ids revert with `Registry retired`, and it leaves the storage layout, the interface, the lookups and the per-user functions of the existing users as they are. `registerUser()` is the path the attack uses:
 
-1. In the ledger, bind the claim to live ownership — do not trust an id resolved by a *retired* registry. The beneficiary must own `userId` in the current registry.
-2. Fully retire the old deployment: close the retired `regUser()` so it can no longer hand out ids that collide with live ones, and remove the retired gateway from the ledger's whitelist.
+```diff
+         string memory name,
+         uint256 tokenAmount
+     ) external onlyWhitelisted returns (uint256) {
++        // FIX: this registry is retired. Its users were copied to the live registry, which
++        // allocates every new id. An id minted here repeats a number the live registry has
++        // already given to another user, and contracts that still resolve callers through
++        // this registry would treat the newcomer as that user.
++        revert("Registry retired");
+         require(newUser != address(0), "Invalid newUser");
+         require(bytes(referralCode).length > 0, "Referral code required");
+         require(bytes(name).length > 0, "Name required");
+```
+
+The same line closes `registerInitialUser()`, the bootstrap path that also runs `userCounter++`:
+
+```diff
+         uint256 nftId,
+         address newUser
+     ) external onlyWhitelisted returns (uint256) {
++        revert("Registry retired"); // FIX: no new ids, see registerUser()
+         require(newUser != address(0), "Invalid newUser");
+```
+
+**Why it stops the exploit.** `regUser()` on the retired registration contract takes the 50 USDT fee, mints the NFT and then calls `registerUser()` on the registry, which used to run `userCounter++` and return id 619. With the patch that call reverts, so the first of the seven registrations fails and the revert travels up through the flash-loan callback and Balancer, which rolls back the whole transaction including the fee. The claim gateway looks the caller up with `getUserByAddressAndNft()` of this same registry, which means an attacker who cannot register has no id to claim with. In the patched run the owners of ids 619–625 keep their 1,400.945998994836220383 DAGR, the reward vault keeps its 94,079.009673917111680667 DAGR and the attacker ends with 0 USDT.
+
+**What this patch leaves open.** The other half of the bug sits in the claim gateway and the pre-sale ledger, where the gateway resolves callers through the retired registry and the ledger pays a position without comparing the beneficiary with its owner in the live registry. Both are proxies whose implementations are unverified, so they cannot be patched from source and nothing about them is tested here. They deserve a fix of their own, because the trace shows the ledger paying whichever id and beneficiary the gateway passes in. The sketch below shows the intended check against the reconstructed ledger code from the section The call above, and the retired gateway should also be removed from the ledger's whitelist.
 
 ```diff
  function claimAllRewards(uint256 userId, address to) external {
      require(whitelisted[msg.sender], "gateway only");
-+    // The position must belong to `to` in the LIVE registry — not merely carry
-+    // a matching id handed out by some other (retired) registry.
++    // The position must belong to `to` in the LIVE registry. A matching id from
++    // another (retired) registry gives no right to it.
 +    require(LIVE_REGISTRY.ownerOf(userId) == to, "not the position owner");
      uint256 amount = portfolio[userId].claimable;
      portfolio[userId].claimable = 0;
@@ -98,9 +123,21 @@ sequenceDiagram
  }
 ```
 
-**Why it stops the exploit.** The drain needs a freshly minted retired-registry id (619…) to collect the rewards of the live user holding that id. With the ownership check, a 50-USDT registration gives the attacker the id but not ownership of the live position, so `ownerOf(userId) != to` and the vault pays nothing. Removing the retired gateway from the whitelist, or shutting down the retired `regUser()`, closes the surface entirely — the colliding ids can no longer be minted or routed into the ledger.
+**Provenance.** We found no post-mortem or statement from the project, so the fix is derived from the root cause above. The retired registry and its registration contract are verified on Etherscan and the registry's source reproduces the deployed bytecode, while the claim gateway, the pre-sale ledger, the reward vault and the live registry are proxies with unverified implementations. The patch therefore closes the bug at the verified place where the colliding id is created, which covers every whitelisted registrar and with it `ProxyRegister.regUser()`. The registry is a plain contract without an upgrade path, so going by its verified source the equivalent step on chain is the owner calling `setWhitelistedContract(registration, false)`, after which `registerUser()` fails its `onlyWhitelisted` check.
 
-> **Provenance.** The claim gateway, pre-sale ledger, reward vault and live registry are proxies whose implementations are **not verified** on Etherscan; the Solidity above reconstructs the vulnerable id-lookup / pay step and the recommended patch, not source the project is known to have shipped. The retired registry and its registration contract are verified. The PoC calls the live contracts directly and reproduces the loss to the wei without relying on any reconstructed source.
+**Verified with Foundry.** The patched source ([patch/src/contracts/DAGV1/UserContract.sol](patch/src/contracts/DAGV1/UserContract.sol)) is compiled with the on-chain contract's settings (solc 0.8.31, optimizer off) and etched over the retired registry at the fork block ([patch/runtime/](patch/runtime/0x44b06701971637eb4f748ff543472b91fe8c19b1.hex)). [test/DAGrow_patch.sol](test/DAGrow_patch.sol) then runs the Playground exploit ([test/2026-12-DAGrow.sol](test/2026-12-DAGrow.sol)) against both versions.
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-DAGrow_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitTakesOtherUsersRewards` (control, original code) | PASS: rewards owed to ids 619–625 go from 1,400.945998994836220383 DAGR to 0, the vault loses 1,330.898699045094409364 DAGR, the attacker gains 1,104.113374 USDT and the retired registry's `userCounter` moves from 618 to 625 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Registry retired`, each of the seven owners keeps the rewards owed, the vault's DAGR is unchanged, the attacker gains 0 USDT and `userCounter` stays at 618 |
+| `test_patched_existingUsersStillServed` (functionality) | PASS: a user registered on the original code reads back unchanged under the patched code, can still rename through the registration contract (fuel 100 → 90), and a newcomer who tries to register is refused and keeps the 50 USDT fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed registry. "Go to the fix" lands on the `revert("Registry retired")` line in `registerUser()`, where the first registration stops.
 
 ## How to reproduce
 

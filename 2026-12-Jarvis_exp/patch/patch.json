@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the pool's vault position by its shares, not by maxWithdraw",
+  "summary": "The MorphoModule measured the pool's USDC in the MetaMorpho vault with `maxWithdraw(pool)`, which the vault caps by the USDC it can pull out of Morpho Blue at that moment. The fix reads `convertToAssets(balanceOf(pool))` instead, in the three places that feed the pool's collateral accounting (`deposit`, `withdraw`, `calculateGeneratedInterest`). The share value does not depend on Morpho Blue's liquidity, so a redeem made while a flash loan has emptied Morpho Blue books only what it paid out and no LP is pushed under its collateral requirement.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://basescan.org/address/0x63ec2b83b5090d99f37b535c74bf6124013a0cb3#code",
+    "note": "No post-mortem, fix commit or patched redeploy from Jarvis was found (web searches for the incident, the module and the pool on 2026-12-30; the alert post on X that the write-up cites could not be opened). The fix is ours, written against the module's verified source on BaseScan (linked), which reproduces the deployed bytecode (solc 0.8.9, optimizer 200 runs). It keeps the module's accounting shape and only swaps the liquidity-capped read for the share value; with normal Morpho liquidity the two reads are equal, which the forge test checks on a mint-and-redeem round trip. `totalTransfer` (pool migration, factory-only) is left as it is: it only uses the difference of two reads taken in the same call."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x63ec2b83b5090d99f37b535c74bf6124013a0cb3",
+      "chainId": 8453,
+      "contractName": "MorphoModule",
+      "files": ["deploy/contracts/lending-module/pool/lending-modules/Morpho.sol"]
+    }
+  ],
+  "test": "test/Jarvis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LP is overcollateralized",
+    "label": "Reverts with LP is overcollateralized: the dust redeems book only what they pay out, the main LP keeps its 8,593.17 USDC of collateral and cannot be liquidated, so the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x63ec2b83b5090d99f37b535c74bf6124013a0cb3",
+    "file": "deploy/contracts/lending-module/pool/lending-modules/Morpho.sol",
+    "line": 86,
+    "occurrence": 1,
+    "title": "Fix: the withdrawal is booked from the pool's shares",
+    "text": "`tokensOut` is the deposit plus interest minus what the pool still has in the vault. That last term is now `convertToAssets(balanceOf(pool))`, the value of the pool's shares, which a flash loan on Morpho Blue does not change. The 0.01 jEUR redeem therefore books about a cent of USDC, where `maxWithdraw(pool)` made it book thousands."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 68,
+      "title": "Same attack: flash-borrow the mint amount",
+      "text": "`run()` takes the same no-fee Morpho Blue flash loan of 45,142.91 USDC as in the vulnerable run. The fix does not touch Morpho Blue."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 77,
+      "title": "Mint jEUR with the whole loan",
+      "text": "The mint works as before. With normal liquidity `maxWithdraw(pool)` and the share value are the same number, so the deposit is booked exactly as on the original code."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 80,
+      "title": "Empty Morpho Blue with a nested flash loan",
+      "text": "The nested 185.5M USDC loan still takes almost all of Morpho Blue's USDC, so the vault's `maxWithdraw(pool)` is capped again. The patched module no longer reads it."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 93,
+      "title": "Redeem 0.01 jEUR while Morpho Blue is empty",
+      "text": "The dust redeem that used to trigger the mis-booking runs inside the loan callback, as before."
+    },
+    {
+      "contract": "0x63ec2b83b5090d99f37b535c74bf6124013a0cb3",
+      "file": "deploy/contracts/lending-module/pool/lending-modules/Morpho.sol",
+      "line": 198,
+      "occurrence": 11,
+      "title": "The pool's position is read from its shares",
+      "text": "`calculateGeneratedInterest` now takes `convertToAssets(balanceOf(pool))`. The pool holds the same shares as before the loan, so the position is not understated."
+    },
+    {
+      "contract": "0x63ec2b83b5090d99f37b535c74bf6124013a0cb3",
+      "file": "deploy/contracts/lending-module/pool/lending-modules/Morpho.sol",
+      "line": 86,
+      "occurrence": 1,
+      "title": "Fix: only the dust is booked as withdrawn",
+      "text": "After the redeem, `tokensOut` is computed from the share value again. The pool's `collateralDeposited` drops by about a cent of USDC, the amount really paid out, so the LPs' collateral stays where it was."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 87,
+      "title": "The liquidation reverts: the LP is still overcollateralized",
+      "text": "Both dust redeems booked only dust, so the main LP still holds its 8,593.17 USDC of collateral. `liquidate` reverts with `LP is overcollateralized`, the whole transaction rolls back and the attacker keeps nothing."
+    }
+  ]
+}

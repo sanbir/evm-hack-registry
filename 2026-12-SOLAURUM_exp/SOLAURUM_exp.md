@@ -65,45 +65,46 @@ sequenceDiagram
 
 ## Fix
 
-**Rate-limit the pool-reserve burn so it cannot be compounded inside one transaction.** The reserve
-burn is meant to recycle a small slice of the pair's SOU over time, not to be fired dozens of times
-in a single block. Gate `burnFromPool()` to at most one burn per block with a stored block marker.
-The attacker's first `sellTIP()` still lands its burn, but every later `sellTIP()` in the same
-transaction now reverts inside `burnFromPool()`, which reverts the whole drain loop. Only a single
-small burn can happen per block, so the pair's SOU reserve barely moves and the sell-back gets
-essentially the market rate — the round trip then nets a loss, exactly like the negative-control
-test. The intended once-per-period recycling is preserved.
+**Stop sales from burning SOU out of the pair's reserve.** `burnFromPool()` now burns only for the mining burn: when the caller is the mining contract, the admin contract or the owner. A burn requested by any other `authorized` contract returns without burning. The public sell helper is such a contract and calls `burnFromPool()` after every sale, so a sale becomes a plain AMM sale: the SOU that was sold stays in the pair. One line of code is added. Nothing else changes: no storage, interface or constructor change, and a seller is paid the same SOL as before.
 
 ```diff
-+    uint256 public lastPoolBurnBlock;
-+
      function burnFromPool(uint256 amount) external onlyMining {
          require(pool != address(0), "Pool not set");
-+        require(block.number > lastPoolBurnBlock, "Pool burn: once per block");
-+        lastPoolBurnBlock = block.number;
++        // [FIX] only the scheduled mining burn (mining contract, admin contract, owner) takes SOU out of the pair.
++        // A burn requested by any other authorized contract (the public sell helper, after every sale) is skipped.
++        if (msg.sender != miningContract && msg.sender != adminContract && msg.sender != owner()) return;
          require(balanceOf(pool) >= amount, "Pool balance insufficient");
-
+         
          _transfer(pool, address(0xdead), amount);
-         _syncPool();
-
-         emit BurnedFromPool(amount);
-     }
 ```
 
-**Why it stops the exploit.** The drain needs ~60 reserve burns in one transaction to move the pair's
-SOU reserve far enough that the final sells can take its SOL. With the guard, the second
-`sellTIP()` of the loop calls `burnFromPool()` in the same block, hits `require(block.number >
-lastPoolBurnBlock)`, and reverts, so the attacker's whole transaction reverts and nothing is drained.
-A more thorough fix also removes the standing public `sellTIP()` reserve burn on the (unverified)
-mining helper, or caps the burn to a fraction of the reserve per real time window; the one-point
-guard above is the smallest change that neutralizes the in-transaction compounding.
+**Why it stops the exploit.** The drain works because every `sellTIP()` ends with a burn out of the pair: a sale and a buy-back then leave the pair with the same SOL and about 15% less SOU, and 60 such rounds make the attacker's SOU dwarf the pair's reserve. With the fix, round 1 sells 260,787,521.86 SOU for 4,182.70 SOL and the helper's `burnFromPool(245,140,270.55 SOU)` returns without burning. The buy-back with those 4,182.70 SOL then puts the pair back at 26,486.88 SOL with 1,388,264,755.03 SOU, slightly more than the 1,387,167,669.46 it held before the round, and the exploit keeps only 4% of the SOU it bought back. The reserve never shrinks, so in round 11 the exploit holds 275,672,590.83 SOU and tries to sell 279,635,530.51: the helper's `transferFrom` reverts with `ERC20InsufficientBalance` and the whole transaction is rolled back. The attacker gets nothing and the pair keeps its 486.879320979704544162 SOL.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2132856291983040822).
-> SOU's verified source (contract name `TIPToken`, the same family as the `TIPMine` token exploited on
-> 2026-10-17) already carries `[FIX V1]`–`[FIX V7]` notes and still ships `burnFromPool()`. The sell helper
-> that drives it is unverified, and no fixed redeploy was found, so the Solidity above is the recommended
-> patch, not something the project is known to have shipped. The on-chain contract is compiled with solc
-> 0.8.34 via-IR, so an etched runtime patch is not included here — the diff above is the fix of record.
+**Provenance.** The fix is derived; it is not something the project is known to have shipped. No post-mortem, fix commit or patched redeploy was found (web searches for SOLAURUM / SOU, the token address, `TIPToken` and `sellTIP` / `burnFromPool` returned nothing on this incident; the alert by [@_sikk718](https://x.com/_sikk718/status/2132856291983040822) needs a login and was not read). The sell helper that makes the call is unverified and cannot be patched here, so the patch is in the verified token, in the function that does the burn. Three choices behind it:
+
+- The helper's call is skipped, not rejected. The helper propagates a revert of `burnFromPool()` (checked on the fork with a mocked revert), so rejecting the call would block every sale through the helper.
+- A once-per-block rate limit on `burnFromPool()` is not enough. It was built and tested first: the flash-loan transaction fails, but the same loop run with 26,000 SOL of the attacker's own over 68 blocks still took the pair's whole SOL balance on the fork.
+- The patch turns off the token's burn-on-sale feature and keeps the mining burn. Keeping burn-on-sale safely means burning the seller's SOU before it reaches the pair, which is a change to the helper.
+
+**Verified with Foundry.** The patched source ([patch/src/1118/TIPToken.sol](patch/src/1118/TIPToken.sol)) is compiled with the on-chain token's compiler settings (solc 0.8.34, optimizer with 1 run, via-IR; the original source reproduces the deployed bytecode with them) and etched over SOU at the fork block ([patch/runtime/](patch/runtime/0xff1abf9b7302e7f5a56c97e94335f544f5200ae9.hex)). `vm.etch` replaces only the code, so the token's storage is kept. [test/SOLAURUM_patch.sol](test/SOLAURUM_patch.sol) runs the Playground exploit ([test/2026-12-SOLAURUM.sol](test/2026-12-SOLAURUM.sol)) against both versions, offline against [anvil_state.json](anvil_state.json):
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-SOLAURUM_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker keeps 455.846177163796806727 SOL; pair SOL 486.879320979704544162 → 0.023745319667135931 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientBalance`; attacker gets 0 SOL; pair SOL and SOU unchanged, nothing burned |
+| `test_patched_loopWithOwnCapitalLoses` (same loop, own 26,000 SOL, one round per block) | PASS: after 10 rounds the pair holds 1,398,177,652.56 SOU, more than the 1,387,167,669.46 after the first buy; selling everything returns 4,132.187345841133313991 of the 26,000 SOL; pair SOL 486.879320979704544162 → 22,354.691975138571230171 |
+| `test_patched_sellsStillWorkWithoutPoolBurn` (sales still work) | PASS: two holders sell in the same block and are paid 2.453979823538426800 and 2.020726187471673667 SOL; nothing is burned out of the pair and its reserves stay in sync |
+| `test_patched_sellerProceedsMatchOriginal` (seller is paid the same) | PASS: a 50 SOL buy-and-sell round trip returns 2.054819241708346455 SOL on the original and on the patched token; the original then burns 247,226,141.87 SOU out of the pair, the patched token burns none |
+| `test_patched_miningBurnStillWorks` (mining burn) | PASS: the mining contract, the admin contract and the owner each burn 1% of the pair's SOU and the pair is synced; the helper's own call burns nothing; other callers still get `!mining` |
+| `test_helperRevertsWhenPoolBurnReverts` (why skip, not reject) | PASS: on the original code, with `burnFromPool()` mocked to revert, `sellTIP()` reverts with the same data |
+
+The PoC's own `testExploit` and `testControl_SingleRoundTripNoProfit` still pass.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the line in `burnFromPool()` where the sell helper's burn request returns without burning.
 
 ## How to reproduce
 

@@ -59,47 +59,47 @@ sequenceDiagram
 
 ## Fix
 
-**Account the fees the contract actually receives instead of reading its live balance.** The one point that is wrong is `getAmountDue` deriving `totalReceived` from `token.balanceOf(this)`. Track a `totalReceived` accumulator on each `TokenRecords`, bump it only by the measured `amountReceived` inside `_sendFees` (the single choke point both fee entry points pass through), and read that accumulator in `getAmountDue`. Donated tokens then never enter the share math.
+**Pay each account its shares minus what it already released, not a cut of the token balance.** `sendFees` and `sendFeesWithRoyalties` mint one share for every token unit they receive, so the share count already says how much an account is owed. `getAmountDue` now returns `shares[account] - released[account]` (0 when nothing is left) and no longer reads `token.balanceOf(this)`. Only the body of this one view changes: no storage, interface or constructor change.
 
 ```diff
- struct TokenRecords {
-     uint256 totalShares;
-     uint256 totalReleased;
-+    uint256 totalReceived;
-     mapping(address => uint256) shares;
-     mapping(address => uint256) released;
- }
-@@
- function _sendFees(IERC20 _token, uint256 _amount, uint256 _totalWeights) private {
-     Shareholder[] memory shareholdersCache = shareholders;
-+    tokenRecords[address(_token)].totalReceived += _amount; // only fees paid through this path count
-     for (uint256 i = 0; i < shareholdersCache.length; i++) {
-         _addShares(
-             shareholdersCache[i].account,
-             (_amount * shareholdersCache[i].weight) / _totalWeights,
-             address(_token)
-         );
+     function getAmountDue(address _account, IERC20 _token) public view returns (uint256) {
+         TokenRecords storage _tokenRecords = tokenRecords[address(_token)];
+-        uint256 _totalShares = _tokenRecords.totalShares;
+-        if (_totalShares == 0) return 0;
++        // Every share is minted for one token unit paid in through sendFees or
++        // sendFeesWithRoyalties, so an account is owed its shares minus what it has
++        // already released. The contract's token balance is no longer an input:
++        // tokens transferred straight to the contract belong to no share.
++        uint256 accountShares = _tokenRecords.shares[_account];
++        uint256 accountReleased = _tokenRecords.released[_account];
+ 
+-        uint256 totalReceived = _tokenRecords.totalReleased + _token.balanceOf(address(this));
+-        return
+-            (totalReceived * _tokenRecords.shares[_account]) /
+-            _totalShares -
+-            _tokenRecords.released[_account];
++        return accountShares > accountReleased ? accountShares - accountReleased : 0;
      }
-     emit PaymentReceived(_msgSender(), address(_token), _amount);
- }
-@@
- function getAmountDue(address _account, IERC20 _token) public view returns (uint256) {
-     TokenRecords storage _tokenRecords = tokenRecords[address(_token)];
-     uint256 _totalShares = _tokenRecords.totalShares;
-     if (_totalShares == 0) return 0;
-
--    uint256 totalReceived = _tokenRecords.totalReleased + _token.balanceOf(address(this));
-+    uint256 totalReceived = _tokenRecords.totalReceived; // tracked on fee receipt; ignores donations
-     return
-         (totalReceived * _tokenRecords.shares[_account]) /
-         _totalShares -
-         _tokenRecords.released[_account];
- }
 ```
 
-**Why it stops the exploit.** The drain depends entirely on the direct donation raising `totalReceived` without minting shares. Once `totalReceived` only moves when `_sendFees` records a paid-in fee, a raw `transfer` to the FeeSplitter is invisible to the payout formula — the donated 36×`totalShares` sits in the balance but is never claimable. A fresh royalties target then claims at most its honest pro-rata of real fees, which is less than the fee it paid, so the round-trip nets a loss exactly like the negative-control test. Because `_sendFees` is the only place both `sendFees` and `sendFeesWithRoyalties` mint shares, this is the single accrual point that must be kept in step with the share count.
+**Why it stops the exploit.** The drain needs the direct transfer to raise what a share pays. On the original code, after 1,103,268.708504 USDC.e (36 x `totalShares`) is transferred in, a fresh royalties target that paid a 45,969.529521 USDC.e fee is paid 353,965.384660 USDC.e. On the patched code the same target is paid 22,984.764760 USDC.e: the shares its fee minted (`royaltiesWeight` 20 of `totalWeights` 40), the same amount it gets with no direct transfer at all. Each round now costs the attacker half a fee, so after round 1 the attack contract holds 32,984.764760 USDC.e, cannot pay the second fee, and USDC.e rejects the `transferFrom` with `ERC20: transfer amount exceeds balance`. The flash-loaned transaction reverts, the attacker gets nothing and the FeeSplitter keeps its 11,917.264973 USDC.e. Tokens that reach the contract outside the two fee functions, and the rounding dust of the per-shareholder split, stay in the contract and belong to no share; the patch adds no way to sweep them.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136151801942712476). The FeeSplitter source is verified on PolygonScan (Solidity 0.8.11); no fixed redeploy was found, so the diff above is the recommended patch, not something the project is known to have shipped.
+**Provenance.** The fix is derived by us; Nested shipped none. The FeeSplitter is not upgradeable, no fixed redeploy was found, and `getAmountDue` on the master branch of [NestedFi/nested-core-lego](https://github.com/NestedFi/nested-core-lego/blob/master/contracts/FeeSplitter.sol) is the same code as the deployed contract (only the pragma and the line wrapping differ). The Code4rena reports for Nested ([2021-11](https://code4rena.com/reports/2021-11-nested), [2022-02](https://code4rena.com/reports/2022-02-nested)) have no finding about the balance-based `totalReceived`. The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2136151801942712476). An earlier version of this section sketched a new `totalReceived` accumulator inside `TokenRecords`. That does not work on the deployed contract: a field added between `totalReleased` and `shares` moves the two mappings to other storage slots, and wherever it is added it starts at 0 for every token, so no existing shareholder could claim without a migration. `shares` is already incremented by exactly the token units received (rounded down per shareholder), so `shares - released` gives the same payout with no new state. At the fork block `totalReleased + balance` is 24,507 units (0.024507 USDC.e) of rounding dust above `totalShares(USDC.e)`, so an account that already claimed under the old formula can have `released` a few units above `shares`; the patched view returns 0 for it instead of underflowing.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/FeeSplitter.sol](patch/src/contracts/FeeSplitter.sol)) is compiled with the on-chain contract's exact settings (solc 0.8.11; the original source reproduces the deployed bytecode, so the patched runtime differs only by the fix, with the `weth` immutable carried over) and etched over the FeeSplitter at the fork block ([patch/runtime/](patch/runtime/0x449d088c9f184af598fe72d26742a58a11c5200f.hex)). `vm.etch` replaces only the code, so the contract's storage is preserved. [test/NestedFinance_patch.sol](test/NestedFinance_patch.sol) runs the Playground exploit ([test/2026-12-NestedFinance.sol](test/2026-12-NestedFinance.sol)) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-NestedFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsFeeSplitter` (control, original code) | PASS: FeeSplitter 11,917.264973 → 45.815617 USDC.e; attacker gains 11,291.830236 USDC.e |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker gains 0; FeeSplitter balance, `totalShares` and `totalReleased` unchanged |
+| `test_patched_directTransferDoesNotInflatePayout` (root cause, no flash loan) | PASS: after the 36 x `totalShares` transfer the original pays the fresh target 353,965.384660 USDC.e for a 45,969.529521 fee; the patched code pays 22,984.764760, the same as with no transfer |
+| `test_patched_feesAndRoyaltiesStillWork` (functionality) | PASS: a 2,000 USDC.e fee with royalties and a 1,000 USDC.e fee without split by weight as before; the royalties target releases 1,000 USDC.e once, a second release reverts with `FS: NO_PAYMENT_DUE`, and a later 500 USDC.e fee makes 250 more claimable |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `return` in `getAmountDue` where the fresh target is found to be owed only its 22,984.764760 USDC.e of shares.
 
 ## How to reproduce
 

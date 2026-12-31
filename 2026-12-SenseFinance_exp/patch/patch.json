@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the adapter's scale from Lido's own wstETH rate, not from the stored Curve price",
+  "summary": "`WstETHAdapter.scale()` multiplied Lido's wstETH rate by `safe_price_value()`, a stETH/ETH price that anyone can store in Lido's price feed from the Curve pool's spot `get_dy`. The fix makes `scale()` return `getPooledEthByShares(1 ether)` alone. That rate does not move inside a transaction, so `issue()` and `combine()` always see the same scale and the same PT/YT can no longer be redeemed for more wstETH than they cost. One line; no storage, immutable or interface change.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sense-finance/sense-v1/commit/c364da6683a223fda38d3e81da60816fb164230a",
+    "note": "Sense's own fix for this adapter design, from July 2022: commit c364da6 (\"remove ETH as underlying and replace it with stETH\") removes the price feed from the wstETH adapter after the stale stETH price feed problem described in Sense's post-mortem (https://medium.com/sensefinance/post-mortem-stale-steth-price-feed-in-a7-c70d648bef89). The lines that commit removes are the lines of the verified source of the adapter attacked in 2026, which still ran the old code. The patched line is the commit's `scale()` line verbatim. The rest of the commit is not applied because it needs a redeploy: it renames the underlying from WETH to stETH (an immutable), rewrites `wrapUnderlying`/`unwrapTarget` for stETH, prices the underlying with Chainlink, and sets the initial cached scale in the constructor. No post-mortem or fix for the December 2026 incident itself was found (web search, 2026-12-30). The adapter's verified source reproduces the deployed bytecode (solc 0.8.11), so the patched runtime differs only by the fix."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x36c744dd2916e9e04173bee9d93d554f955a999d",
+      "chainId": 1,
+      "contractName": "WstETHAdapter",
+      "files": ["@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol"]
+    }
+  ],
+  "test": "test/SenseFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "The exploit reverts: combine() returns 17.2576 wstETH for the 17.3008 issued (the deposit less the 0.25% fee), so the exploit ends 0.2519 wstETH short of its SparkLend flash loan and the repayment fails. The adapter keeps its wstETH."
+  },
+  "fix": {
+    "contract": "0x36c744dd2916e9e04173bee9d93d554f955a999d",
+    "file": "@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol",
+    "line": 108,
+    "occurrence": 13,
+    "title": "Fix: scale() is Lido's wstETH rate, whatever price is stored in the feed",
+    "text": "This is the scale() call inside combine(). The feed's stored price was just pushed down to 0.9583 again, but scale() no longer reads it: it returns getPooledEthByShares(1 ether) = 1.253211727983050187, the same value issue() saw. combine() therefore returns 17.257569411985804345 wstETH, the 17.300821465649929168 that went in less the 0.25% issuance fee, not 17.99."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: flash-borrow WETH and wstETH",
+      "text": "run() takes the same SparkLend flash loan as in the vulnerable run: 93,252.99 WETH and 146,293.05 wstETH. The fix does not touch the loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The low price is still stored in Lido's feed",
+      "text": "add_liquidity then remove_liquidity on the Curve pool still re-enters receive(), and update_safe_price() still stores a stETH price of 0.9583 instead of 0.9993. The feed is not patched; what changes is that the adapter stops reading it."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "issue() mints at Lido's rate",
+      "text": "17.3008 wstETH go in. scale() returns 1.253211727983050187, Lido's stETH per wstETH, so 21.6274 PT and YT are minted after the 0.25% issuance fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Store the low price again",
+      "text": "The second Curve round trip stores 0.9583 in the feed once more. On the vulnerable adapter this is what made combine() pay out at a lower scale than issue() used."
+    },
+    {
+      "contract": "0x36c744dd2916e9e04173bee9d93d554f955a999d",
+      "file": "@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol",
+      "line": 108,
+      "occurrence": 13,
+      "title": "Fix: combine() reads the same scale as issue()",
+      "text": "scale() returns 1.253211727983050187 again, because it no longer multiplies by the stored price. The 21.6274 PT and YT redeem for 17.2576 wstETH: what was issued less the fee, and 0.7324 wstETH less than the 17.99 the vulnerable adapter paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The flash loan cannot be repaid",
+      "text": "With no gain from combine(), the exploit holds 146,292.79 wstETH against the 146,293.05 it borrowed, 0.2519 short. SparkLend's transferFrom reverts with \"ERC20: transfer amount exceeds balance\", the whole transaction unwinds, and the adapter keeps its wstETH."
+    }
+  ]
+}

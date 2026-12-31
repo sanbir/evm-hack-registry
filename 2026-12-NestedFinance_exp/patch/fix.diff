@@ -1,0 +1,24 @@
+--- a/contracts/FeeSplitter.sol
++++ b/contracts/FeeSplitter.sol
+@@ -215,14 +215,14 @@
+     /// @return The total amount due for the requested currency
+     function getAmountDue(address _account, IERC20 _token) public view returns (uint256) {
+         TokenRecords storage _tokenRecords = tokenRecords[address(_token)];
+-        uint256 _totalShares = _tokenRecords.totalShares;
+-        if (_totalShares == 0) return 0;
++        // Every share is minted for one token unit paid in through sendFees or
++        // sendFeesWithRoyalties, so an account is owed its shares minus what it has
++        // already released. The contract's token balance is no longer an input:
++        // tokens transferred straight to the contract belong to no share.
++        uint256 accountShares = _tokenRecords.shares[_account];
++        uint256 accountReleased = _tokenRecords.released[_account];
+ 
+-        uint256 totalReceived = _tokenRecords.totalReleased + _token.balanceOf(address(this));
+-        return
+-            (totalReceived * _tokenRecords.shares[_account]) /
+-            _totalShares -
+-            _tokenRecords.released[_account];
++        return accountShares > accountReleased ? accountShares - accountReleased : 0;
+     }
+ 
+     /// @notice Getter for the total shares held by shareholders.

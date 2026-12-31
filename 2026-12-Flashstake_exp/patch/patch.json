@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay a liquidity withdrawal from the stored reserves, not the raw token balance",
+  "summary": "`Pool.burn()` computed the LP's payout as a share of the pool's raw token balance and then subtracted everything it paid from `reserveFlashAmount` / `reserveAltAmount`. FLASH sent straight to the pool is in the balance but not in the reserve, so a withdrawal could pay out, and deduct, more than the LP's share of the reserve, down to a stored FLASH reserve of exactly 0. The fix computes both payouts from the stored reserves, the same numbers `addLiquidity` mints LP tokens against, so a withdrawal always takes `liquidity / totalSupply` of each reserve and a reserve cannot be emptied while other LP tokens exist. Two lines in `burn()`; no storage, interface or other path changes.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/_sikk718/status/2136152398267871354",
+    "note": "The incident was flagged by @_sikk718 (linked). A search for a post-mortem, a fix commit or a patched redeploy from the project found none, so the fix is derived from the verified Pool source (Etherscan, solc 0.7.4, optimizer 200 runs), which reproduces the deployed bytecode of all four pools. `addLiquidity` already mints LP tokens against `reserveFlashAmount` / `reserveAltAmount`; the fix makes `burn()` pay out on the same basis. The rest of `burn()` is kept: it still subtracts the measured outflow from the reserves, which now equals the reserve share paid. At the fork block every pool's reserves equal its token balances, so honest withdrawals pay what they paid before. The same `Pool.sol` change is applied to all four pools the attack drained (FLASH/WETH, FLASH/DAI, FLASH/AMP, FLASH/XIO). storageOverrides: slot 3 of the AMP token is its `EC_52_INSUFFICIENT_BALANCE` string, set once by the initializer `string internal EC_52_INSUFFICIENT_BALANCE = \"52\"` in the verified Amp source (slot from the storage layout of that source, solc 0.6.10) and never written again. The sparse fork dump does not hold it because the original attack never reads it; the patched run does, when AMP rejects the repayment. The override changes only the text of the revert reason: the transfer fails on the balance check with or without it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc9fc5a6007c9801ebae1813d4d03208c4e85be44",
+      "chainId": 1,
+      "contractName": "Pool",
+      "files": [
+        "Pool.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x3e9cd70b91fb4c52075a3f2c0c5fe73b331f380d",
+      "chainId": 1,
+      "contractName": "Pool",
+      "files": [
+        "Pool.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x3d32867c030f601e3bfe3a1c86aecbf98a9b9a61",
+      "chainId": 1,
+      "contractName": "Pool",
+      "files": [
+        "Pool.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x7aaa0bfc458bbd78a1e158cf7501481005eb337e",
+      "chainId": 1,
+      "contractName": "Pool",
+      "files": [
+        "Pool.sol"
+      ]
+    }
+  ],
+  "test": "test/Flashstake_patch.sol",
+  "storageOverrides": {
+    "0xff20817765cb7f73d4bde2e66e067e58d11095c2": {
+      "0x3": "0x3532000000000000000000000000000000000000000000000000000000000004"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "52",
+    "label": "Reverts with AMP's error 52 (insufficient balance): each withdrawal returns only the liquidity the attacker added, no reserve reaches 0, and the dust stakes are paid 22 wei of WETH, 30 wei of DAI and 80,737 wei of AMP. The attacker cannot repay the AMP flash swap, so the transaction unwinds and the four pools keep their tokens."
+  },
+  "fix": {
+    "contract": "0xc9fc5a6007c9801ebae1813d4d03208c4e85be44",
+    "file": "Pool.sol",
+    "line": 754,
+    "occurrence": 1,
+    "title": "Fix: the payout is a share of the stored reserve",
+    "text": "burn() now computes amountFLASH from reserveFlashAmount (and amountALT from reserveAltAmount), not from the pool's token balance. The 32,390.09 FLASH the attacker pushed into the pool is not in the reserve, so it is neither paid back nor deducted: the attacker receives the 16,195.05 FLASH it added and the stored reserve drops by the same amount, to 16,195.05 FLASH instead of 0."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 92,
+      "title": "Same attack: flash-borrow WETH and DAI from Balancer",
+      "text": "run() takes the same no-fee Balancer flash loan as in the vulnerable run: 89.50 WETH and 39.00 DAI. The fix does not touch this."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 113,
+      "title": "Buy 30/31 of the WETH pool's FLASH",
+      "text": "The swap still works as before: 43.19 WETH buys 485,851.42 FLASH from the FLASH/WETH pool. On the vulnerable code this WETH came back with the stake payout."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 158,
+      "title": "Push FLASH straight into the pool",
+      "text": "After adding 16,195.05 FLASH and 44.55 WETH as liquidity (half of the LP supply), the exploit transfers 32,390.09 FLASH directly to the pool, sized so the old burn() would pay out exactly reserveFlashAmount. This FLASH is in the pool's balance but not in the stored reserve."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 160,
+      "title": "Remove the liquidity",
+      "text": "removeLiquidityInPool calls Pool.burn(), the step that used to zero the stored FLASH reserve."
+    },
+    {
+      "contract": "0xc9fc5a6007c9801ebae1813d4d03208c4e85be44",
+      "file": "Pool.sol",
+      "line": 754,
+      "occurrence": 1,
+      "title": "Fix: the payout is a share of the stored reserve",
+      "text": "amountFLASH = liquidity * reserveFlashAmount / totalSupply. The attacker holds half of the LP supply, so it is paid half of the 32,390.09 FLASH reserve, the 16,195.05 FLASH it added, and the pushed FLASH stays in the pool. The stored reserve ends at 16,195.05 FLASH, not 0."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 164,
+      "title": "The dust stake is paid dust",
+      "text": "getAPYStake divides by a live reserveFlashAmount again, so the 1e-6 FLASH stake is paid 22 wei of WETH instead of the pool's whole 44.55 WETH. The same happens on the DAI pool (30 wei of DAI) and the AMP pool (80,737 wei of AMP)."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 136,
+      "title": "The AMP flash swap cannot be repaid",
+      "text": "The exploit holds the 43,618.79 AMP it borrowed and withdrew, plus 80,737 wei from the stake, but owes the Uniswap V2 pair 43,750.04 AMP. AMP's transfer reverts with error 52 (insufficient balance) and the whole transaction unwinds: both flash loans are undone and every pool keeps its tokens."
+    }
+  ]
+}

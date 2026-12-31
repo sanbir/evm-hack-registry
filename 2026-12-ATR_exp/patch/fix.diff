@@ -1,0 +1,19 @@
+--- a/ATR.sol
++++ b/ATR.sol
+@@ -163,6 +163,7 @@
+     function  feihong(address fromad,uint256 ilpvalue) internal{
+            if(feihongpool>=_maxfeihong ){
+                 uint256 tmp=feihongpool.div(ERC20(pooladdress).totalSupply());
++                _balances[address(this)]=_balances[address(this)].add(feihongpool); // escrow the round's fees: they back its dividend
+                 feihongpool=0;
+                 feihongdetail.push(tmp);
+            }
+@@ -172,6 +173,8 @@
+                for(uint256 i=userfeihong[fromad]+1;i<feihongdetail.length;i++){
+                    tmp=feihongdetail[i]*ilpvalue;
+                }
++               if(tmp>_balances[address(this)]) tmp=_balances[address(this)]; // never pay more than the fees held in escrow
++               _balances[address(this)]=_balances[address(this)].sub(tmp); // the dividend is transferred from the escrow, not minted
+                _balances[fromad]=_balances[fromad].add(tmp);
+                userfeihong[fromad]=feihongdetail.length-1;
+            }

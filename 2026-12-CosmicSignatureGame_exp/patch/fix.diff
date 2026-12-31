@@ -1,0 +1,23 @@
+--- a/contracts/production/MainPrizeCommonV2.sol
++++ b/contracts/production/MainPrizeCommonV2.sol
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: CC0-1.0
+ pragma solidity =0.8.34;
+ 
++import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+ import { CosmicSignatureConstants } from "./libraries/CosmicSignatureConstants.sol";
+ import { CosmicSignatureGameStorageV2Base } from "./CosmicSignatureGameStorageV2Base.sol";
+ import { ISystemEventsV2 } from "./interfaces/ISystemEventsV2.sol";
+@@ -53,8 +54,11 @@
+ 		// #enable_smtchecker */
+ 		{
+ 			// Comment-202606175 applies.
++			// If the deadline has passed, start the increment at the current block timestamp.
++			// This prevents a bidder from bidding and claiming the main prize in one transaction.
++			uint256 mainPrizeCorrectedTime_ = Math.max(mainPrizeTime, block.timestamp);
+ 			uint256 mainPrizeTimeIncrement_ = getMainPrizeTimeIncrement();
+-			mainPrizeTime += mainPrizeTimeIncrement_;
++			mainPrizeTime = mainPrizeCorrectedTime_ + mainPrizeTimeIncrement_;
+ 		}
+ 	}
+ }

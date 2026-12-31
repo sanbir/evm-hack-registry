@@ -1,0 +1,11 @@
+--- a/ORAC.sol
++++ b/ORAC.sol
+@@ -63,7 +63,7 @@
+ 
+     function recyclePair() external {
+         if(block.timestamp >= lastTime + 86400) {
+-            lastTime += 86400;
++            lastTime = block.timestamp;
+             address pair = usdtPair;
+             super._transfer(pair, deadAddress, balanceOf(pair)/400);
+             IPancakePair(pair).sync();

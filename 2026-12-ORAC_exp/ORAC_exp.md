@@ -60,25 +60,36 @@ sequenceDiagram
 
 ## Fix
 
-**Advance `lastTime` to the present instead of stepping it one day at a time.** The one-point change is `lastTime += 86400` → `lastTime = block.timestamp`. After the first `recyclePair()` in a block, `lastTime` equals `block.timestamp`, so every later call in the same block (and same transaction) sees `block.timestamp >= lastTime + 86400` as false and does nothing. At most one 0.25% burn can happen per block no matter how many days were skipped.
+**Advance `lastTime` to the current time, so missed days cannot be claimed in a batch.** The change is one assignment in `recyclePair()`: `lastTime += 86400` becomes `lastTime = block.timestamp`. The first call after any idle period still burns 0.25% of the pair's ORAC and syncs, and it closes the gate for the next 24 hours instead of for one of the missed days. Storage layout, immutables and the external interface are unchanged.
 
 ```diff
- function recyclePair() external {
-     if (block.timestamp >= lastTime + 86400) {
--        lastTime += 86400;
-+        lastTime = block.timestamp;
-         address pair = usdtPair;
-         super._transfer(pair, deadAddress, balanceOf(pair) / 400);
-         IPancakePair(pair).sync();
-     }
- }
+     function recyclePair() external {
+         if(block.timestamp >= lastTime + 86400) {
+-            lastTime += 86400;
++            lastTime = block.timestamp;
+             address pair = usdtPair;
+             super._transfer(pair, deadAddress, balanceOf(pair)/400);
+             IPancakePair(pair).sync();
 ```
 
-**Why it stops the exploit.** The drain needs 192 burns in one transaction to move the ORAC reserve 38%. With `lastTime = block.timestamp`, the attacker's first `recyclePair()` closes the gate for the rest of the block, so only one burn (0.25%) lands. The ORAC reserve barely moves, the sell-back gets essentially the market rate, and the round trip — now just a large buy and sell plus the flash-loan repayment — nets a loss, exactly like the negative-control test. The intended behaviour is preserved: once a real day elapses the gate reopens for a single burn.
+**Why it stops the exploit.** The drain needs 192 burns in one transaction to cut the pair's ORAC reserve by 38% while its USDT stays put. On the patched code the exploit still loops 192 times, but only the first call passes the gate: it sets `lastTime` to the block's timestamp and burns 15,331.45 of the 6,132,579.77 ORAC left in the pair (0.25%). For the other 191 calls `block.timestamp >= lastTime + 86400` is false, so they do nothing. The sell-back then pays close to the market rate, and the swap fees plus ORAC's 5% sell fee leave the attack contract 361.35 USDT short of the flash loan. Moolah's pull-back fails with `transferFrom reverted` and the whole transaction is rolled back: the pair keeps its 6,612.24 USDT and the attacker gets nothing. One burn is worth about 17.28 USDT to the attacker (a loss of 361.35 USDT against 378.63 USDT for the same round trip with no burn at all), far less than the fees, so the round trip also loses money when it is paid for with the attacker's own capital instead of a flash loan.
 
-An equivalent fix is to **cap the catch-up to one burn per call** by making the gate non-accumulating (for example, only act when `block.timestamp - lastTime < 2 * 86400`, or track a per-block guard). Setting `lastTime = block.timestamp` is the smaller change and forgives skipped days rather than letting them be claimed in a batch, which is the safe default for a soft price-nudging mechanism.
+**Provenance.** The fix is derived by us; it is not something the project is known to have shipped. The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133221557904560403). We found no post-mortem and no fixed redeploy. The patch is written against the ORAC source verified on [BscScan](https://bscscan.com/address/0xa204f98e95009537cfa1d70e70c1214d83ba0ca9#code), which reproduces the deployed bytecode (solc 0.8.17). Setting `lastTime = block.timestamp` forgives skipped days instead of letting them be paid out later, which fits a mechanism that is meant to nudge the price once a day. The contract also has an owner-only `setTime()`, so the owner could have closed the window by hand; that does not remove the cause, because the backlog builds up again whenever `recyclePair()` goes uncalled for more than a day.
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133221557904560403). The ORAC token source is verified on BscScan; no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped.
+**Verified with Foundry.** The patched source ([patch/src/ORAC.sol](patch/src/ORAC.sol)) is compiled with the on-chain token's exact settings and etched over ORAC at the fork block ([patch/runtime/](patch/runtime/0xa204f98e95009537cfa1d70e70c1214d83ba0ca9.hex)); the immutables `usdtPair` and `_decimals` are carried over from the deployed code, and `vm.etch` replaces only the code, so ORAC's balances and `lastTime` are preserved. [test/ORAC_patch.sol](test/ORAC_patch.sol) runs the Playground exploit ([test/2026-12-ORAC.sol](test/2026-12-ORAC.sol)) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-ORAC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gains 2,270.352472034279048696 USDT; pair USDT 6,612.241423147409203222 → 4,341.888951113130154526; `lastTime` moves 192 days |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; attacker gains 0; pair USDT stays 6,612.241423147409203222; the pair's ORAC, Moolah's USDT and `lastTime` are unchanged |
+| `test_patched_ownCapitalRoundTripLoses` (same round trip, own capital, patched code) | PASS: 192 `recyclePair()` calls burn once, 15,331.449434824246733305 ORAC (exactly 1/400 of the pair's 6,132,579.773929698693322049); the round trip nets −361.353282141807480181 USDT and the pair ends with more USDT than it started with |
+| `test_patched_dailyRecycleStillWorks` (functionality) | PASS: the first call burns 0.25% of the pair's ORAC (1,436,413.50) to the dead address, syncs the reserves and sets `lastTime` to now; no second burn in the same block or 86,399 seconds later; at 86,400 seconds the next burn (1,432,822.47 ORAC) goes through, once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on `lastTime = block.timestamp` in `recyclePair()`, the line that runs once in the patched replay where the original ran 192 times.
 
 ## How to reproduce
 

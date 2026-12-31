@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Add the bid's time increment to the later of mainPrizeTime and block.timestamp",
+  "summary": "`_extendMainPrizeTime()` added one increment to the stored `mainPrizeTime` even when that deadline was already in the past, so a bid placed more than one increment after the deadline left it expired and the new last bidder could call `claimMainPrize()` in the same transaction. The fix starts the increment at `Math.max(mainPrizeTime, block.timestamp)`: after any bid the deadline is at least one full increment in the future, so the claim gate rejects a same-transaction claim. A bid placed while the round is still live extends the deadline exactly as before. No storage, interface or other logic change.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PredictionExplorer/Cosmic-Signature/commit/4fa55eb7146441724f54a4dd84d3dfa01ab2f175",
+    "note": "The project's own fix, committed two days after the incident on its V4 development branch (\"Give late bids a full main prize time increment in V4\"): in `_extendMainPrizeTime()` it adds `uint256 mainPrizeCorrectedTime_ = Math.max(mainPrizeTime, block.timestamp);` and sets `mainPrizeTime = mainPrizeCorrectedTime_ + mainPrizeTimeIncrement_`, plus the `Math` import. We apply those code lines verbatim to the deployed V3 file `contracts/production/MainPrizeCommonV2.sol` (in V4 the same function lives in `MainPrizeCommon.sol`), with two lines of that commit's comment; the commit's documentation, test and fuzz-model changes are not part of the patch. The added import shifts the file's later lines by one. When this patch was written (2026-12-30) Arbiscan still listed the V3 implementation 0xc1b97e1b0bac86248653b18706dbc5c8898c5c06 behind the proxy, so the fix is in the project's repository and was not yet deployed. The incident was flagged by SlowMist (https://x.com/SlowMist_Team/status/2133411401456853314). The explorer's source for the V3 implementation reproduces the on-chain bytecode."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc1b97e1b0bac86248653b18706dbc5c8898c5c06",
+      "chainId": 42161,
+      "contractName": "CosmicSignatureGameV3",
+      "files": [
+        "contracts/production/MainPrizeCommonV2.sol"
+      ]
+    }
+  ],
+  "test": "test/CosmicSignatureGame_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "label": "Reverts with MainPrizeEarlyClaim: the bid moved the deadline 3709 seconds into the future, so the claim is rejected and the whole attack is rolled back. The game keeps its ETH and the attacker keeps only the 1.595618 ETH it started with."
+  },
+  "fix": {
+    "contract": "0xc1b97e1b0bac86248653b18706dbc5c8898c5c06",
+    "file": "contracts/production/MainPrizeCommonV2.sol",
+    "line": 59,
+    "occurrence": 1,
+    "title": "Fix: the increment starts at now when the deadline has passed",
+    "text": "mainPrizeTime was 3862 seconds in the past when the bid arrived. Math.max(mainPrizeTime, block.timestamp) returns block.timestamp, so the bid sets the deadline to block.timestamp + 3709 seconds. The original code set it to a value still 153 seconds in the past."
+  },
+  "story": [
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 42,
+      "title": "Same start: the round deadline is already in the past",
+      "text": "getDurationUntilMainPrize() is negative, as in the vulnerable run: the round expired 3862 seconds ago and nobody claimed."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 46,
+      "title": "The same ETH bid",
+      "text": "bidWithEth at the current price (1.595618 ETH) makes this contract the last bidder. Bidding is unchanged."
+    },
+    {
+      "contract": "0xc1b97e1b0bac86248653b18706dbc5c8898c5c06",
+      "file": "contracts/production/MainPrizeCommonV2.sol",
+      "line": 59,
+      "occurrence": 1,
+      "title": "Fix: the increment starts at now",
+      "text": "The stored deadline is in the past, so Math.max(mainPrizeTime, block.timestamp) returns block.timestamp. The bid sets mainPrizeTime to block.timestamp + 3709 seconds."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 50,
+      "title": "After the bid the deadline is in the future",
+      "text": "getDurationUntilMainPrize() is now +3709 seconds. In the vulnerable run it was still negative here (-153 seconds)."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 56,
+      "title": "The claim is attempted in the same transaction",
+      "text": "The exploit calls claimMainPrize() right after its bid, exactly as before."
+    },
+    {
+      "contract": "0xc1b97e1b0bac86248653b18706dbc5c8898c5c06",
+      "file": "contracts/production/MainPrizeV2Base.sol",
+      "line": 51,
+      "occurrence": 1,
+      "title": "The claim gate rejects it: MainPrizeEarlyClaim",
+      "text": "block.timestamp >= mainPrizeTime is false, so claimMainPrize() reverts. The revert undoes the bid too; the main prize stays in the game."
+    }
+  ]
+}

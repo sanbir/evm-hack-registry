@@ -79,33 +79,68 @@ sequenceDiagram
 
 ## Fix
 
-**Never let one sale remove more than a small slice of the pair's SKC reserve.** The drain needs a single removal to take essentially 100% of the pair's SKC; the deployed `maxRemovalBps = 10000` is exactly what allows that. Clamp the per-call removal at the vulnerable site to a hard fraction of the current reserve (here 1%), independent of the configured `maxRemovalBps`, so a cheaply-accumulated `pendingRemovalGross` can no longer wipe the reserve in one transaction:
+**Take SKC out of the pair at most once per block, and at most 1% of its reserve each time.** `_processPreviousRemoval` still settles the removal owed for earlier sales, but two limits now hold whatever `maxRemovalBps` is set to (it is 10000 on chain): a removal takes at most 1% of the pair's SKC reserve (`REMOVAL_CAP_BPS = 100`), and only one removal runs per block (`_lastRemovalBlock`). Gross that does not fit stays in `pendingRemovalGross` for later blocks. One storage slot is appended after the token's last variable; the existing storage layout, the external interface and the stored `maxRemovalBps` are unchanged.
 
 ```diff
- function _processPreviousRemoval(TaxRules.Tier tier) private {
-     uint256 gross = pendingRemovalGross;
-     if (gross == 0 || !cachedPriceHealthy) return;
-     (uint256 base, uint256 quote) = _settlementReserves();
-     if (!_pairIsSynced(base, quote)) return;
-     bool stopped = burnPermanentlyStopped || totalSupply.sub(balanceOf[DEAD]) <= CIRCULATING_FLOOR;
-+    // One sale may remove at most 1% of the pair's SKC reserve, so a pendingRemovalGross
-+    // accumulated from bare transfers-in cannot empty the reserve in a single transaction.
-+    uint256 cap = base.mul(maxRemovalBps).div(10_000);
-+    uint256 hardCap = base / 100;
-+    if (cap > hardCap) cap = hardCap;
-     (uint256 processed, uint256 burn, uint256 reward) =
--        TaxRules.cappedRemoval(gross, tier, base, stopped, base.mul(maxRemovalBps).div(10_000));
-+        TaxRules.cappedRemoval(gross, tier, base, stopped, cap);
-     pendingRemovalGross = gross.sub(processed);
-     if (burn != 0) _move(pair, DEAD, burn);
-     if (reward != 0) _move(pair, incentivePool, reward);
-     ...
+     function _processPreviousRemoval(TaxRules.Tier tier) private {
+         uint256 gross = pendingRemovalGross;
+-        if (gross == 0 || !cachedPriceHealthy) return;
++        if (gross == 0 || !cachedPriceHealthy || _lastRemovalBlock == block.number) return;
+         (uint256 base, uint256 quote) = _settlementReserves();
+ 
+         if (!_pairIsSynced(base, quote)) return;
+         bool stopped =
+             burnPermanentlyStopped || totalSupply.sub(balanceOf[DEAD]) <= CIRCULATING_FLOOR;
++        uint256 capBps = maxRemovalBps > REMOVAL_CAP_BPS ? REMOVAL_CAP_BPS : maxRemovalBps;
+         (uint256 processed, uint256 burn, uint256 reward) =
+-            TaxRules.cappedRemoval(gross, tier, base, stopped, base.mul(maxRemovalBps).div(10_000));
++            TaxRules.cappedRemoval(gross, tier, base, stopped, base.mul(capBps).div(10_000));
+         pendingRemovalGross = gross.sub(processed);
+         if (burn != 0) _move(pair, DEAD, burn);
+         if (reward != 0) _move(pair, incentivePool, reward);
+         if (burn != 0 || reward != 0) {
++            _lastRemovalBlock = block.number;
+             ISettlementPair(pair).sync();
+             (uint256 newBase, uint256 newQuote) = _settlementReserves();
+             require(newBase == base.sub(burn).sub(reward) && newQuote == quote, "SKC: removal sync");
+```
+
+```diff
+             emit AirdropCreated(recipient, unit, airdropCounter);
+         }
+     }
++
++    // Fix: the pair's SKC may be removed at most once per block, and by at most 1% of its
++    // reserve, whatever maxRemovalBps was configured to. New state is appended after the last
++    // existing variable, so the storage layout of the deployed token is unchanged.
++    uint256 private constant REMOVAL_CAP_BPS = 100;
++    uint256 private _lastRemovalBlock;
  }
 ```
 
-**Why it stops the exploit.** The attacker's final trigger sells only 10,000 SKC; the whole drain depends on `_processPreviousRemoval` emptying the pair first. With the removal clamped to 1% of the reserve, the trigger sale leaves ≥99% of the pair's SKC in place, so the 10,000-SKC input can no longer swap out the pair's WBNB — the round trip collapses to a large buy and a tiny sale that nets a loss, exactly like the negative-control test. An equivalent, even smaller change is to reject `maxRemovalBps_` above a few hundred bps in `configureModules` (`require(maxRemovalBps_ <= 100, ...)`), but that only helps a fresh deployment; the clamp above also fixes a contract already configured with `maxRemovalBps = 10000`. The deeper design smell — counting a bare `transfer(pair, …)` as a realized sale that accumulates removable gross with no swap — should additionally be addressed by only booking removal gross against SKC that actually traded through `pair.swap`.
+**Why it stops the exploit.** The drain needs one removal to take the pair's whole SKC reserve, so that 10,000 SKC can then be swapped for all of its WBNB. Against the patched token the same steps go like this. The six helper transfers still count as sales and still raise `pendingRemovalGross` to 2,582,458,709.87 SKC. The first of them settles the removal owed for the 2,493,721.45 SKC of ordinary sales that were pending at the fork block: 997,488.58 SKC leave the pair, the same amount as on the original code, and block 140,046,775 has had its removal. When the trigger sells its 10,000 SKC inside the flash loan, `_processPreviousRemoval` returns without touching the pair. The swap for the pair's whole WBNB reserve then fails PancakeSwap's K check for all 16 buy sizes the exploit tries, and `attack()` reverts with `no buy size leaves SKC in the pair`. The pair keeps 255.875365279393943058 WBNB (it held 112.489543107186382561 WBNB at the fork block) and 4,102,454,466.83 SKC. The attacker holds the SKC it bought and has 167.283661597497399613 WBNB less than the 200 WBNB it started with.
 
-> **Provenance.** The incident was reported by [@exvulsec](https://x.com/exvulsec/status/2133888093392683341). The SKCToken source is verified on BscScan; no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped.
+Both limits are needed. On the original code every sale settles a removal, and a seller can sell again in the same block after a `pair.sync()`: in the control test the first sale of a block removes 1,032,983,483.95 SKC from the pair in one call, and a second sale in that block removes SKC again. A cap per call could therefore be applied many times in one block. A once-per-block rule without a cap would still let that one removal be the whole reserve. With both, the first sale of the block after the helper sales removes 41,024,544.67 SKC, which is 1% of the 4,102,454,466.83 SKC reserve, a second sale in that block removes nothing, and the next block removes at most 1% again.
+
+The fix does not change what counts as a sale (a plain transfer to the pair still does), and it keeps the token's mechanism of removing SKC from the pair after sales. It limits how fast that mechanism can move the reserve; whether to keep the mechanism at all is a design decision for the project.
+
+**Provenance.** Derived. No post-mortem, fix commit or fixed redeploy by the project was found, so this is our patch, written against the [verified SKCToken source](https://bscscan.com/address/0x0aa30a33538b057c5129c2ed3f837e7774b72739#code) and not something the project is known to have shipped. The incident was reported by [@exvulsec](https://x.com/exvulsec/status/2133888093392683341). An earlier draft of this section proposed only a 1% cap per call; it was replaced because of the repeated-sale path shown in the control test.
+
+**Verified with Foundry.** The patched source ([patch/src/src/SKCToken.sol](patch/src/src/SKCToken.sol)) is compiled with the on-chain token's exact settings (solc 0.8.24, via-IR, optimizer 200 runs, cancun; the original source reproduces the deployed bytecode) and the on-chain immutables are carried over. The result ([patch/runtime/](patch/runtime/0x0aa30a33538b057c5129c2ed3f837e7774b72739.hex), 24,072 bytes against the original 24,024, under the 24,576-byte contract size limit) is etched over SKCToken at the fork block, so the token's storage, including `maxRemovalBps = 10000`, is the fork's. [test/SKC_patch.sol](test/SKC_patch.sol) runs the attack contract of [test/SKC_exp.sol](test/SKC_exp.sol) against both versions:
+
+```bash
+bash ../_shared/run-poc/run_poc.sh 2026-12-SKC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets +37.826264225630315797 WBNB; pair WBNB 112.489543107186382561 → 1 wei |
+| `test_vulnerable_everySaleInABlockRemoves` (control, original code) | PASS: the first sale of a block removes 1,032,983,483.95 SKC from the pair in one call; a second sale in the same block removes SKC again |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `no buy size leaves SKC in the pair`; the pair keeps 255.875365279393943058 WBNB and 4,102,454,466.83 SKC; attacker net −167.283661597497399613 WBNB |
+| `test_patched_removalIsOncePerBlockAndCapped` (the two limits) | PASS: with 2,582,458,709.87 SKC of gross pending, the first sale of a block removes 41,024,544.67 SKC (1% of the reserve), a second sale in that block removes nothing, the next block removes at most 1% again |
+| `test_patched_honestRoundTripStillWorks` (functionality) | PASS: 2 WBNB buy 112,505,253.69 SKC and the sale returns 1.141298107496296955 WBNB, the same as the PoC's control on the original code; the 2,493,721.45 SKC of pending gross is settled in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on the `_lastRemovalBlock == block.number` check in `_processPreviousRemoval` during the trigger's sale, where the removal that used to empty the pair is skipped.
 
 ## How to reproduce
 

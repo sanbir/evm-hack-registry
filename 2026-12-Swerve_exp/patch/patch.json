@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Revert any swap that lowers the pool's invariant",
+  "summary": "The pool contract, `YPoolDelegator`, now handles `exchange` and `exchange_underlying` itself: it reads `get_virtual_price()` (the invariant D per LP token), delegates the swap as before, and reverts if the virtual price is lower afterwards. The delegated swap code stores the bought coin's balance rounded down to a whole token unit; with USDC pressed to a few thousand units that rounding lowers D on every swap, and `add_liquidity` then mints LP against the deflated D. With the check the 24th swap of the attack reverts, so D cannot be pushed down and no outsized LP is minted.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/curvefi/curve-contract/blob/master/contracts/pools/3pool/StableSwap3Pool.vy#L475-L478",
+    "note": "No protocol fix exists. Searched on 30 Dec 2026 for a Swerve statement, post-mortem, fix commit or redeploy: Swerve is defunct and published nothing; the only coverage is short third-party alerts (SlowMist and ExVul, as reported by The Defiant and cryptonews.net, read from search-result summaries) that describe flash-loaned reserve manipulation and outsized share issuance without a code-level cause. The cause was derived by replaying the incident's 37 swaps through the verified pool logic (Curve's sUSD swap 0xA5407eAE9Ba41422680e2e00537571bcC53efBfD, Vyper 0.1.0b17, which the pool delegatecalls) in an integer model that reproduces every swap output and the 64,022,191.63 LP mint to the wei: `_exchange` stores `self.balances[j] = (y + (dy_fee - dy_admin_fee)) * PRECISION / rates[j]`, rounded down to a whole unit of the 6-decimal coin. From the 24th swap (USDC at 3,386 units) that rounding outweighs the fee, and D falls from 302,844 to 236,033 by the 37th; `add_liquidity` then mints against the deflated D0. The `+ 1` in `get_D`'s divisor that the write-up names is not the cause: USDC's scaled balance is 1e12 at its lowest, and the model gives the same mint without the `+ 1`; with the stored balance rounded in the pool's favour it shows no deflation and the attack's withdrawal needs more LP than was minted. Curve changed this rounding at the source in its later pools (3pool, linked: `self.balances[j] = old_balances[j] - dy - dy_admin_fee`, 'Change balances exactly in same way as we change actual ERC20 coin amounts'). That logic contract is Curve's, is shared with Curve's own sUSD pool, is Vyper and has no source view in the Playground, so the fix is ours and sits in Swerve's own contract: YPoolDelegator (Solidity 0.6.10; the verified source reproduces the deployed bytecode) checks the invariant around the two swap entry points. Same selectors as before (they were served by the fallback), no storage or constructor change. Side effect, from the same model at the fork-block balances: a swap into USDC or USDT worth less than about half a cent, whose 0.03% fee is smaller than the one-unit rounding, now reverts instead of costing the LPs."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x329239599afb305da0a2ec69c58f8a6697f9f88d",
+      "chainId": 1,
+      "contractName": "YPoolDelegator",
+      "files": ["YPoolDelegator.sol"]
+    }
+  ],
+  "test": "test/Swerve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "swap lowers the invariant",
+    "label": "Reverts with `swap lowers the invariant` at the 24th swap: no LP is minted, the pool keeps its DAI, USDC, USDT and TUSD, and the attacker ends with 0 ETH"
+  },
+  "fix": {
+    "contract": "0x329239599afb305da0a2ec69c58f8a6697f9f88d",
+    "file": "YPoolDelegator.sol",
+    "line": 92,
+    "occurrence": 48,
+    "title": "Fix: the swap lowered the invariant, so it reverts",
+    "text": "The second `get_virtual_price()` of the 24th swap returns 1.077044599094625279, below the 1.077062334435079388 read before it: storing USDC as 1,934 whole units cost the LPs 4.99 of D, more than the swap's fee. The `require` fails and the whole transaction, flash loans included, unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: flash-borrow DAI + USDT from SparkLend",
+      "text": "`run()` starts exactly as in the vulnerable run: SparkLend lends 46,000,000 DAI and 12,000,000 USDT. The fix does not touch the flash loans."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Nested Uniswap V3 flash (USDC + USDT)",
+      "text": "Inside the SparkLend callback, the Uniswap V3 USDC/USDT pool lends 7,000,000 USDC and 14,000,000 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Nested Aave V2 flash (TUSD)",
+      "text": "The innermost loan: 123,000 TUSD from Aave V2. All four pool coins are in hand and the swaps begin."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Start pressing USDC out of the pool",
+      "text": "The first of the 37 swaps sells 123,000 TUSD for 69,549.08 USDC. Each swap now goes through the patched `exchange()` of the pool contract."
+    },
+    {
+      "contract": "0x329239599afb305da0a2ec69c58f8a6697f9f88d",
+      "file": "YPoolDelegator.sol",
+      "line": 92,
+      "occurrence": 2,
+      "title": "Fix: the first swap passes the check",
+      "text": "After the first swap the virtual price is 1.076259295091669505, up from 1.071157622133015507: the swap fee went to the LPs. As long as the fee outweighs the rounding of the stored balance, swaps pass, and the next 22 do."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Swap 24: 1,251,801 DAI for 0.001451 USDC",
+      "text": "USDC is down to 3,386 units (0.003386 USDC). This swap takes 1,451 of them; the delegated code stores the rest as 1,934 whole units, dropping the fraction."
+    },
+    {
+      "contract": "0x329239599afb305da0a2ec69c58f8a6697f9f88d",
+      "file": "YPoolDelegator.sol",
+      "line": 92,
+      "occurrence": 48,
+      "title": "Fix: the invariant fell, so the swap reverts",
+      "text": "The virtual price after swap 24 is 1.077044599094625279, below the 1.077062334435079388 before it. `require` reverts with `swap lowers the invariant`. In the original run this is where D starts to fall, from 302,844 to 236,033 over the last 14 swaps; here nothing is minted and nothing leaves the pool."
+    }
+  ]
+}

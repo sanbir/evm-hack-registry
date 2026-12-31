@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Clear the lowest swept pip in unsetBitsRange when it is the last bit of the previous bitmap word",
+  "summary": "A taker that consumes pips whole does not touch their orders: the pips are marked filled afterwards by clearing their bits with `LiquidityBitmap.unsetBitsRange(first, last)`, and `getPendingOrderDetail` reads a cleared bit as `isFilled = true`. The routine shifts both ends up by one before it masks, so when the lowest pip of the range is the last bit of a word (pip `256 * n - 1`) its shifted position is bit 0 of word `n` and its own bit is never cleared. The fix clears that pip on its own before the masks run. A buy taken whole just below a word boundary now reads as filled, so `cancelAllLimitOrder` has nothing to refund a second time.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/address/0x46b0dd60f66b4ece9458aa7088153928ec6d3327#code",
+    "note": "No post-mortem or fixed redeploy from Position Exchange was found: a web search for the incident returned nothing, and the protocol's matching-engine repositories are listed in its public GitHub organisation but return 404. The incident was flagged in https://x.com/_sikk718/status/2133556068785717506 (the post could not be opened from here, so nothing is taken from it). The fix is derived from the verified PairManager source on BscScan (linked), which reproduces the deployed bytecode (solc 0.8.2). The deployed TickPosition library has no per-pip fill flag (there is no fullFillLiquidity() in this version), so the cleared bitmap bit is the only record that a pip consumed whole is filled, and unsetBitsRange is where that record is lost. The same lines also repair the multi-word branch for such a range: on the original code it reverts with an arithmetic panic on `fromBitPos--` (shown by test_vulnerable_sweepOverTwoBoundariesReverts)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x46b0dd60f66b4ece9458aa7088153928ec6d3327",
+      "chainId": 56,
+      "contractName": "PairManager",
+      "files": [
+        "contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol"
+      ]
+    }
+  ],
+  "test": "test/PositionExchange_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: the filled buy is not refunded again, so the attacker cannot swap enough BUSD back to repay the 1,200 USDT flash loan. The PairManager keeps its 779.79 BUSD."
+  },
+  "fix": {
+    "contract": "0x46b0dd60f66b4ece9458aa7088153928ec6d3327",
+    "file": "contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol",
+    "line": 258,
+    "occurrence": 1,
+    "title": "Fix: clear the pip below the word boundary",
+    "text": "The sell consumed pips 1,126,400 and 1,126,399 whole. After the shift by one the range starts at bit 0 of word 4,400, so the mask below only reaches pip 1,126,400. This line clears pip 1,126,399 (bit 255 of word 4,399) on its own, and a cleared bit is what marks the buy resting there as filled."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 71,
+      "title": "Same attack: flash-borrow 1,200 USDT",
+      "text": "run() takes the same no-fee Lista Moolah flash loan as in the vulnerable run. The fix does not touch it."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 94,
+      "title": "Sell across the word boundary",
+      "text": "The buys at pip 1,126,399 (last pip of word 4,399) and 1,126,400 (first pip of word 4,400) are placed as before, and one sell takes both whole."
+    },
+    {
+      "contract": "0x46b0dd60f66b4ece9458aa7088153928ec6d3327",
+      "file": "contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol",
+      "line": 258,
+      "occurrence": 1,
+      "title": "Fix: the pip below the boundary is cleared too",
+      "text": "unsetBitsRange(1,126,400, 1,126,399) now clears pip 1,126,399 before the single-word mask clears pip 1,126,400. Neither swept pip has liquidity any more, so both buys read as filled."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 98,
+      "title": "cancelAllLimitOrder has nothing to refund twice",
+      "text": "The only order still pending is the 0.001 USDT left of the sell. cancelAllLimitOrder returns it and pays the 69.25 USDT the two filled buys bought, once. No BUSD is refunded for the buy that was already taken."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 101,
+      "title": "The attack reverts: the loan cannot be repaid",
+      "text": "Without the second 781.54 BUSD refund the contract holds 793.78 BUSD, and the swap back to USDT asks for 804.14 BUSD. PancakeSwap's transferFrom fails, the flash loan is rolled back and the attacker gets nothing."
+    }
+  ]
+}

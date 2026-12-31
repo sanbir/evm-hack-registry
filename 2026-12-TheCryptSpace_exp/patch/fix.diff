@@ -1,0 +1,52 @@
+--- a/TheCryptSpaceDividendDistributor.sol
++++ b/TheCryptSpaceDividendDistributor.sol
+@@ -381,6 +381,11 @@
+             // do the swap and transfer the token
+             if(address(rewardtoken) == WBNB){
+                 payable(shareholder).transfer(amount);
++            }else if(rewardPairTradedThisBlock()){
++                // Fix: the pair's price may have been moved inside this block, so do not swap at it.
++                // Pay the holder's BNB as WBNB instead: full value, and it cannot fail or re-enter.
++                IWBNB(WBNB).deposit{value: amount}();
++                IBEP20(WBNB).transfer(shareholder, amount);
+             }else{
+                 uint256 balanceBefore = rewardtoken.balanceOf(address(this));
+ 
+@@ -403,6 +408,23 @@
+             shares[shareholder].totalExcluded = getCumulativeDividends(shares[shareholder].amount);
+         }
+     }
++
++    // Fix: true when the WBNB/reward pair has already traded in the current block, i.e. when its
++    // price may have been moved before this payout (a flash-loaned buy in the same transaction).
++    function rewardPairTradedThisBlock() internal view returns (bool) {
++        (address token0, address token1) = WBNB < address(rewardtoken)
++            ? (WBNB, address(rewardtoken))
++            : (address(rewardtoken), WBNB);
++        // the pair address, computed the way the router's own PancakeLibrary.pairFor does
++        address pair = address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff",
++            router.factory(),
++            keccak256(abi.encodePacked(token0, token1)),
++            hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5" // PancakeSwap V2 init code hash
++        )))));
++        (, , uint32 blockTimestampLast) = IDEXPair(pair).getReserves();
++        return blockTimestampLast == uint32(block.timestamp % 2**32);
++    }
+     
+     function claimDividend() external {
+         distributeDividend(msg.sender);
+@@ -442,4 +464,13 @@
+         shareholderIndexes[shareholders[shareholders.length-1]] = shareholderIndexes[shareholder];
+         shareholders.pop();
+     }
++}
++
++// Fix: the two external calls the fix makes
++interface IDEXPair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++}
++
++interface IWBNB {
++    function deposit() external payable;
+ }

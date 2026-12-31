@@ -65,21 +65,60 @@ sequenceDiagram
 
 ## Fix
 
-**Value the pool's collateral by its actual steakUSDC shares, not by the vault's instantaneous withdrawable liquidity.** The one-point change is `steakUSDC.maxWithdraw(pool)` → `steakUSDC.convertToAssets(steakUSDC.balanceOf(pool))`. `convertToAssets(balanceOf)` is the full redeemable value of the pool's shares and is independent of how much idle USDC Morpho Blue happens to hold, so a flash loan that empties Morpho Blue no longer changes the number the module reads.
+**Value the pool's vault position by its shares, not by `maxWithdraw`.** The MorphoModule now reads `convertToAssets(balanceOf(pool))` in the three places where it measured the pool's USDC in the vault with `maxWithdraw(pool)` for the collateral accounting: `deposit`, `withdraw` and `calculateGeneratedInterest`. Nothing else changes: no storage, no interface, no constructor.
 
 ```diff
--        uint256 recoverable = steakUSDC.maxWithdraw(address(pool));
-+        // Full share value, independent of Morpho Blue's transient idle liquidity,
-+        // so a flash loan that empties the vault cannot shrink the booked collateral.
-+        uint256 recoverable = steakUSDC.convertToAssets(steakUSDC.balanceOf(address(pool)));
-         uint256 leftThePool = deposited + accruedInterest - recoverable;
+     tokensTransferred = vaultToken.deposit(_amount, msg.sender);
+ 
+     tokensOut =
+-      vaultToken.maxWithdraw(msg.sender) -
++      vaultToken.convertToAssets(vaultToken.balanceOf(msg.sender)) -
+       totalPrevDeposit -
+       totalInterest;
+   }
 ```
 
-**Why it stops the exploit.** The drain depends on `recoverable` dropping while Morpho Blue is flash-emptied. `maxWithdraw` returns `min(convertToAssets(shares), availableLiquidity)`, and the nested loan forces `availableLiquidity → 0`. `convertToAssets(balanceOf)` drops the `availableLiquidity` term entirely: with the pool's share balance unchanged, `recoverable` is unchanged, `leftThePool` stays ~0, no spurious interest is booked, no LP falls below its requirement, and the round trip nets a loss exactly like the negative-control test. The intended accounting — real withdrawals and real interest, which *do* move the share balance — is preserved.
+```diff
+     tokensOut =
+       totalPrevDeposit +
+       totalInterest -
+-      vaultToken.maxWithdraw(_pool);
++      vaultToken.convertToAssets(vaultToken.balanceOf(_pool));
+   }
+```
 
-An equivalent hardening is to track collateral directly from the pool's steakUSDC share balance on every deposit/withdraw instead of inferring it from a vault read at all; using `convertToAssets(balanceOf)` is the smaller change and keeps the existing accrual shape.
+```diff
+     returns (uint256 totalInterestGenerated, uint256 totalPrevDeposit)
+   {
+-    uint256 poolCollatBalance = _vaultToken.maxWithdraw(_poolAddress);
++    // Value the pool's position by its vault shares. maxWithdraw() is capped by the
++    // liquidity the vault can pull right now, which a flash loan can push to zero.
++    uint256 poolCollatBalance =
++      _vaultToken.convertToAssets(_vaultToken.balanceOf(_poolAddress));
+ 
+     poolCollatBalance = _isDeposit
+       ? poolCollatBalance
+```
 
-> **Provenance.** The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133170384258371996). The MorphoModule source is verified on BaseScan; no fixed redeploy was found, so the Solidity above is the recommended patch, not something the project is known to have shipped.
+**Why it stops the exploit.** A MetaMorpho vault's `maxWithdraw(owner)` is the value of the owner's shares minus whatever the vault could not pull out of Morpho Blue at that moment. Inside a flash loan that has taken almost all of Morpho Blue's USDC it returns almost nothing, and `withdraw` books `deposit + interest - maxWithdraw(pool)` as having left the pool: on the original code a 0.01 jEUR redeem that pays out 0.010723 USDC books 8,649.102320 USDC as withdrawn. `convertToAssets(balanceOf(pool))` is the value of the pool's shares and has no liquidity term, so the same redeem, with Morpho Blue emptied in the same way, books 0.010723 USDC. No collateral is written off, `updatePositions` has no false interest to split, the main LP keeps its 8,593.169566 USDC of collateral, and the exploit's `liquidate` call reverts with `LP is overcollateralized`. The whole transaction rolls back with it and the attacker gets nothing.
+
+**Provenance.** The fix is ours. The incident was flagged by [@_sikk718](https://x.com/_sikk718/status/2133170384258371996); no post-mortem, fix commit or patched redeploy from Jarvis was found. It is written against the MorphoModule's verified source on [BaseScan](https://basescan.org/address/0x63ec2b83b5090d99f37b535c74bf6124013a0cb3#code), and the diff above is that source (the snippet under *The call* is a paraphrase of it, with its own variable names). With normal Morpho liquidity `maxWithdraw(pool)` and `convertToAssets(balanceOf(pool))` are the same number, so honest mints and redeems are booked as before. `totalTransfer`, the pool-migration path that only the pool factory can reach, still reads `maxWithdraw`: it uses only the difference between two reads made in the same call, so it is left as it is.
+
+**Verified with Foundry.** The patched source ([patch/src/deploy/contracts/lending-module/pool/lending-modules/Morpho.sol](patch/src/deploy/contracts/lending-module/pool/lending-modules/Morpho.sol)) is compiled with the on-chain module's exact settings (solc 0.8.9, optimizer on, 200 runs; the original source reproduces the deployed bytecode) and etched over the MorphoModule at the fork block ([patch/runtime/](patch/runtime/0x63ec2b83b5090d99f37b535c74bf6124013a0cb3.hex)). The LendingManager runs the module by `delegatecall`, so the module's code is all that has to change. [test/Jarvis_patch.sol](test/Jarvis_patch.sol) runs the Playground exploit ([test/2026-12-Jarvis.sol](test/2026-12-Jarvis.sol)) against both versions. From the registry root:
+
+```bash
+bash _shared/run-poc/run_poc.sh 2026-12-Jarvis_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsLpCollateral` (control, original code) | PASS: the attacker gains 1,000.880589 USDC; the main LP's collateral goes from 8,593.169566 USDC to 0 |
+| `test_vulnerable_dustRedeemBooksThousands` (control, original code) | PASS: with Morpho Blue emptied as in the exploit, a 0.01 jEUR redeem pays out 0.010723 USDC and books 8,649.102320 USDC as withdrawn |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LP is overcollateralized`; the attacker gains 0; the main LP's collateral stays at 8,593.169566 USDC and the pool's booked collateral is unchanged |
+| `test_patched_dustRedeemBooksWhatItPays` (same step, patched code) | PASS: the same redeem pays out 0.010723 USDC and books 0.010723 USDC |
+| `test_patched_mintRedeemUnchanged` (functionality) | PASS: an honest mint of 45,142.911422 USDC gives 41,972.193229 jEUR and redeeming it returns 45,007.584259 USDC; the jEUR, the USDC and the booked collateral are identical to the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" lands on the line of `withdraw()` that books the first dust redeem from the pool's shares.
 
 ## How to reproduce
 

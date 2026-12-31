@@ -1,0 +1,32 @@
+--- a/YPoolDelegator.sol
++++ b/YPoolDelegator.sol
+@@ -73,4 +73,29 @@
+             }
+         }
+     }
++
++    // Fix: a swap may not lower the pool's invariant D. The delegated exchange code stores the
++    // bought coin's balance rounded down to a whole token unit; at a dust balance that unit is
++    // most of D, and the next add_liquidity is minted LP against the deflated D.
++    function exchange(int128, int128, uint256, uint256) external {
++        _swapKeepingInvariant();
++    }
++
++    function exchange_underlying(int128, int128, uint256, uint256) external {
++        _swapKeepingInvariant();
++    }
++
++    function _swapKeepingInvariant() internal {
++        uint256 priceBefore = _virtualPrice();
++        (bool ok, ) = address(0xA5407eAE9Ba41422680e2e00537571bcC53efBfD).delegatecall(msg.data);
++        require(ok);
++        require(_virtualPrice() >= priceBefore, "swap lowers the invariant");
++    }
++
++    // get_virtual_price() = D * 1e18 / LP supply, answered by the delegated pool code
++    function _virtualPrice() internal view returns (uint256 price) {
++        (bool ok, bytes memory ret) = address(this).staticcall(abi.encodeWithSignature("get_virtual_price()"));
++        require(ok && ret.length == 32);
++        price = abi.decode(ret, (uint256));
++    }
+ }
