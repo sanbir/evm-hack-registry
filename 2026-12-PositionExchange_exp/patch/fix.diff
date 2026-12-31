@@ -1,0 +1,16 @@
+--- a/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol
++++ b/contracts/spot-exchange/libraries/exchange/LiquidityBitmap.sol
+@@ -251,6 +251,13 @@
+         }
+         (uint128 fromMapIndex, uint8 fromBitPos) = position(fromPip);
+         (uint128 toMapIndex, uint8 toBitPos) = position(toPip);
++        if (fromBitPos == 0) {
++            // both ends were shifted up by one, so the lowest pip of the range is
++            // bit 255 of the previous word: clear it on its own, the masks below
++            // never reach it. The rest of the range starts at bit 0 of this word.
++            toggleSingleBit(self, fromPip - 1, false);
++            fromBitPos = 1;
++        }
+         if (toMapIndex == fromMapIndex) {
+             //            if(fromBitPos > toBitPos){
+             //                uint8 n = fromBitPos;

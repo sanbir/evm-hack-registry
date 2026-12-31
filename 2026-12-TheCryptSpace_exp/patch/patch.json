@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Do not swap a dividend at a price that was moved in the same block: pay it as WBNB instead",
+  "summary": "`distributeDividend()` swapped the holder's pending BNB to ALU at whatever price the ALU/WBNB pair had at that moment (`amountOutMin = 0`), and anyone can trigger that payout right after moving the price. The fix reads the pair's `blockTimestampLast`: when the pair has already traded in the current block, the payout skips the swap and hands the holder the same BNB as WBNB, at full value. The swap now runs only as the first trade on the pair in a block, at a price nobody could move inside the transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/address/0x4c89ab774cd0bc95afb0d9abc641a2e13f211046#code",
+    "note": "No fix by the project was found: a web search for a post-mortem or a fixed redeploy returned nothing, and the incident is known only from the alert by @_sikk718 (https://x.com/_sikk718/status/2133556388773458021). The fix is ours, written against the verified source on BscScan (solc 0.8.7, optimizer off; it reproduces the deployed bytecode). Why this fix: a minimum output only helps if it comes from a price the caller cannot move, and the distributor has no oracle; a quote read from the pair in the same call is already inflated. The pair's own `blockTimestampLast` says whether its reserves changed in this block, which needs no new state. The payout does not revert in that case, because the CRYPT token calls `setShare()` inside try/catch: a reverting payout would be swallowed and leave the holder's share not updated. Limit: this stops a price moved in the same block (the flash-loan attack); it does not stop a price held across blocks with the attacker's own capital, for which a time-weighted price is the stronger defence. The patched run reads WBNB balance slots that the sparse fork state does not hold (they read as 0); the tests assert balance changes only, and the outcome does not depend on those values."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4c89ab774cd0bc95afb0d9abc641a2e13f211046",
+      "chainId": 56,
+      "contractName": "TheCryptSpaceDividendDistributor",
+      "files": ["TheCryptSpaceDividendDistributor.sol"]
+    }
+  ],
+  "test": "test/TheCryptSpace_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: no dividend is swapped at the inflated price, so the buy-and-sell round trip returns 369.42 of the 370 WBNB and the flash loan cannot be repaid. The 60 holders keep their 1.6706 BNB of pending dividends."
+  },
+  "fix": {
+    "contract": "0x4c89ab774cd0bc95afb0d9abc641a2e13f211046",
+    "file": "TheCryptSpaceDividendDistributor.sol",
+    "line": 384,
+    "occurrence": 1,
+    "title": "Fix: the pair already traded in this block, so the payout does not swap",
+    "text": "Before swapping, distributeDividend() asks rewardPairTradedThisBlock(). The attacker's 370 WBNB buy set the ALU/WBNB pair's blockTimestampLast to the current block, so the check is true and the holder's BNB is not sent into the swap. It is paid to the holder as WBNB instead, at full value."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 53,
+      "title": "Same attack: flash-borrow 370 WBNB",
+      "text": "run() takes the same 370 WBNB flash loan from the PancakeSwap V3 USDT/WBNB pool as in the vulnerable run. The fix does not touch this."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 65,
+      "title": "Pump the ALU price about 10x",
+      "text": "The whole loan still buys ALU and raises the ALU/WBNB price about ten times. This trade also stamps the pair: its blockTimestampLast is now the current block's timestamp."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 70,
+      "title": "Force the 60 payouts, as before",
+      "text": "The zero-amount transferFrom(holder, pair, 0) still needs no allowance and still makes the CRYPT token call distributor.setShare(holder), which pays the holder's pending dividend."
+    },
+    {
+      "contract": "0x4c89ab774cd0bc95afb0d9abc641a2e13f211046",
+      "file": "TheCryptSpaceDividendDistributor.sol",
+      "line": 426,
+      "occurrence": 1,
+      "title": "Fix: the pair has traded in this block",
+      "text": "rewardPairTradedThisBlock() reads the pair's getReserves(). blockTimestampLast equals block.timestamp because of the attacker's buy, so it returns true: the price may have been moved inside this transaction."
+    },
+    {
+      "contract": "0x4c89ab774cd0bc95afb0d9abc641a2e13f211046",
+      "file": "TheCryptSpaceDividendDistributor.sol",
+      "line": 387,
+      "occurrence": 1,
+      "title": "Fix: pay the dividend as WBNB, not through the swap",
+      "text": "The holder's pending BNB is wrapped and transferred to the holder as WBNB. Nothing is bought at the inflated price and nothing is added to the ALU/WBNB pair. Over the 60 payouts the holders are due their whole 1.6706 BNB."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 74,
+      "title": "Sell the ALU back: nothing extra in the pair",
+      "text": "The attacker sells its ALU into a pair that received no forced buys, so it gets back only what it put in, less the swap fees: 369.42 WBNB of the 370."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 77,
+      "title": "The repayment fails and the attack reverts",
+      "text": "The contract holds less WBNB than the 370 WBNB loan plus its fee, so the WBNB transfer to the V3 pool reverts and the whole transaction is rolled back. The attacker gets nothing and the holders' dividends stay pending."
+    }
+  ]
+}

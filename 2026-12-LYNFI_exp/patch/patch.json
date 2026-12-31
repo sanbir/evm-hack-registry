@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict MasterChef.migrate() to the owner",
+  "summary": "`migrate(pid)` was public: anyone could make the chef burn a pool's whole staked LP and re-mint it through the migrator at a moment of their choosing, and its only check is that the LP token count is unchanged. The fix adds the contract's existing `onlyOwner` modifier to `migrate()`, so the attacker's `migrate(1)` reverts with `Ownable: caller is not the owner` before any LP moves. One modifier (and the comment above it); no storage, constructor or interface change.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/_sikk718/status/2136286414719557985",
+    "note": "No LYNFI post-mortem, fix commit or patched redeploy was found (web search for the incident and the MasterChef address returned nothing; the only public analysis is the linked alert, which could not be opened here, so nothing in it is quoted). The fix is ours: `migrate()` is the only state-changing admin-style function of this SushiSwap MasterChef fork without `onlyOwner` (`add`, `set` and `setMigrator` all have it), and the attack needs to trigger the migration itself, in the same transaction in which it seeded and sized the new pairs. The LP-count check (`bal == newLpToken.balanceOf(this)`) is left as it is; a check of the underlying token amounts would be a second, independent defence and a larger change. The sister MasterChef (0x334fde53…, same public `migrate()`) is a separate contract and is not patched: the attacker can still seed the new pairs through it, but can no longer push the victim's stakers into them. Storage override: MasterChef slot 0 (`_owner`, the first variable of the inherited Ownable) is set to its real value 0xfe955208dde41c3ce8fae4ad0c017b7f0bc5188c. The vulnerable run never reads that slot, so the sparse fork dump lacks it, but the added modifier does. Value from `cast storage 0xDF8b5A14E222ce0E3B8b83c4fEa40fecD1F8Ae2B 0 --block 26703016` on an Ethereum archive RPC (the fork block); the latest block returns the same address."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b",
+      "chainId": 1,
+      "contractName": "MasterChef",
+      "files": [
+        "MasterChef.sol"
+      ]
+    }
+  ],
+  "test": "test/LYNFI_patch.sol",
+  "storageOverrides": {
+    "0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b": {
+      "0x0": "0x000000000000000000000000fe955208dde41c3ce8fae4ad0c017b7f0bc5188c"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with Ownable: caller is not the owner: the stakers' LP never leaves the Uniswap V2 pairs and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b",
+    "file": "MasterChef.sol",
+    "line": 1522,
+    "title": "Fix: migrate() is owner-only",
+    "text": "`migrate()` now carries `onlyOwner`. The caller here is the attack contract, not the chef's owner, so the call reverts with `Ownable: caller is not the owner` before the chef approves or hands over any LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: start from 0.00002 ETH",
+      "text": "`run()` wraps the 0.00002 ETH and buys a few wei of UNI and USDT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The new pairs are still seeded at a skewed price",
+      "text": "The dust LP is migrated through the sister MasterChef, whose `migrate()` is a different contract and is not patched. Both pairs are created in the new factory with `token1` at about twice its market price."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Flash-borrow WETH + USDT from Balancer",
+      "text": "The same Balancer V2 flash loan supplies the WETH and USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Flash-borrow UNI from Aave V3",
+      "text": "The same Aave V3 flash loan supplies the UNI, and the attacker adds its liquidity to the skewed UNI/WETH pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "The attack calls migrate(1) on the victim chef",
+      "text": "This is the call that used to burn the stakers' Uniswap LP and re-mint it into the skewed pair."
+    },
+    {
+      "contract": "0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b",
+      "file": "MasterChef.sol",
+      "line": 1522,
+      "title": "Fix: migrate() is owner-only",
+      "text": "The call enters `migrate()`, which now carries `onlyOwner`, so the owner check runs before the function body: no LP is approved or handed to the migrator yet."
+    },
+    {
+      "contract": "0xdf8b5a14e222ce0e3b8b83c4fea40fecd1f8ae2b",
+      "file": "MasterChef.sol",
+      "line": 780,
+      "title": "Not the owner: the whole attack reverts",
+      "text": "The caller is the attack contract, not the chef's owner, so the modifier reverts with `Ownable: caller is not the owner`. The revert unwinds both flash loans and the pair seeding: the chef still holds its Uniswap V2 LP and the attacker gets nothing."
+    }
+  ]
+}

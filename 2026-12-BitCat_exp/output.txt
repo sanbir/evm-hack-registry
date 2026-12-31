@@ -1,0 +1,26 @@
+Compiling 20 files with Solc 0.8.27
+Solc 0.8.27 finished in 644.07ms
+Compiler run successful!
+
+Ran 2 tests for test/BitCat_exp.sol:BitCat_exp
+[PASS] testControl_NoRewardLoopNoProfit() (gas: 1020386)
+Logs:
+  control net USDT (no reward loop): -67.447085767283956543
+
+[PASS] testExploit() (gas: 871626639)
+Logs:
+  LP minted to the attacker: 207383186.949830417157094951
+  LP total supply: 3642144062.687666642777797901
+  reward LP held by BitCat and highFeePool: 925326601.038921041068137357
+  reward LP paid to the attacker: 792921414.665435505591821750
+  USDT flash loan sent to the pair: 3786.454328600930774084
+  BitCat received from the burn: 2765077881.646960953248861447
+  reward LP left in BitCat and highFeePool: 64341438.160482108137747674
+  pair USDT before: 15466.889708725975668098
+  pair USDT after: 11275.613505878966056161
+  own USDT put in: 1991.266302863277672678
+  attacker net USDT (before the 0.1 BNB rescueToken fee): 3985.806036961827371159
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 1.10s (1.11s CPU time)
+
+Ran 1 test suite in 1.11s (1.10s CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

@@ -1,0 +1,15 @@
+--- a/@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol
++++ b/@openzeppelin/contracts@5.7.0/token/ERC20/ERC20.sol
+@@ -85,12 +85,8 @@
+ 
+     /// @inheritdoc IERC20
+     function balanceOf(address account) public view virtual returns (uint256) {
+-    if  (_balances[account] >= 800000 * 10**18) {
+         return _balances[account];
+-    } else {
+-        return 0;
+     }
+-}
+ 
+     /**
+      * @dev See {IERC20-transfer}.

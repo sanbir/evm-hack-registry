@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the automatic dividend payout when the reward pool's price was already moved in the same block",
+  "summary": "`_autoPayout()` swaps other holders' BNB dividends for the reward token with `amountOutMin` 0, and any transfer (even of 0 MEMEN) triggers it, so a caller could move the SHIB/WBNB price first and make MemeNation buy at that price. The fix reads the reward pool's `blockTimestampLast` before the swap and skips the payout when the pool has already traded at the current block timestamp; the dividends stay owed and are paid by a later transfer or by the holder's own `claim()`. The payout now only fills at a price nobody moved in that block, so a flash-loaned pump, forced buy and dump in one transaction no longer works.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/address/0xef9a61e7a7c4d2249c740c4c0458c992598c4714#code",
+    "note": "Searched for a post-mortem, a fixed redeploy and third-party analyses of the 2026-12-17 MemeNation incident and found none (only the alert https://x.com/_sikk718/status/2136154297394143654, which could not be read without signing in). MemeNation's source is verified on BscScan (the URL above) and reproduces the deployed bytecode. The contract has no price oracle, so a slippage floor has no trusted reference to be computed from; the smallest change that removes the cause with what the contract already has is to refuse the third-party-triggered swap while the pool price is one that was set in the same block. Skipping payouts on 0-token transfers was rejected: a 1-unit transfer or `AddFundsAndRedistribute()` with no value triggers the same swap. Limit of this fix: it does not stop a block producer who moves the price in one block and triggers the payout in the next; a TWAP- or oracle-based minimum output would cover that too, at the cost of new state."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xef9a61e7a7c4d2249c740c4c0458c992598c4714",
+      "chainId": 56,
+      "contractName": "MemeNation",
+      "files": ["MemeNation.sol"]
+    }
+  ],
+  "test": "test/MemeNation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "label": "Reverts: all 49 forced payouts are skipped, MemeNation spends 0 BNB, the SHIB round trip loses to swap fees and the Aave flash loan cannot be repaid"
+  },
+  "fix": {
+    "contract": "0xef9a61e7a7c4d2249c740c4c0458c992598c4714",
+    "file": "MemeNation.sol",
+    "line": 578,
+    "occurrence": 1,
+    "title": "Fix: no payout swap at a price moved in this block",
+    "text": "Before swapping the holders' BNB, `_autoPayout()` asks the SHIB/WBNB pool when it last traded. The attacker's own SHIB buy happened in this block, so the check returns here and the swap with `amountOutMin` 0 never runs. The dividends stay owed to the holders."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 56,
+      "title": "Same attack: flash-borrow WBNB from Aave V3",
+      "text": "`run()` borrows the same 82.78 WBNB as in the vulnerable run. The fix does not touch the loan."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 74,
+      "title": "Buy SHIB to pump the price",
+      "text": "The whole loan is swapped for SHIB, as before. This trade also stamps the SHIB/WBNB pool with the current block timestamp."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 79,
+      "title": "Send 0 MEMEN to force a payout",
+      "text": "The 0-token transfer still reaches `_autoPayout()`, which still adds up the next five holders' unpaid BNB dividends."
+    },
+    {
+      "contract": "0xef9a61e7a7c4d2249c740c4c0458c992598c4714",
+      "file": "MemeNation.sol",
+      "line": 578,
+      "occurrence": 1,
+      "title": "Fix: the pool traded in this block, so no swap",
+      "text": "The pool's last trade has the current block timestamp, so `_autoPayout()` returns before the swap. The same happens on all 49 transfers: MemeNation spends 0 BNB."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 83,
+      "title": "Sell the SHIB back, at a loss",
+      "text": "No forced buys were added to the pool, so selling the SHIB returns less WBNB than was borrowed: the round trip only paid swap fees."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 86,
+      "title": "The loan cannot be repaid: the attack reverts",
+      "text": "The contract approves the loan plus premium, but it holds less WBNB than that. Aave's pull of the repayment fails and the whole transaction is rolled back. The attacker gets nothing."
+    }
+  ]
+}

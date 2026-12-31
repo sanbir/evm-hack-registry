@@ -1,0 +1,63 @@
+--- a/MemeNation.sol
++++ b/MemeNation.sol
+@@ -48,6 +48,10 @@
+         returns (address pair);
+ }
+ 
++interface IPancakePair {
++    function getReserves() external view returns (uint112, uint112, uint32);
++}
++
+ interface IDEXRouter {
+     function addLiquidityETH(
+         address token,
+@@ -569,6 +573,9 @@
+         }
+ 
+         if (currentTotalPayout == 0) return;
++        // The swap below takes whatever price the reward pool has. Skip this payout
++        // when that price was already moved in this block: the dividends stay owed.
++        if (_rewardPoolTradedThisBlock(address(RewardsToken))) return;
+         uint256 tokens = swapForToken(
+             currentTotalPayout,
+             address(RewardsToken)
+@@ -593,6 +600,39 @@
+                 return;
+             }
+         }
++    }
++
++    // PancakeSwap V2 pair init code hash, as in the router's PancakeLibrary.pairFor.
++    bytes32 private constant PairInitCodeHash =
++        0x00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5;
++
++    // True when the BNB/reward pool the router swaps through has already traded
++    // at this block's timestamp, i.e. its price may have been set by the caller.
++    function _rewardPoolTradedThisBlock(address RewardsToken)
++        private
++        view
++        returns (bool)
++    {
++        address bnb = _pancakeRouter.WETH();
++        (address token0, address token1) = bnb < RewardsToken
++            ? (bnb, RewardsToken)
++            : (RewardsToken, bnb);
++        address pool = address(
++            uint160(
++                uint256(
++                    keccak256(
++                        abi.encodePacked(
++                            hex"ff",
++                            _pancakeRouter.factory(),
++                            keccak256(abi.encodePacked(token0, token1)),
++                            PairInitCodeHash
++                        )
++                    )
++                )
++            )
++        );
++        (, , uint32 lastTrade) = IPancakePair(pool).getReserves();
++        return lastTrade == uint32(block.timestamp);
+     }
+ 
+     function swapForToken(uint256 amount, address RewardsToken)

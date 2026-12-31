@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay each account its shares minus what it already released, not a cut of the token balance",
+  "summary": "`getAmountDue` computed `totalReceived` as `totalReleased + token.balanceOf(this)` and paid `totalReceived * shares / totalShares - released`, so tokens transferred straight to the FeeSplitter raised the value of every share. `sendFees` and `sendFeesWithRoyalties` mint exactly one share per token unit they receive, so the fix makes `getAmountDue` return `shares[account] - released[account]` (0 if nothing is left) and stops reading the balance. A direct transfer then changes no one's payout, and a fresh royalties target can take out only the royalty shares its fee minted. One function body; no storage, interface or constructor change.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://polygonscan.com/address/0x449d088c9f184af598fe72d26742a58a11c5200f#code",
+    "note": "No protocol fix exists: the FeeSplitter is not upgradeable, no fixed redeploy was found, and `getAmountDue` on the master branch of NestedFi/nested-core-lego is the same code as the deployed contract (only the pragma and line wrapping differ). The Code4rena reports for Nested (2021-11, 2022-02) have no finding about the balance-based `totalReceived`. The incident alert is https://x.com/_sikk718/status/2136151801942712476 (cited by the write-up; the thread could not be read without signing in). The fix is ours. The write-up first sketched a new `totalReceived` accumulator in `TokenRecords`; on the deployed contract that field would start at 0 for every token and would need a migration before any existing shareholder could claim, so the patch uses the counter the contract already keeps: `shares` is incremented by exactly the token units received (rounded down per shareholder), which makes `shares - released` the same payout without new state. At the fork block `totalReleased + balance` exceeds `totalShares(USDC.e)` by 24,507 units (0.024507 USDC.e) of rounding dust, so an account that already claimed under the old formula can have `released` a few units above `shares`; the patched view returns 0 for it instead of underflowing."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x449d088c9f184af598fe72d26742a58a11c5200f",
+      "chainId": 137,
+      "contractName": "FeeSplitter",
+      "files": [
+        "contracts/FeeSplitter.sol"
+      ]
+    }
+  ],
+  "test": "test/NestedFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: the first fresh target is paid only the 22,984.764760 USDC.e of shares its fee minted, so the attacker cannot fund a second fee and the flash-loaned transaction reverts. The FeeSplitter keeps its 11,917.264973 USDC.e."
+  },
+  "fix": {
+    "contract": "0x449d088c9f184af598fe72d26742a58a11c5200f",
+    "file": "contracts/FeeSplitter.sol",
+    "line": 225,
+    "occurrence": 1,
+    "title": "Fix: the amount due is shares minus released",
+    "text": "`getAmountDue` returns `shares[account] - released[account]` and no longer reads `token.balanceOf(this)`. The fresh royalties target holds 22,984.764760 USDC.e of shares and has released nothing, so that is all it can claim; the 1,103,268.708504 USDC.e transferred in beforehand does not enter the calculation."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 55,
+      "title": "Same attack: flash-borrow the working capital",
+      "text": "`run()` borrows 1,159,238.238025 USDC.e from Aave V3, as in the vulnerable run: the 36x transfer, one fee and a 10,000 USDC.e buffer."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 71,
+      "title": "The direct transfer still goes in",
+      "text": "1,103,268.708504 USDC.e (36 x `totalShares`) is transferred straight to the FeeSplitter. No shares are minted for it, and on the patched code it no longer changes what any share is worth."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 76,
+      "title": "Round 1: a fee mints shares for a fresh target",
+      "text": "`sendFeesWithRoyalties` takes a fee of 45,969.529521 USDC.e and gives the new royalties target 22,984.764760 shares (`royaltiesWeight` 20 of `totalWeights` 40). This part is unchanged.",
+      "occurrence": 1
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 77,
+      "occurrence": 1,
+      "title": "The fresh target claims",
+      "text": "`claim()` calls `releaseTokensNoETH`. On the vulnerable code this is where the target took a cut of the inflated balance: 353,965.384660 USDC.e for a 45,969.529521 fee."
+    },
+    {
+      "contract": "0x449d088c9f184af598fe72d26742a58a11c5200f",
+      "file": "contracts/FeeSplitter.sol",
+      "line": 225,
+      "occurrence": 1,
+      "title": "Fix: the target is owed exactly its shares",
+      "text": "`releaseTokensNoETH` asks `getAmountDue`, which now returns `shares - released` = 22,984.764760 USDC.e: the shares the fee minted, half of what the attacker paid in. The transferred tokens stay in the FeeSplitter."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 76,
+      "occurrence": 5,
+      "title": "Round 2: the attacker is short of the next fee",
+      "text": "The FeeSplitter's balance only grew, so the loop goes on. The attack contract now holds 32,984.764760 USDC.e: the 10,000 buffer plus the 22,984.764760 it got back, less than the 45,969.529521 fee."
+    },
+    {
+      "contract": "0x449d088c9f184af598fe72d26742a58a11c5200f",
+      "file": "contracts/FeeSplitter.sol",
+      "line": 198,
+      "occurrence": 4,
+      "title": "The fee transfer fails and the attack reverts",
+      "text": "`safeTransferFrom` pulls the fee and USDC.e rejects it with `ERC20: transfer amount exceeds balance`. The revert unwinds the flash loan and the whole transaction: the attacker gets nothing and the FeeSplitter keeps its 11,917.264973 USDC.e."
+    }
+  ]
+}

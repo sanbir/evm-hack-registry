@@ -1,0 +1,17 @@
+--- a/RootNFTStaking.sol
++++ b/RootNFTStaking.sol
+@@ -151,9 +151,13 @@
+         }
+         if (_amount > 0) {
+             user.amountStaked = user.amountStaked.sub(_amount);
+-            nftToken.safeTransferFrom(address(this), address(msg.sender), pool.artId, _amount, "");
+         }
+         user.rewardDebt = user.amountStaked.mul(pool.accRewardPerShare).div(1e12);
++        if (_amount > 0) {
++            // Interaction LAST: rewardDebt already reflects the reduced stake, so the
++            // ERC-1155 receiver callback cannot re-enter withdraw() to a positive pending.
++            nftToken.safeTransferFrom(address(this), address(msg.sender), pool.artId, _amount, "");
++        }
+         emit Withdraw(msg.sender, _poolId, _amount);
+     }
+ 

@@ -1,0 +1,18 @@
+Compiling 20 files with Solc 0.8.38
+Solc 0.8.38 finished in 358.07ms
+Compiler run successful!
+
+Ran 2 tests for test/Meshswap_exp.sol:Meshswap_exp
+[PASS] testControl_NoLeverageNoProfit() (gas: 1134112)
+Logs:
+  control net WETH (no openPositionToken): -3.972474767891788342
+
+[PASS] testExploit() (gas: 1579223)
+Logs:
+  lending pool WETH cash before: 11.031494275815154710
+  lending pool WETH cash after: 0.001494275815154710
+  attacker WETH profit: 1.189896647677290480
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 19.92ms (26.18ms CPU time)
+
+Ran 1 test suite in 20.17ms (19.92ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

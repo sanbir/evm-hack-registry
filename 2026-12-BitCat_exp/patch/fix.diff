@@ -1,0 +1,61 @@
+--- a/BitCat.sol
++++ b/BitCat.sol
+@@ -1421,18 +1421,18 @@
+         if(buySize > 0 && tokenTotal>0){
+             if(buySize >10){
+                 for(uint256 i=0;i<10;i++){
+-                    if(startLdxIndex >= buySize){startLdxIndex = 0;}
++                    if(startLdxIndex >= buySize){startLdxIndex = 0;_ldxStartPass(buySize, thisAmount);}
+                     user = ldxUser[startLdxIndex];
+-                    rewardAmount = pair.balanceOf(user).mul(thisAmount).div(tokenTotal);
++                    rewardAmount = _ldxReward(user, startLdxIndex, thisAmount, tokenTotal);
+                     if(rewardAmount >= 10**15){
+                         pair.transfer(user, rewardAmount);
+                     }
+                     startLdxIndex += 1;
+                 }
+-            }else{
++            }else{ _ldxStartPass(buySize, thisAmount);
+                 for(uint256 i=0;i<buySize;i++){
+                     user = ldxUser[i];
+-                    rewardAmount = pair.balanceOf(user).mul(thisAmount).div(tokenTotal);
++                    rewardAmount = _ldxReward(user, i, thisAmount, tokenTotal);
+                     if(rewardAmount >= 10**15){
+                         pair.transfer(user, rewardAmount);
+                     }
+@@ -1510,4 +1510,35 @@
+     function getNftUsersize() public view returns(uint256){
+         return nftUser.length;
+     }
++
++    // Reward accounting for the ldx loop. New state is appended after the last variable, so the storage layout is unchanged.
++    uint256 private _ldxSettled;    // reward LP in the token that has already been put up for distribution
++    uint256 private _ldxPassReward; // reward LP the current pass over the holder list distributes
++    uint256 private _ldxPassLeft;   // how much of it the pass can still pay out
++    uint256 private _ldxPassSize;   // holders listed when the pass started; later ones wait for the next pass
++
++    // A pass is one walk over the whole holder list. It distributes the reward LP that arrived since the
++    // previous pass started (at most thisAmount, 60% of the pot, as before). LP put up once is settled and is
++    // not put up again. The first run settles the whole pot: the old loop has paid from it many times.
++    function _ldxStartPass(uint256 buySize, uint256 thisAmount) private {
++        uint256 pot = pair.balanceOf(address(this));
++        if(_ldxPassSize == 0 || _ldxSettled > pot){_ldxSettled = pot;}
++        uint256 fresh = pot - _ldxSettled;
++        if(fresh > thisAmount){fresh = thisAmount;}
++        _ldxSettled = _ldxSettled + fresh;
++        (_ldxPassReward, _ldxPassLeft, _ldxPassSize) = (fresh, fresh, buySize);
++    }
++
++    // One visit: the holder's LP share of what the current pass distributes, while the pass has it to give.
++    function _ldxReward(address user, uint256 index, uint256 thisAmount, uint256 tokenTotal) private returns(uint256 rewardAmount){
++        if(_ldxPassSize == 0){_ldxStartPass(ldxUser.length, thisAmount);}
++        if(index >= _ldxPassSize){return 0;}
++        uint256 left = _ldxPassLeft < thisAmount ? _ldxPassLeft : thisAmount;
++        rewardAmount = pair.balanceOf(user).mul(_ldxPassReward).div(tokenTotal);
++        if(rewardAmount > left){rewardAmount = left;}
++        if(rewardAmount >= 10**15){
++            _ldxPassLeft = left - rewardAmount;
++            _ldxSettled = _ldxSettled - rewardAmount;
++        }
++    }
+ }

@@ -1,0 +1,60 @@
+--- a/contracts/Swaps.sol
++++ b/contracts/Swaps.sol
+@@ -115,14 +115,6 @@
+ 
+         _amt = CurveMath.calculateTrade(curve, _oGLiq, _nGLiq, _oBals, _nBals, _amt, _o.ix);
+ 
+-        // If the origin is the quote currency (i.e. usdc)
+-        // we need to make sure to massage the _amt too
+-
+-        // curve.assets[1].addr = quoteCurrency
+-        if (curve.assets[1].addr == _o.addr) {
+-            _amt = _amt.mul(Assimilators.getRate(_t.addr).divu(1e8));
+-        }
+-
+         _amt = _amt.us_mul(ONE + curve.epsilon);
+ 
+         oAmt_ = Assimilators.intakeNumeraire(_o.addr, _amt);
+@@ -158,14 +150,6 @@
+             viewTargetSwapData(curve, _t.ix, _o.ix, _targetAmount, _t.addr);
+ 
+         _amt = CurveMath.calculateTrade(curve, _oGLiq, _nGLiq, _oBals, _nBals, _amt, _o.ix);
+-
+-        // If the origin is the quote currency (i.e. usdc)
+-        // we need to make sure to massage the _amt too
+-
+-        // curve.assets[1].addr = quoteCurrency
+-        if (curve.assets[1].addr == _o.addr) {
+-            _amt = _amt.mul(Assimilators.getRate(_t.addr).divu(1e8));
+-        }
+ 
+         _amt = _amt.us_mul(ONE + curve.epsilon);
+ 
+@@ -243,6 +227,14 @@
+                 int128 _bal;
+                 (amt_, _bal) = Assimilators.outputRawAndGetBalance(_assim, _recipient, _amt);
+ 
++                // Quote origin (_outputIx == 1): targetSwap divided _amt by the rate, so amt_ is
++                // in base-token units. Value it in numeraire here, before the balances, the
++                // liquidity and the curve math are built on it.
++                if (_outputIx == 1) {
++                    uint256 _rate = Assimilators.getRate(_assim);
++                    amt_ = amt_.mul(_rate.divu(1e8));
++                }
++
+                 oBals_[i] = _bal.sub(amt_);
+                 nBals_[i] = _bal;
+             }
+@@ -326,6 +318,12 @@
+                 (amt_, _bal) = Assimilators.viewNumeraireAmountAndBalance(_assim, _amt);
+                 amt_ = amt_.neg();
+ 
++                // Quote origin (_outputIx == 1): same conversion as getTargetSwapData.
++                if (_outputIx == 1) {
++                    uint256 _rate = Assimilators.getRate(_assim);
++                    amt_ = amt_.mul(_rate.divu(1e8));
++                }
++
+                 oBals_[i] = _bal;
+                 nBals_[i] = _bal.add(amt_);
+             }

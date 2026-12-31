@@ -1,0 +1,21 @@
+Compiling 21 files with Solc 0.8.27
+Solc 0.8.27 finished in 675.93ms
+Compiler run successful!
+
+Ran 2 tests for test/Lo0p_exp.sol:Lo0p_exp
+[PASS] testControl_RoundTripNoProfit() (gas: 2944303)
+Logs:
+  control net ETH (buy+sell, no borrow/liquidate): -0.721078221923211010
+
+[PASS] testExploit() (gas: 1985769)
+Logs:
+  borrow debt lent out: 62.097269418683804913
+  fee-free exact-out sell: 33.000000000000000000
+  liquidation proceeds recovered: 1.084628976593037341
+  gross ETH drained from pool: 96.944162719823941295
+  pool-manager ETH delta: 24.844040167144733478
+  attacker net profit: 22.209837269085236411
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 26.79ms (36.69ms CPU time)
+
+Ran 1 test suite in 27.07ms (26.79ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

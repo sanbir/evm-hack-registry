@@ -1,0 +1,11 @@
+--- a/@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol
++++ b/@sense-finance/v1-core/src/adapters/lido/WstETHAdapter.sol
+@@ -105,7 +105,7 @@
+ 
+     /// @return exRate Eth per wstEtH (natively in 18 decimals)
+     function scale() external virtual override returns (uint256 exRate) {
+-        exRate = _wstEthToEthRate();
++        exRate = StETHLike(STETH).getPooledEthByShares(1 ether);
+ 
+         if (exRate != scaleStored) {
+             // update value only if different than the previous

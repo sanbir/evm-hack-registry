@@ -1,0 +1,36 @@
+--- a/src/SKCToken.sol
++++ b/src/SKCToken.sol
+@@ -513,18 +513,20 @@
+ 
+     function _processPreviousRemoval(TaxRules.Tier tier) private {
+         uint256 gross = pendingRemovalGross;
+-        if (gross == 0 || !cachedPriceHealthy) return;
++        if (gross == 0 || !cachedPriceHealthy || _lastRemovalBlock == block.number) return;
+         (uint256 base, uint256 quote) = _settlementReserves();
+ 
+         if (!_pairIsSynced(base, quote)) return;
+         bool stopped =
+             burnPermanentlyStopped || totalSupply.sub(balanceOf[DEAD]) <= CIRCULATING_FLOOR;
++        uint256 capBps = maxRemovalBps > REMOVAL_CAP_BPS ? REMOVAL_CAP_BPS : maxRemovalBps;
+         (uint256 processed, uint256 burn, uint256 reward) =
+-            TaxRules.cappedRemoval(gross, tier, base, stopped, base.mul(maxRemovalBps).div(10_000));
++            TaxRules.cappedRemoval(gross, tier, base, stopped, base.mul(capBps).div(10_000));
+         pendingRemovalGross = gross.sub(processed);
+         if (burn != 0) _move(pair, DEAD, burn);
+         if (reward != 0) _move(pair, incentivePool, reward);
+         if (burn != 0 || reward != 0) {
++            _lastRemovalBlock = block.number;
+             ISettlementPair(pair).sync();
+             (uint256 newBase, uint256 newQuote) = _settlementReserves();
+             require(newBase == base.sub(burn).sub(reward) && newQuote == quote, "SKC: removal sync");
+@@ -786,4 +788,10 @@
+             emit AirdropCreated(recipient, unit, airdropCounter);
+         }
+     }
++
++    // Fix: the pair's SKC may be removed at most once per block, and by at most 1% of its
++    // reserve, whatever maxRemovalBps was configured to. New state is appended after the last
++    // existing variable, so the storage layout of the deployed token is unchanged.
++    uint256 private constant REMOVAL_CAP_BPS = 100;
++    uint256 private _lastRemovalBlock;
+ }

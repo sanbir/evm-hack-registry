@@ -1,0 +1,32 @@
+--- a/deploy/contracts/lending-module/pool/lending-modules/Morpho.sol
++++ b/deploy/contracts/lending-module/pool/lending-modules/Morpho.sol
+@@ -42,7 +42,7 @@
+     tokensTransferred = vaultToken.deposit(_amount, msg.sender);
+ 
+     tokensOut =
+-      vaultToken.maxWithdraw(msg.sender) -
++      vaultToken.convertToAssets(vaultToken.balanceOf(msg.sender)) -
+       totalPrevDeposit -
+       totalInterest;
+   }
+@@ -83,7 +83,7 @@
+     tokensOut =
+       totalPrevDeposit +
+       totalInterest -
+-      vaultToken.maxWithdraw(_pool);
++      vaultToken.convertToAssets(vaultToken.balanceOf(_pool));
+   }
+ 
+   function totalTransfer(
+@@ -192,7 +192,10 @@
+     view
+     returns (uint256 totalInterestGenerated, uint256 totalPrevDeposit)
+   {
+-    uint256 poolCollatBalance = _vaultToken.maxWithdraw(_poolAddress);
++    // Value the pool's position by its vault shares. maxWithdraw() is capped by the
++    // liquidity the vault can pull right now, which a flash loan can push to zero.
++    uint256 poolCollatBalance =
++      _vaultToken.convertToAssets(_vaultToken.balanceOf(_poolAddress));
+ 
+     poolCollatBalance = _isDeposit
+       ? poolCollatBalance
